@@ -236,6 +236,7 @@ def patch_mpv_cmake(path: Path, dry_run: bool) -> None:
         "mpv.exe",
         "mpv.com",
         "mpv.pdf",
+        "mpv-package",
         "fonts.conf",
         "mpv-register.bat",
         "mpv-unregister.bat",
