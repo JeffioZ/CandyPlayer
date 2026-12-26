@@ -57,7 +57,7 @@ jobs:
           run_mac = platforms in ("all", "macos")
           arches = [a.strip() for a in "${{ inputs.windows_arches }}".split(",") if a.strip()]
           win_matrix = {"include": [{"gcc_arch": a} for a in arches]}
-          mac_include = [{"arch": "arm64", "runner": "macos-14"}]
+          mac_include = [{"arch": "arm64", "runner": "macos-latest"}]
           if "${{ inputs.macos_include_x86_64 }}" == "true":
               mac_include.append({"arch": "x86_64", "runner": "macos-15-intel"})
           mac_matrix = {"include": mac_include}
@@ -120,12 +120,19 @@ jobs:
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         working-directory: mpv-winbuild/build64
         run: |
-          ninja llvm-clang || ninja gcc
+          ninja llvm
+          ninja llvm-clang || true
 
       - name: Build libmpv-2.dll
         working-directory: mpv-winbuild/build64
         run: |
           ninja mpv-dev || ninja libmpv || ninja mpv
+
+      - name: Dump CMake ExternalProject error logs on failure
+        if: failure()
+        working-directory: mpv-winbuild/build64
+        run: |
+          find . -name "*-err.log" -size +0c -print -exec tail -n 60 {} + || true
 
       - name: Locate, strip, and package libmpv-2.dll
         run: |
