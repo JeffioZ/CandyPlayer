@@ -190,7 +190,9 @@ jobs:
       - name: Run Windows libmpv Smoke Test
         shell: pwsh
         run: |
-          python scripts/libmpv/smoke_test.py dist/test-win/libmpv-2.dll --strict
+          $dll = (Get-ChildItem -Path dist/test-win -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1).FullName
+          if (-not $dll) { throw "libmpv-2.dll not found under dist/test-win" }
+          python scripts/libmpv/smoke_test.py "$dll" --strict
 
   build-and-test-macos:
     needs: plan
