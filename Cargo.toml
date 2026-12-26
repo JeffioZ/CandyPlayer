@@ -123,6 +123,9 @@ opt-level = "s"
 [profile.release.package.accesskit_windows]
 opt-level = "s"
 
+[profile.release.package.accesskit_macos]
+opt-level = "s"
+
 [profile.release.package.accesskit_consumer]
 opt-level = "s"
 
