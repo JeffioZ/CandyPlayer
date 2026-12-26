@@ -248,10 +248,17 @@ def patch_mpv_cmake(path: Path, dry_run: bool) -> None:
     ]
     text = "\n".join(filtered_lines) + "\n"
 
-    # Drop the entire `copy-package-dir` post-step (only moves cplayer `mpv-package` dirs)
+    # Replace `copy-package-dir` post-step with a no-op so downstream `cleanup(mpv copy-package-dir)` stays satisfied
+    noop_step = (
+        "ExternalProject_Add_Step(mpv copy-package-dir\n"
+        "    DEPENDEES copy-binary\n"
+        "    COMMAND ${CMAKE_COMMAND} -E true\n"
+        '    COMMENT "Skipping cplayer mpv-package move (libmpv-only build)"\n'
+        ")\n"
+    )
     text = re.sub(
         r"ExternalProject_Add_Step\s*\(\s*mpv\s+copy-package-dir[\s\S]*?\)\s*",
-        "",
+        noop_step,
         text,
     )
 
