@@ -1,10 +1,9 @@
 //! Subtitle auto-matching priority: Bilingual > Simplified Chinese > Traditional Chinese > English.
 
+use crate::associations::SUBTITLE_EXTENSIONS;
 use crate::state::{SubtitleTrackKind, TrackInfo};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-const SUB_EXTS: &[&str] = &["ass", "ssa", "srt", "vtt", "sup"];
 
 /// Score a subtitle track for auto-selection (`higher = higher priority`).
 pub fn score_subtitle_priority(title: &str, lang: Option<&str>, is_external: bool) -> i32 {
@@ -71,7 +70,7 @@ pub fn find_companion_subtitles(video_path: &Path) -> Vec<PathBuf> {
             let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
                 continue;
             };
-            if !SUB_EXTS.contains(&ext.to_ascii_lowercase().as_str()) {
+            if !SUBTITLE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) {
                 continue;
             }
             let name_low = p

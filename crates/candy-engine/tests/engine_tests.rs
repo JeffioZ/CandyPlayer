@@ -125,10 +125,19 @@ fn dual_dolby_certification_and_bdmv_resolution() {
     assert_eq!(cert.audio_badge.as_deref(), Some("DOLBY ATMOS"));
 
     let disc = std::env::temp_dir().join("candyplayer_test_bdmv");
-    fs::create_dir_all(disc.join("BDMV")).unwrap();
+    fs::create_dir_all(disc.join("BDMV").join("PLAYLIST")).unwrap();
     let uri = resolve_media_open_target(&disc);
     assert!(uri.starts_with("bd://longest/"));
+    let mpls = disc.join("BDMV").join("PLAYLIST").join("00001.mpls");
+    assert!(resolve_media_open_target(&mpls).starts_with("bd://longest/"));
     let _ = fs::remove_dir_all(disc);
+
+    let dvd = std::env::temp_dir().join("candyplayer_test_dvd");
+    fs::create_dir_all(dvd.join("VIDEO_TS")).unwrap();
+    assert!(resolve_media_open_target(&dvd).starts_with("dvd://longest/"));
+    let ifo = dvd.join("VIDEO_TS").join("VIDEO_TS.IFO");
+    assert!(resolve_media_open_target(&ifo).starts_with("dvd://longest/"));
+    let _ = fs::remove_dir_all(dvd);
 }
 
 #[test]

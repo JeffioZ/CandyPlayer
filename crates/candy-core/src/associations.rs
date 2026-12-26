@@ -1,4 +1,4 @@
-//! Canonical 80-format file association catalog (5 groups: 18 + 16 + 12 + 14 + 20) & drop classification.
+//! Canonical 94-format file association catalog (5 groups: 18 + 18 + 15 + 17 + 26) & drop classification.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -41,7 +41,15 @@ pub struct FormatEntry {
     pub recommended_default: bool,
 }
 
-/// Exact 80 formats aligned 1:1 with `proto/template.html` and `PROPOSAL.md` Section 四.4.5.
+/// Shared canonical subtitle extensions consumed by drop classification, auto-matcher, and file dialogs.
+pub const SUBTITLE_EXTENSIONS: &[&str] = &[
+    "srt", "ass", "ssa", "vtt", "sup", "sub", "idx", "smi", "sami",
+];
+
+/// Shared canonical lyrics extensions consumed by drop classification and file dialogs.
+pub const LYRICS_EXTENSIONS: &[&str] = &["lrc", "elrc", "ttml", "yrc", "qrc", "trc", "krc"];
+
+/// Full 94-format media & playlist catalog aligned with CandyPlayer's GPL audiophile `libmpv` build.
 pub const FORMAT_CATALOG: &[FormatEntry] = &[
     // 1. Mainstream Video (18)
     FormatEntry { ext: "mp4", category: AssocCategory::MainVideo, role: ExtensionMediaRole::Video, recommended_default: true },
@@ -62,8 +70,10 @@ pub const FORMAT_CATALOG: &[FormatEntry] = &[
     FormatEntry { ext: "3gp", category: AssocCategory::MainVideo, role: ExtensionMediaRole::Video, recommended_default: true },
     FormatEntry { ext: "3g2", category: AssocCategory::MainVideo, role: ExtensionMediaRole::Video, recommended_default: true },
     FormatEntry { ext: "divx", category: AssocCategory::MainVideo, role: ExtensionMediaRole::Video, recommended_default: true },
-    // 2. Blu-ray / DVD & Broadcast (16)
+    // 2. Blu-ray / DVD & Broadcast (18)
     FormatEntry { ext: "iso", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
+    FormatEntry { ext: "bdmv", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
+    FormatEntry { ext: "mpls", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
     FormatEntry { ext: "m2ts", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
     FormatEntry { ext: "ts", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
     FormatEntry { ext: "mts", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
@@ -79,7 +89,7 @@ pub const FORMAT_CATALOG: &[FormatEntry] = &[
     FormatEntry { ext: "wtv", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
     FormatEntry { ext: "dvr-ms", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
     FormatEntry { ext: "mxf", category: AssocCategory::DiscBroadcastVideo, role: ExtensionMediaRole::Video, recommended_default: true },
-    // 3. Lossless & Hi-Res Audio (12)
+    // 3. Lossless & Hi-Res Audio (15)
     FormatEntry { ext: "flac", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "alac", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "wav", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
@@ -92,12 +102,18 @@ pub const FORMAT_CATALOG: &[FormatEntry] = &[
     FormatEntry { ext: "aiff", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "aif", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "dts", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
-    // 4. Standard Audio & Companion Tracks (14)
+    FormatEntry { ext: "dtshd", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
+    FormatEntry { ext: "thd", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
+    FormatEntry { ext: "caf", category: AssocCategory::HiResAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
+    // 4. Standard Audio & Companion Tracks (17)
     FormatEntry { ext: "mp3", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "aac", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "m4a", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
+    FormatEntry { ext: "m4b", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "ogg", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
+    FormatEntry { ext: "oga", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "opus", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
+    FormatEntry { ext: "spx", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "wma", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "ac3", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "eac3", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
@@ -107,7 +123,7 @@ pub const FORMAT_CATALOG: &[FormatEntry] = &[
     FormatEntry { ext: "amr", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "ra", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
     FormatEntry { ext: "mid", category: AssocCategory::StandardAudio, role: ExtensionMediaRole::Audio, recommended_default: true },
-    // 5. Legacy Video & Playlists (20)
+    // 5. Legacy Video, Raw Streams, VapourSynth & Playlists (26)
     FormatEntry { ext: "ogv", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "ogm", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "qt", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
@@ -116,8 +132,14 @@ pub const FORMAT_CATALOG: &[FormatEntry] = &[
     FormatEntry { ext: "3gpp", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "3gp2", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "264", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
+    FormatEntry { ext: "h264", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "265", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
+    FormatEntry { ext: "h265", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "hevc", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
+    FormatEntry { ext: "mk3d", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
+    FormatEntry { ext: "ivf", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
+    FormatEntry { ext: "y4m", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
+    FormatEntry { ext: "vpy", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "bik", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "dv", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Video, recommended_default: false },
     FormatEntry { ext: "m3u", category: AssocCategory::LegacyVideoAndPlaylist, role: ExtensionMediaRole::Playlist, recommended_default: false },
@@ -131,16 +153,21 @@ pub const FORMAT_CATALOG: &[FormatEntry] = &[
 ];
 
 pub fn classify_path(path: &Path) -> Option<ExtensionMediaRole> {
-    if path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("BDMV")) {
+    if path
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("BDMV") || n.eq_ignore_ascii_case("VIDEO_TS"))
+    {
         return Some(ExtensionMediaRole::Video);
     }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "srt" | "ass" | "ssa" | "vtt" | "sup" | "sub" | "idx" => Some(ExtensionMediaRole::Subtitle),
-        "lrc" | "elrc" | "ttml" | "yrc" | "qrc" | "trc" | "krc" => Some(ExtensionMediaRole::Lyrics),
-        _ => FORMAT_CATALOG
-            .iter()
-            .find(|e| e.ext == ext)
-            .map(|e| e.role),
+    if SUBTITLE_EXTENSIONS.contains(&ext.as_str()) {
+        return Some(ExtensionMediaRole::Subtitle);
     }
+    if LYRICS_EXTENSIONS.contains(&ext.as_str()) {
+        return Some(ExtensionMediaRole::Lyrics);
+    }
+    FORMAT_CATALOG
+        .iter()
+        .find(|e| e.ext == ext)
+        .map(|e| e.role)
 }

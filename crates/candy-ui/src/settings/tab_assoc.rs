@@ -1,4 +1,4 @@
-//! Settings Tab 5 — File Associations (`关联`): 5-category **80-format** matrix (`18+16+12+14+20`),
+//! Settings Tab 5 — File Associations (`关联`): 5-category full format matrix (`FORMAT_CATALOG`),
 //! zero silent registry hijack on portable launch, and Win11 UCPD Default Apps helper.
 
 use crate::app_shell::PlayerShell;
@@ -33,7 +33,7 @@ pub fn render_tab_assoc(
         .gap(px(6.0))
         .child(secondary_button(
             "assoc-sel-all",
-            "全选 (80)",
+            format!("全选 ({})", FORMAT_CATALOG.len()),
             tokens,
             false,
             false,

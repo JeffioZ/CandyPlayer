@@ -1,4 +1,4 @@
-//! Blu-ray unencrypted `.iso` / `BDMV/` main-feature detection and MPLS playlist scanner.
+//! Blu-ray (`BDMV/` / `.bdmv` / `.mpls` / `.iso`) & DVD (`VIDEO_TS/` / `.ifo`) main-feature detection.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -11,10 +11,13 @@ pub struct BlurayTitleInfo {
     pub estimated_size_bytes: u64,
 }
 
-/// Detect whether `path` is a Blu-ray `.iso` or inside/containing a `BDMV/` directory and format mpv URI.
+/// Detect whether `path` is a Blu-ray (`BDMV/` / `.iso`) or DVD (`VIDEO_TS/` / `.ifo`) target and format mpv URI.
 pub fn resolve_media_open_target(path: &Path) -> String {
     if let Some(bd_root) = detect_bdmv_root(path) {
         return format!("bd://longest/{}", bd_root.to_string_lossy());
+    }
+    if let Some(dvd_root) = detect_dvd_root(path) {
+        return format!("dvd://longest/{}", dvd_root.to_string_lossy());
     }
     if path
         .extension()
@@ -36,10 +39,54 @@ pub fn detect_bdmv_root(path: &Path) -> Option<PathBuf> {
         }
     }
     if path
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("index.bdmv") || n.eq_ignore_ascii_case("MovieObject.bdmv"))
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bdmv"))
     {
-        return path.parent()?.parent().map(Path::to_path_buf);
+        let parent = path.parent()?;
+        if parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("BDMV")) {
+            return parent.parent().map(Path::to_path_buf);
+        }
+    }
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mpls"))
+    {
+        let playlist_dir = path.parent()?;
+        let bdmv_dir = playlist_dir.parent()?;
+        if bdmv_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("BDMV")) {
+            return bdmv_dir.parent().map(Path::to_path_buf);
+        }
+    }
+    None
+}
+
+pub fn detect_dvd_root(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        if path
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("VIDEO_TS"))
+        {
+            return path.parent().map(Path::to_path_buf);
+        }
+        if path.join("VIDEO_TS").is_dir() {
+            return Some(path.to_path_buf());
+        }
+    }
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ifo"))
+    {
+        let parent = path.parent()?;
+        if parent
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("VIDEO_TS"))
+        {
+            return parent.parent().map(Path::to_path_buf);
+        }
+        return Some(parent.to_path_buf());
     }
     None
 }

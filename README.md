@@ -78,7 +78,7 @@ CandyPlayer 启动时自动检测可执行文件同级目录是否存在 `data/`
 
 ## 当前实现范围说明
 
-- **已完成（Phase 1）**：Windows 双窗口 10-bit HDR 宿主与磁吸交互、`libmpv-2.dll` 硬件解码与音频增益链路、SQLite WAL + FTS5 媒体库与断点记忆、80 种音视频/列表格式分类与 Windows `HKCU` 文件关联、字幕编码自愈与多格式歌词引擎、完整 GPUI 界面组件与四语/三套快捷键预设。
+- **已完成（Phase 1）**：Windows 双窗口 10-bit HDR 宿主与磁吸交互、`libmpv-2.dll` 硬件解码与音频增益链路、SQLite WAL + FTS5 媒体库与断点记忆、94 种音视频/原盘/列表格式分类与 Windows `HKCU` 文件关联、字幕编码自愈与多格式歌词引擎、完整 GPUI 界面组件与四语/三套快捷键预设。
 - **接口已就绪，待后续阶段接入（Phase 2 / Phase 3）**：
   - `candy-network` 已定义 `MediaSourceProvider`、4K 256MB 预读窗口计算与四阶段更新状态机，具体 SMB / NFS / WebDAV / DLNA 网络协议读写实现待后续接入。
   - `candy-platform::macos` 已保留与 Windows 对齐的 `PlatformServices` 编译桩，CAMetalLayer EDR 宿主与 MediaPlayer 框架桥接将在 macOS 阶段实装。

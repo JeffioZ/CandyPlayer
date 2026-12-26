@@ -8,6 +8,9 @@
 //! decouples the OS modal message loop from GPUI's render/event borrow.
 
 use crate::app_shell::PlayerShell;
+use candy_core::associations::{
+    ExtensionMediaRole, FORMAT_CATALOG, LYRICS_EXTENSIONS, SUBTITLE_EXTENSIONS,
+};
 use candy_core::playlist::io::{ImportedEntry, export_m3u8};
 use candy_core::subtitle::lyrics::load_lyrics_from_file;
 use candy_engine::thumbnail::compose_contact_sheet;
@@ -18,12 +21,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static DIALOG_OPEN_LOCK: AtomicBool = AtomicBool::new(false);
 
-const MEDIA_EXTENSIONS: &[&str] = &[
-    "mkv", "mp4", "m4v", "mov", "avi", "wmv", "ts", "m2ts", "mts", "webm", "flv", "mpg", "mpeg",
-    "vob", "iso", "3gp", "ogv", "rmvb", "asf", "flac", "wav", "ape", "alac", "aiff", "aif", "dsf",
-    "dff", "wv", "tta", "tak", "mp3", "aac", "m4a", "ogg", "opus", "wma", "ac3", "eac3", "dts",
-    "mka", "m3u8", "m3u", "dpl", "xspf", "pls", "cue",
-];
+fn all_media_extensions() -> Vec<&'static str> {
+    FORMAT_CATALOG.iter().map(|entry| entry.ext).collect()
+}
+
+fn audio_extensions() -> Vec<&'static str> {
+    FORMAT_CATALOG
+        .iter()
+        .filter(|entry| entry.role == ExtensionMediaRole::Audio)
+        .map(|entry| entry.ext)
+        .collect()
+}
+
+fn playlist_extensions() -> Vec<&'static str> {
+    FORMAT_CATALOG
+        .iter()
+        .filter(|entry| entry.role == ExtensionMediaRole::Playlist)
+        .map(|entry| entry.ext)
+        .collect()
+}
 
 fn run_sta_dialog<T: Send + 'static>(job: impl FnOnce() -> Option<T> + Send + 'static) -> async_channel::Receiver<Option<T>> {
     let (tx, rx) = async_channel::bounded(1);
@@ -53,9 +69,10 @@ impl PlayerShell {
         self.ctrl.context_menu_pos = None;
         let title = self.ctrl.i18n.tr("open_local_file").to_string();
         let rx = run_sta_dialog(move || {
+            let exts = all_media_extensions();
             rfd::FileDialog::new()
                 .set_title(title)
-                .add_filter("音视频与播放列表", MEDIA_EXTENSIONS)
+                .add_filter("音视频与播放列表", &exts)
                 .add_filter("所有文件 (*.*)", &["*"])
                 .pick_files()
         });
@@ -95,12 +112,10 @@ impl PlayerShell {
 
     pub fn import_playlist_async(&mut self, cx: &mut Context<Self>) {
         let rx = run_sta_dialog(|| {
+            let exts = playlist_extensions();
             rfd::FileDialog::new()
                 .set_title("导入播放列表")
-                .add_filter(
-                    "播放列表",
-                    &["m3u8", "m3u", "dpl", "xspf", "pls", "cue", "wpl", "asx"],
-                )
+                .add_filter("播放列表", &exts)
                 .pick_file()
         });
         cx.spawn(async move |weak, cx| {
@@ -148,9 +163,10 @@ impl PlayerShell {
 
     pub fn load_external_audio_async(&mut self, cx: &mut Context<Self>) {
         let rx = run_sta_dialog(|| {
+            let exts = audio_extensions();
             rfd::FileDialog::new()
                 .set_title("添加外挂音轨")
-                .add_filter("外挂音轨", &["m4a", "ac3", "eac3", "flac", "dts", "aac", "wav", "opus"])
+                .add_filter("外挂音轨", &exts)
                 .pick_file()
         });
         cx.spawn(async move |weak, cx| {
@@ -169,7 +185,7 @@ impl PlayerShell {
         let rx = run_sta_dialog(|| {
             rfd::FileDialog::new()
                 .set_title("添加外挂字幕")
-                .add_filter("字幕文件", &["srt", "ass", "ssa", "vtt", "sup", "sub"])
+                .add_filter("字幕文件", SUBTITLE_EXTENSIONS)
                 .pick_file()
         });
         cx.spawn(async move |weak, cx| {
@@ -186,9 +202,11 @@ impl PlayerShell {
 
     pub fn load_external_lyrics_async(&mut self, cx: &mut Context<Self>) {
         let rx = run_sta_dialog(|| {
+            let mut exts = LYRICS_EXTENSIONS.to_vec();
+            exts.extend_from_slice(&["srt", "vtt", "ass", "txt"]);
             rfd::FileDialog::new()
                 .set_title("加载同步歌词")
-                .add_filter("歌词文件", &["lrc", "elrc", "ttml", "yrc", "qrc", "srt", "vtt", "ass", "txt"])
+                .add_filter("歌词文件", &exts)
                 .pick_file()
         });
         cx.spawn(async move |weak, cx| {

@@ -1,4 +1,4 @@
-use candy_core::associations::FORMAT_CATALOG;
+use candy_core::associations::{ExtensionMediaRole, FORMAT_CATALOG, classify_path};
 use candy_core::config::keymaps::{KeymapPreset, KeymapTable, SHORTCUT_ACTIONS, ShortcutAction};
 use candy_core::config::settings::Settings;
 use candy_core::logging::redact_credentials;
@@ -18,15 +18,24 @@ use std::cmp::Ordering;
 use std::fs;
 
 #[test]
-fn format_catalog_has_exact_80_formats_and_60_recommended_defaults() {
-    assert_eq!(FORMAT_CATALOG.len(), 80);
+fn format_catalog_has_exact_94_formats_and_68_recommended_defaults() {
+    assert_eq!(FORMAT_CATALOG.len(), 94);
     let defaults = Settings::default();
-    assert_eq!(defaults.associations.selected_extensions.len(), 60);
+    assert_eq!(defaults.associations.selected_extensions.len(), 68);
     assert!(!defaults.associations.keep_on_startup);
     assert!(!defaults.advanced.debug_logging);
     assert!(!defaults.av.exclusive_bit_perfect);
     assert!(defaults.av.hdmi_passthrough);
     assert!(defaults.av.replay_gain);
+
+    assert_eq!(classify_path(std::path::Path::new("BDMV")), Some(ExtensionMediaRole::Video));
+    assert_eq!(classify_path(std::path::Path::new("VIDEO_TS")), Some(ExtensionMediaRole::Video));
+    assert_eq!(classify_path(std::path::Path::new("index.bdmv")), Some(ExtensionMediaRole::Video));
+    assert_eq!(classify_path(std::path::Path::new("00001.mpls")), Some(ExtensionMediaRole::Video));
+    assert_eq!(classify_path(std::path::Path::new("filter.vpy")), Some(ExtensionMediaRole::Video));
+    assert_eq!(classify_path(std::path::Path::new("atmos.thd")), Some(ExtensionMediaRole::Audio));
+    assert_eq!(classify_path(std::path::Path::new("master.dtshd")), Some(ExtensionMediaRole::Audio));
+    assert_eq!(classify_path(std::path::Path::new("movie.smi")), Some(ExtensionMediaRole::Subtitle));
 }
 
 #[test]
