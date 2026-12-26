@@ -43,6 +43,10 @@ FFMPEG_REMOVE_DEPENDS = {
     "libmodplug",
     "libvpl",
     "libzvbi",
+    "libva",
+    "openssl",
+    "libssh",
+    "libsrt",
     "fontconfig",
     "openal-soft",
     "amf-headers",
@@ -70,6 +74,10 @@ FFMPEG_REMOVE_FLAGS = {
     "--enable-libvpl",
     "--enable-libmfx",
     "--enable-libzvbi",
+    "--enable-vaapi",
+    "--enable-openssl",
+    "--enable-libssh",
+    "--enable-libsrt",
     "--enable-libfontconfig",
     "--enable-openal",
     "--enable-amf",
@@ -84,6 +92,12 @@ FFMPEG_INJECT_FLAGS = [
     "--enable-version3",
     "--disable-programs",
     "--disable-doc",
+    "--disable-debug",
+    "--disable-avdevice",
+    "--disable-indevs",
+    "--disable-outdevs",
+    "--disable-vaapi",
+    "--enable-schannel",
     "--disable-encoders",
     "--enable-encoder=png,mjpeg",
     "--disable-muxers",
@@ -140,6 +154,10 @@ MPV_MESON_OVERRIDES = {
     "sixel": "disabled",
     "libarchive": "disabled",
     "libcurl": "disabled",
+    "libavdevice": "disabled",
+    "vaapi": "disabled",
+    "vaapi-win32": "disabled",
+    "c_link_args": "'-Wl,--gc-sections'",
     "pdf-build": "disabled",
     "manpage-build": "disabled",
 }
@@ -217,6 +235,12 @@ def patch_ffmpeg_cmake(path: Path, dry_run: bool) -> None:
     if inject_lines:
         replacement = anchor_line + "\n" + "\n".join(inject_lines)
         text = text.replace(anchor_line, replacement, 1)
+
+    # Enable per-function/data sections in FFmpeg static libs for linker --gc-sections
+    text = text.replace(
+        "--extra-cflags='-Wno-error=int-conversion'",
+        "--extra-cflags='-Wno-error=int-conversion -ffunction-sections -fdata-sections'",
+    )
 
     print(f"[ffmpeg.cmake] removed deps : {removed_deps}")
     print(f"[ffmpeg.cmake] removed flags: {sorted(set(removed_flags))}")
@@ -309,6 +333,20 @@ def patch_libass_cmake(path: Path, dry_run: bool) -> None:
             path.write_text(text, encoding="utf-8")
 
 
+def patch_shaderc_cmake(path: Path, dry_run: bool) -> None:
+    if not path.exists():
+        return
+    original = path.read_text(encoding="utf-8")
+    text = original.replace(
+        "-DCMAKE_CXX_FLAGS='${CMAKE_CXX_FLAGS} -std=c++17'",
+        "-DENABLE_HLSL=OFF\n        -DCMAKE_CXX_FLAGS='${CMAKE_CXX_FLAGS} -std=c++17 -ffunction-sections -fdata-sections'",
+    )
+    if text != original:
+        print("[shaderc.cmake] disabled HLSL frontend and enabled function/data sections")
+        if not dry_run:
+            path.write_text(text, encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Apply CandyPlayer GPL audiophile-trimmed patches to mpv-winbuild-cmake."
@@ -329,6 +367,7 @@ def main() -> int:
     ffmpeg_cmake = packages_dir / "ffmpeg.cmake"
     mpv_cmake = packages_dir / "mpv.cmake"
     libass_cmake = packages_dir / "libass.cmake"
+    shaderc_cmake = packages_dir / "shaderc.cmake"
 
     for required in (ffmpeg_cmake, mpv_cmake):
         if not required.exists():
@@ -338,6 +377,7 @@ def main() -> int:
     patch_ffmpeg_cmake(ffmpeg_cmake, args.dry_run)
     patch_mpv_cmake(mpv_cmake, args.dry_run)
     patch_libass_cmake(libass_cmake, args.dry_run)
+    patch_shaderc_cmake(shaderc_cmake, args.dry_run)
     print("Done patching mpv-winbuild-cmake for CandyPlayer.")
     return 0
 

@@ -19,9 +19,9 @@ on:
           - shinchiro/mpv-winbuild-cmake
           - zhongfly/mpv-winbuild
       windows_arches:
-        description: "Windows CPU microarch targets (comma-separated: x86-64-v3,x86-64)"
+        description: "Windows CPU microarch targets (comma-separated; x86-64 is safest under MinGW-GCC, FFmpeg/dav1d still use runtime AVX2)"
         type: string
-        default: "x86-64-v3,x86-64"
+        default: "x86-64"
       macos_include_x86_64:
         description: "Also build Intel macOS x86_64 in addition to Apple Silicon arm64"
         type: boolean
@@ -157,7 +157,7 @@ jobs:
           cp "${DLL_PATH}" "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
           mpv-winbuild/build64/install/bin/x86_64-w64-mingw32-strip --strip-unneeded "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll" || true
           ls -lh "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
-          7z a -t7z -mx=9 -m0=lzma2 \
+          7z a -t7z -mx=9 -m0=BCJ2 -m1=LZMA2:d64m -m2=LZMA2:d19 -m3=LZMA2:d19 -mb0:1 -mb0s1:2 -mb0s2:3 \
             "dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z" \
             "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
           ls -lh "dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z"
