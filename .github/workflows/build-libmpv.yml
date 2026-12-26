@@ -1,0 +1,251 @@
+name: Build CandyPlayer libmpv (GPL Audiophile Trimmed)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Target platforms to build"
+        type: choice
+        default: "all"
+        options:
+          - all
+          - windows
+          - macos
+      windows_upstream:
+        description: "Upstream Windows build recipe repo"
+        type: choice
+        default: "shinchiro/mpv-winbuild-cmake"
+        options:
+          - shinchiro/mpv-winbuild-cmake
+          - zhongfly/mpv-winbuild
+      windows_arches:
+        description: "Windows CPU microarch targets (comma-separated: x86-64-v3,x86-64)"
+        type: string
+        default: "x86-64-v3,x86-64"
+      macos_include_x86_64:
+        description: "Also build Intel macOS x86_64 in addition to Apple Silicon arm64"
+        type: boolean
+        default: false
+      publish_release:
+        description: "Publish artifacts as a GitHub Release tag (libmpv-YYYYMMDD)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-libmpv-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      win_matrix: ${{ steps.set.outputs.win_matrix }}
+      mac_matrix: ${{ steps.set.outputs.mac_matrix }}
+      run_windows: ${{ steps.set.outputs.run_windows }}
+      run_macos: ${{ steps.set.outputs.run_macos }}
+      release_tag: ${{ steps.set.outputs.release_tag }}
+    steps:
+      - id: set
+        shell: python3 {0}
+        run: |
+          import datetime, json, os
+          platforms = "${{ inputs.platforms }}"
+          run_win = platforms in ("all", "windows")
+          run_mac = platforms in ("all", "macos")
+          arches = [a.strip() for a in "${{ inputs.windows_arches }}".split(",") if a.strip()]
+          win_matrix = {"include": [{"gcc_arch": a} for a in arches]}
+          mac_include = [{"arch": "arm64", "runner": "macos-14"}]
+          if "${{ inputs.macos_include_x86_64 }}" == "true":
+              mac_include.append({"arch": "x86_64", "runner": "macos-15-intel"})
+          mac_matrix = {"include": mac_include}
+          tag = "libmpv-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"run_windows={str(run_win).lower()}\n")
+              f.write(f"run_macos={str(run_mac).lower()}\n")
+              f.write(f"win_matrix={json.dumps(win_matrix)}\n")
+              f.write(f"mac_matrix={json.dumps(mac_matrix)}\n")
+              f.write(f"release_tag={tag}\n")
+
+  build-windows:
+    needs: plan
+    if: needs.plan.outputs.run_windows == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.win_matrix) }}
+    steps:
+      - name: Checkout CandyPlayer scripts
+        uses: actions/checkout@v4
+
+      - name: Install Linux cross-compilation prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build meson pkg-config \
+            git curl wget p7zip-full nasm yasm gperf ragel flex bison \
+            python3-mako python3-pip texinfo autopoint gettext libtool \
+            autoconf automake lzip unzip clang lld llvm
+
+      - name: Clone upstream mpv-winbuild recipe
+        run: |
+          git clone --depth 1 "https://github.com/${{ inputs.windows_upstream }}.git" mpv-winbuild
+
+      - name: Apply CandyPlayer GPL audiophile-trimmed patch
+        run: |
+          python3 scripts/libmpv/patch_winbuild.py mpv-winbuild
+
+      - name: Cache LLVM-MinGW cross toolchain
+        id: toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: mpv-winbuild/build64/install
+          key: candy-libmpv-llvm-toolchain-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
+          restore-keys: |
+            candy-libmpv-llvm-toolchain-${{ matrix.gcc_arch }}-
+
+      - name: Configure CMake (Clang + ThinLTO + ${{ matrix.gcc_arch }})
+        working-directory: mpv-winbuild
+        run: |
+          cmake -G Ninja \
+            -DTARGET_ARCH=x86_64-w64-mingw32 \
+            -DGCC_ARCH=${{ matrix.gcc_arch }} \
+            -DCOMPILER_TOOLCHAIN=clang \
+            -DSINGLE_SOURCE_LOCATION="${{ runner.temp }}/src_packages" \
+            -B build64 -S .
+
+      - name: Build cross toolchain (if not cached)
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        working-directory: mpv-winbuild/build64
+        run: |
+          ninja llvm-clang || ninja gcc
+
+      - name: Build libmpv-2.dll
+        working-directory: mpv-winbuild/build64
+        run: |
+          ninja mpv-dev || ninja libmpv || ninja mpv
+
+      - name: Locate, strip, and package libmpv-2.dll
+        run: |
+          mkdir -p dist/win-${{ matrix.gcc_arch }}
+          DLL_PATH="$(find mpv-winbuild/build64 -name 'libmpv-2.dll' | head -n 1)"
+          if [[ -z "${DLL_PATH}" ]]; then
+            echo "ERROR: libmpv-2.dll not found in build output" >&2
+            exit 1
+          fi
+          cp "${DLL_PATH}" "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
+          llvm-strip --strip-unneeded "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll" || true
+          ls -lh "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
+          7z a -t7z -mx=9 -m0=lzma2 \
+            "dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z" \
+            "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
+          ls -lh "dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z"
+
+      - name: Upload Windows raw build for smoke test
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-windows-${{ matrix.gcc_arch }}
+          path: |
+            dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll
+            dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z
+
+  smoke-test-windows:
+    needs: [plan, build-windows]
+    if: needs.plan.outputs.run_windows == 'true'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.win_matrix) }}
+    steps:
+      - name: Checkout CandyPlayer scripts
+        uses: actions/checkout@v4
+
+      - name: Download Windows libmpv artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: libmpv-windows-${{ matrix.gcc_arch }}
+          path: dist/test-win
+
+      - name: Run Windows libmpv Smoke Test
+        shell: pwsh
+        run: |
+          python scripts/libmpv/smoke_test.py dist/test-win/libmpv-2.dll --strict
+
+  build-and-test-macos:
+    needs: plan
+    if: needs.plan.outputs.run_macos == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.mac_matrix) }}
+    steps:
+      - name: Checkout CandyPlayer scripts
+        uses: actions/checkout@v4
+
+      - name: Build single-arch macOS libmpv.2.dylib
+        run: |
+          chmod +x scripts/libmpv/build_macos_libmpv.sh
+          ./scripts/libmpv/build_macos_libmpv.sh \
+            --arch "${{ matrix.arch }}" \
+            --out-dir "dist/macos-${{ matrix.arch }}"
+
+      - name: Run macOS libmpv Smoke Test
+        run: |
+          python3 scripts/libmpv/smoke_test.py "dist/macos-${{ matrix.arch }}/libmpv.2.dylib" --strict
+
+      - name: Package macOS libmpv tarball
+        run: |
+          tar -C "dist/macos-${{ matrix.arch }}" -cJf \
+            "dist/CandyPlayer-libmpv-macos-${{ matrix.arch }}.tar.xz" .
+          ls -lh "dist/CandyPlayer-libmpv-macos-${{ matrix.arch }}.tar.xz"
+
+      - name: Upload macOS libmpv artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-macos-${{ matrix.arch }}
+          path: |
+            dist/CandyPlayer-libmpv-macos-${{ matrix.arch }}.tar.xz
+
+  package-release:
+    needs: [plan, smoke-test-windows, build-and-test-macos]
+    if: |
+      always() &&
+      (needs.smoke-test-windows.result == 'success' || needs.smoke-test-windows.result == 'skipped') &&
+      (needs.build-and-test-macos.result == 'success' || needs.build-and-test-macos.result == 'skipped')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all verified artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-stage
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-stage
+        run: |
+          rm -f libmpv-2.dll
+          sha256sum CandyPlayer-libmpv-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: CandyPlayer-libmpv-release-${{ needs.plan.outputs.release_tag }}
+          path: |
+            release-stage/CandyPlayer-libmpv-*
+            release-stage/SHA256SUMS.txt
+
+      - name: Publish GitHub Release (optional)
+        if: inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.plan.outputs.release_tag }}
+          name: "CandyPlayer libmpv (${{ needs.plan.outputs.release_tag }})"
+          body: |
+            Automated GPL audiophile-trimmed `libmpv` builds for CandyPlayer (Windows & macOS).
+            All binaries passed automated dependency audit and functional Smoke Test.
+          files: |
+            release-stage/CandyPlayer-libmpv-*
+            release-stage/SHA256SUMS.txt

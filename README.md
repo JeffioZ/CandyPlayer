@@ -47,7 +47,7 @@ candyplayer/
 
 - Windows 10 / 11（64-bit）
 - Rust 1.85+（支持 Rust Edition 2024）
-- 运行真实音视频解码需准备 `libmpv-2.dll`（推荐使用 `media-kit/libmpv-win32-video-cmake` 纯解码精简版，去掉视频编码器与脚本引擎后约 54.5 MB，7z 压缩约 15.4 MB；亦兼容 `shinchiro/mpv-winbuild-cmake` 全量版），放置于以下任一路径：
+- 运行真实音视频解码需准备 `libmpv-2.dll`（推荐使用本仓库 `.github/workflows/build-libmpv.yml` 自动构建的 **GPL 满血精简版**，保留蓝光原盘 `libbluray`、`dvdnav`、`librubberband`、`vulkan`、`libavfilter` 与 `x86-64-v3` 优化，裁掉视频编码器与脚本引擎后约 55–68 MB；亦兼容 `zhongfly/mpv-winbuild`、`shinchiro/mpv-winbuild-cmake` 全量版及 `media-kit` 精简版，详见 [scripts/libmpv/README.md](scripts/libmpv/README.md)），放置于以下任一路径：
   - `bin/libmpv-2.dll`（开发期 `cargo run` 自动识别）
   - `target/debug/libmpv-2.dll` 或 `target/release/libmpv-2.dll`（与 `candyplayer.exe` 同级）
 

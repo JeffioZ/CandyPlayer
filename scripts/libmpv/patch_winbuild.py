@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""
+Patch upstream `shinchiro/mpv-winbuild-cmake` (or `zhongfly/mpv-winbuild` submodule)
+into the CandyPlayer GPL audiophile-trimmed `libmpv-2.dll` build profile.
+
+Profile goals:
+- Keep FULL audiophile playback capabilities (GPL):
+  libplacebo, d3d11, d3d-hwaccel, vulkan, shaderc, spirv-cross, lcms2, uchardet,
+  subrandr, libbluray, dvdnav, librubberband, vapoursynth, libswresample, libavfilter,
+  full FFmpeg decoders, spdif muxer (TrueHD/DTS/AC3 passthrough), png/mjpeg screenshot encoders.
+- Trim zero-loss bloat for CandyPlayer:
+  FFmpeg heavy video/audio encoders & CLI tools, mpv cplayer/lua/javascript,
+  OpenGL/ANGLE backends, fontconfig (CandyPlayer uses Windows DirectWrite),
+  sdl2-gamepad, openal, sixel, pdf/manpage docs.
+- Enable ThinLTO + O3 + release strip.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+# Heavy external encoder-only / unused deps we strip from ffmpeg.cmake
+FFMPEG_REMOVE_DEPENDS = {
+    "x264",
+    "x265",
+    "svtav1",
+    "aom",
+    "libvpx",
+    "xvidcore",
+    "lame",
+    "opus",
+    "vorbis",
+    "ogg",
+    "theora",
+    "speex",
+    "libwebp",
+    "libjxl",
+    "libopenmpt",
+    "libmodplug",
+    "amf-headers",
+    "nvcodec-headers",  # d3d11va handles NVIDIA/AMD/Intel zero-copy HW decode cleanly
+}
+
+FFMPEG_REMOVE_FLAGS = {
+    "--enable-libx264",
+    "--enable-libx265",
+    "--enable-libsvtav1",
+    "--enable-libaom",
+    "--enable-libvpx",
+    "--enable-libxvid",
+    "--enable-libmp3lame",
+    "--enable-libfdk-aac",
+    "--enable-libopus",
+    "--enable-libvorbis",
+    "--enable-libtheora",
+    "--enable-libspeex",
+    "--enable-libwebp",
+    "--enable-libjxl",
+    "--enable-libopenmpt",
+    "--enable-libmodplug",
+    "--enable-amf",
+    "--enable-nvenc",
+    "--enable-cuvid",
+    "--enable-cuda-llvm",
+    "--enable-libvpl",
+    "--enable-libmfx",
+}
+
+FFMPEG_INJECT_FLAGS = [
+    "--enable-gpl",
+    "--enable-version3",
+    "--disable-programs",
+    "--disable-doc",
+    "--disable-encoders",
+    "--enable-encoder=png,mjpeg",
+    "--disable-muxers",
+    "--enable-muxer=spdif,null",
+    "--enable-swresample",
+    "--enable-avfilter",
+]
+
+# Unused mpv external deps stripped from mpv.cmake
+MPV_REMOVE_DEPENDS = {
+    "luajit",
+    "mujs",
+    "angle-headers",
+    "sdl2",
+    "openal-soft",
+    "libarchive",
+    "fontconfig",
+    "libjpeg",
+}
+
+# Desired mpv meson options (key -> value)
+MPV_MESON_OVERRIDES = {
+    "gpl": "true",
+    "libmpv": "true",
+    "cplayer": "false",
+    "optimization": "3",
+    "debug": "false",
+    "b_ndebug": "true",
+    "b_lto": "true",
+    "b_lto_mode": "thin",
+    "d3d11": "enabled",
+    "d3d-hwaccel": "enabled",
+    "vulkan": "enabled",
+    "shaderc": "enabled",
+    "spirv-cross": "enabled",
+    "libplacebo": "enabled",
+    "libbluray": "enabled",
+    "dvdnav": "enabled",
+    "rubberband": "enabled",
+    "vapoursynth": "enabled",
+    "lcms2": "enabled",
+    "uchardet": "enabled",
+    "subrandr": "enabled",
+    "lua": "disabled",
+    "javascript": "disabled",
+    "gl": "disabled",
+    "egl-angle": "disabled",
+    "egl-angle-lib": "disabled",
+    "egl-angle-win32": "disabled",
+    "fontconfig": "disabled",
+    "sdl2-gamepad": "disabled",
+    "openal": "disabled",
+    "sixel": "disabled",
+    "libarchive": "disabled",
+    "pdf-build": "disabled",
+    "manpage-build": "disabled",
+}
+
+
+def strip_depends_block(content: str, remove_set: set[str]) -> tuple[str, list[str]]:
+    """Remove specified package tokens inside ExternalProject_Add(... DEPENDS ...)."""
+    removed: list[str] = []
+
+    def _repl(match: re.Match[str]) -> str:
+        header = match.group(1)
+        body = match.group(2)
+        lines = body.splitlines()
+        new_lines: list[str] = []
+        for line in lines:
+            tokens = line.split()
+            kept_tokens: list[str] = []
+            for tok in tokens:
+                if tok in remove_set:
+                    removed.append(tok)
+                else:
+                    kept_tokens.append(tok)
+            if kept_tokens:
+                indent = line[: len(line) - len(line.lstrip())]
+                new_lines.append(indent + " ".join(kept_tokens))
+        return header + "\n".join(new_lines) + "\n"
+
+    pattern = re.compile(
+        r"(DEPENDS\s*\n)((?:[ \t]+[A-Za-z0-9_.\-]+\s*\n)+)",
+        re.MULTILINE,
+    )
+    updated = pattern.sub(_repl, content)
+    return updated, sorted(set(removed))
+
+
+def patch_ffmpeg_cmake(path: Path, dry_run: bool) -> None:
+    original = path.read_text(encoding="utf-8")
+    text, removed_deps = strip_depends_block(original, FFMPEG_REMOVE_DEPENDS)
+
+    lines = text.splitlines()
+    new_lines: list[str] = []
+    removed_flags: list[str] = []
+    for line in lines:
+        stripped = line.strip().strip('"').strip("'")
+        if stripped in FFMPEG_REMOVE_FLAGS:
+            removed_flags.append(stripped)
+            continue
+        new_lines.append(line)
+
+    text = "\n".join(new_lines) + "\n"
+
+    # Inject our CandyPlayer flags right before `--enable-gpl` or `--target-os=mingw32`
+    anchor_candidates = [
+        "--target-os=mingw32",
+        "--arch=",
+        "--cross-prefix=",
+    ]
+    anchor_line = None
+    for cand in anchor_candidates:
+        m = re.search(rf"^[ \t]*[\"']?{re.escape(cand)}[^\n]*$", text, re.MULTILINE)
+        if m:
+            anchor_line = m.group(0)
+            break
+
+    if anchor_line is None:
+        raise RuntimeError(f"Could not locate FFmpeg configure anchor in {path}")
+
+    existing_flags = set(re.findall(r"--[a-z0-9\-_=,]+", text))
+    inject_lines = []
+    indent = anchor_line[: len(anchor_line) - len(anchor_line.lstrip())]
+    for flag in FFMPEG_INJECT_FLAGS:
+        if flag not in existing_flags:
+            inject_lines.append(f"{indent}{flag}")
+
+    if inject_lines:
+        replacement = anchor_line + "\n" + "\n".join(inject_lines)
+        text = text.replace(anchor_line, replacement, 1)
+
+    print(f"[ffmpeg.cmake] removed deps : {removed_deps}")
+    print(f"[ffmpeg.cmake] removed flags: {sorted(set(removed_flags))}")
+    print(f"[ffmpeg.cmake] injected     : {[l.strip() for l in inject_lines]}")
+
+    if not dry_run:
+        path.write_text(text, encoding="utf-8")
+
+
+def patch_mpv_cmake(path: Path, dry_run: bool) -> None:
+    original = path.read_text(encoding="utf-8")
+    text, removed_deps = strip_depends_block(original, MPV_REMOVE_DEPENDS)
+
+    # Replace any existing -Dkey=value occurrences
+    seen_keys: set[str] = set()
+    for key, val in MPV_MESON_OVERRIDES.items():
+        pat = re.compile(rf"-D{re.escape(key)}=[^\s\"']+")
+        if pat.search(text):
+            text = pat.sub(f"-D{key}={val}", text)
+            seen_keys.add(key)
+
+    # Inject missing -Dkey=value right after `-Dlibmpv=true` (or `--cross-file=`)
+    missing = [
+        f"-D{k}={v}" for k, v in MPV_MESON_OVERRIDES.items() if k not in seen_keys
+    ]
+    if missing:
+        anchor = re.search(r"^[ \t]*-Dlibmpv=true[^\n]*$", text, re.MULTILINE)
+        if anchor is None:
+            anchor = re.search(r"^[ \t]*--cross-file=[^\n]*$", text, re.MULTILINE)
+        if anchor is None:
+            raise RuntimeError(f"Could not locate meson option anchor in {path}")
+        anchor_str = anchor.group(0)
+        indent = anchor_str[: len(anchor_str) - len(anchor_str.lstrip())]
+        injected = "\n".join(f"{indent}{opt}" for opt in missing)
+        text = text.replace(anchor_str, anchor_str + "\n" + injected, 1)
+
+    # Ensure libass does not pull in fontconfig if present in packages/libass.cmake
+    print(f"[mpv.cmake] removed deps    : {removed_deps}")
+    print(f"[mpv.cmake] overridden keys : {sorted(seen_keys)}")
+    print(f"[mpv.cmake] injected opts   : {missing}")
+
+    if not dry_run:
+        path.write_text(text, encoding="utf-8")
+
+
+def patch_libass_cmake(path: Path, dry_run: bool) -> None:
+    if not path.exists():
+        return
+    original = path.read_text(encoding="utf-8")
+    text, removed_deps = strip_depends_block(original, {"fontconfig"})
+    text = text.replace("-Dfontconfig=enabled", "-Dfontconfig=disabled")
+    text = text.replace("--enable-fontconfig", "--disable-fontconfig")
+    if text != original:
+        print(f"[libass.cmake] disabled fontconfig (removed deps: {removed_deps})")
+        if not dry_run:
+            path.write_text(text, encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Apply CandyPlayer GPL audiophile-trimmed patches to mpv-winbuild-cmake."
+    )
+    parser.add_argument(
+        "repo_dir",
+        type=Path,
+        help="Path to cloned shinchiro/mpv-winbuild-cmake or zhongfly/mpv-winbuild repo",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print planned edits without modifying files",
+    )
+    args = parser.parse_args()
+
+    packages_dir = args.repo_dir / "packages"
+    ffmpeg_cmake = packages_dir / "ffmpeg.cmake"
+    mpv_cmake = packages_dir / "mpv.cmake"
+    libass_cmake = packages_dir / "libass.cmake"
+
+    for required in (ffmpeg_cmake, mpv_cmake):
+        if not required.exists():
+            print(f"ERROR: Missing expected file: {required}", file=sys.stderr)
+            return 1
+
+    patch_ffmpeg_cmake(ffmpeg_cmake, args.dry_run)
+    patch_mpv_cmake(mpv_cmake, args.dry_run)
+    patch_libass_cmake(libass_cmake, args.dry_run)
+    print("Done patching mpv-winbuild-cmake for CandyPlayer.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
