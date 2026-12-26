@@ -92,6 +92,7 @@ MPV_REMOVE_DEPENDS = {
     "libarchive",
     "fontconfig",
     "libjpeg",
+    "curl",
 }
 
 # Desired mpv meson options (key -> value)
@@ -120,11 +121,11 @@ MPV_MESON_OVERRIDES = {
     "egl-angle": "disabled",
     "egl-angle-lib": "disabled",
     "egl-angle-win32": "disabled",
-    "fontconfig": "disabled",
     "sdl2-gamepad": "disabled",
     "openal": "disabled",
     "sixel": "disabled",
     "libarchive": "disabled",
+    "libcurl": "disabled",
     "pdf-build": "disabled",
     "manpage-build": "disabled",
 }

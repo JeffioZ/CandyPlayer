@@ -103,9 +103,9 @@ jobs:
         run: |
           python3 scripts/libmpv/patch_winbuild.py mpv-winbuild
 
-      - name: Cache MinGW-GCC cross toolchain
+      - name: Restore MinGW-GCC cross toolchain cache
         id: toolchain-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: mpv-winbuild/build64/install
           key: candy-libmpv-gcc-toolchain-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
@@ -128,10 +128,17 @@ jobs:
         run: |
           ninja gcc
 
+      - name: Save MinGW-GCC cross toolchain cache immediately
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: mpv-winbuild/build64/install
+          key: candy-libmpv-gcc-toolchain-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
+
       - name: Build libmpv-2.dll
         working-directory: mpv-winbuild/build64
         run: |
-          ninja mpv-dev || ninja libmpv || ninja mpv
+          ninja mpv
 
       - name: Dump CMake ExternalProject error logs on failure
         if: failure()

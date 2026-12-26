@@ -107,6 +107,8 @@ meson setup "${WORK_DIR}/build-mpv" "${WORK_DIR}/src/mpv" \
   -Db_ndebug=true \
   -Db_lto=true \
   -Dvulkan=enabled \
+  -Dvideotoolbox-pl=enabled \
+  -Dcoreaudio=enabled \
   -Dshaderc=enabled \
   -Dspirv-cross=enabled \
   -Dlibbluray=enabled \
@@ -118,7 +120,6 @@ meson setup "${WORK_DIR}/build-mpv" "${WORK_DIR}/src/mpv" \
   -Djavascript=disabled \
   -Dgl=disabled \
   -Dgl-cocoa=disabled \
-  -Dfontconfig=disabled \
   -Dopenal=disabled \
   -Dsdl2-gamepad=disabled \
   -Dsixel=disabled \
