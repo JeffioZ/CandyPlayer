@@ -248,6 +248,13 @@ def patch_mpv_cmake(path: Path, dry_run: bool) -> None:
     ]
     text = "\n".join(filtered_lines) + "\n"
 
+    # Drop the entire `copy-package-dir` post-step (only moves cplayer `mpv-package` dirs)
+    text = re.sub(
+        r"ExternalProject_Add_Step\s*\(\s*mpv\s+copy-package-dir[\s\S]*?\)\s*",
+        "",
+        text,
+    )
+
     # Replace any existing -Dkey=value occurrences
     seen_keys: set[str] = set()
     for key, val in MPV_MESON_OVERRIDES.items():
