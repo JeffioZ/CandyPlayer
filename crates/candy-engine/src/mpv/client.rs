@@ -1,0 +1,307 @@
+//! Thread-safe `MpvPlaybackEngine` lifecycle, `--wid` attachment, and automatic `MockPlaybackEngine` fallback.
+
+use crate::backend::{EngineTelemetry, MockPlaybackEngine, PlaybackEngine};
+use crate::bluray::resolve_media_open_target;
+use crate::mpv::event_pump::drain_events_and_read_telemetry;
+use crate::mpv::ffi::{
+    MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MpvApi, mpv_handle, to_cstring,
+};
+use crate::mpv::render::{base_gpu_next_init_options, load_geek_engine_conf};
+use crate::smart_policy::EnginePolicyPlan;
+use anyhow::{Context, Result};
+use candy_core::subtitle::font_stack::find_sandbox_fonts_dir;
+use parking_lot::Mutex;
+use std::ffi::{CString, c_char, c_double, c_int, c_void};
+use std::path::Path;
+use std::ptr;
+use std::sync::Arc;
+
+struct RawHandlePtr(*mut mpv_handle);
+// SAFETY: `libmpv` documents `mpv_handle` as thread-safe; we additionally serialize mutations behind `Mutex`.
+unsafe impl Send for RawHandlePtr {}
+unsafe impl Sync for RawHandlePtr {}
+
+pub struct MpvPlaybackEngine {
+    api: MpvApi,
+    handle: Mutex<RawHandlePtr>,
+}
+
+impl MpvPlaybackEngine {
+    pub fn try_new(raw_wid: Option<i64>, engine_conf_path: Option<&Path>) -> Result<Self> {
+        let api = MpvApi::load()?;
+        let raw = unsafe { (api.create)() };
+        if raw.is_null() {
+            anyhow::bail!("mpv_create returned null");
+        }
+
+        for (k, v) in base_gpu_next_init_options() {
+            let ck = to_cstring(k)?;
+            let cv = to_cstring(v)?;
+            let rc = unsafe { (api.set_option_string)(raw, ck.as_ptr(), cv.as_ptr()) };
+            if rc < 0 {
+                tracing::debug!("mpv base option {k}={v} skipped ({rc})");
+            }
+        }
+
+        if let Some(conf_path) = engine_conf_path {
+            for (k, v) in load_geek_engine_conf(conf_path) {
+                if let (Ok(ck), Ok(cv)) = (to_cstring(&k), to_cstring(&v)) {
+                    unsafe {
+                        let _ = (api.set_option_string)(raw, ck.as_ptr(), cv.as_ptr());
+                    }
+                }
+            }
+        }
+
+        if let Some(mut wid) = raw_wid {
+            let ck = to_cstring("wid")?;
+            let rc = unsafe {
+                (api.set_option)(
+                    raw,
+                    ck.as_ptr(),
+                    MPV_FORMAT_INT64,
+                    (&mut wid as *mut i64).cast::<c_void>(),
+                )
+            };
+            api.check_err(rc, "set_option(wid)")?;
+        }
+
+        if let Ok(lvl) = to_cstring("v") {
+            unsafe {
+                let _ = (api.request_log_messages)(raw, lvl.as_ptr());
+            }
+        }
+
+        let rc = unsafe { (api.initialize)(raw) };
+        if let Err(e) = api.check_err(rc, "mpv_initialize") {
+            unsafe { (api.terminate_destroy)(raw) };
+            return Err(e);
+        }
+
+        Ok(Self {
+            api,
+            handle: Mutex::new(RawHandlePtr(raw)),
+        })
+    }
+
+    fn run_cmd(&self, args: &[&str]) -> Result<()> {
+        let c_strings: Vec<CString> = args
+            .iter()
+            .map(|s| to_cstring(s))
+            .collect::<Result<Vec<_>>>()?;
+        let mut ptrs: Vec<*const c_char> = c_strings.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(ptr::null());
+        let guard = self.handle.lock();
+        let rc = unsafe { (self.api.command)(guard.0, ptrs.as_mut_ptr()) };
+        self.api
+            .check_err(rc, args.first().copied().unwrap_or("cmd"))
+    }
+}
+
+impl Drop for MpvPlaybackEngine {
+    fn drop(&mut self) {
+        let guard = self.handle.lock();
+        if !guard.0.is_null() {
+            unsafe { (self.api.terminate_destroy)(guard.0) };
+        }
+    }
+}
+
+impl PlaybackEngine for MpvPlaybackEngine {
+    fn backend_name(&self) -> &'static str {
+        "libmpv (vo=gpu-next / libplacebo)"
+    }
+
+    fn is_live_mpv(&self) -> bool {
+        true
+    }
+
+    fn attach_window_handle(&self, mut raw_wid: i64) -> Result<()> {
+        let ck = to_cstring("wid")?;
+        let guard = self.handle.lock();
+        let rc = unsafe {
+            (self.api.set_property)(
+                guard.0,
+                ck.as_ptr(),
+                MPV_FORMAT_INT64,
+                (&mut raw_wid as *mut i64).cast::<c_void>(),
+            )
+        };
+        self.api.check_err(rc, "set_property(wid)")
+    }
+
+    fn load_media(&self, path: &Path, start_sec: f64) -> Result<()> {
+        // Mount sibling `Fonts/` directory in-memory for this session without polluting OS fonts
+        let fonts_dir = find_sandbox_fonts_dir(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let _ = self.set_property_str("sub-fonts-dir", &fonts_dir);
+
+        let target = resolve_media_open_target(path);
+        if start_sec > 0.5 {
+            let _ = self.set_property_str("start", &format!("+{start_sec:.2}"));
+        } else {
+            let _ = self.set_property_str("start", "none");
+        }
+        self.run_cmd(&["loadfile", &target, "replace"])?;
+        self.set_paused(false)
+    }
+
+    fn set_paused(&self, paused: bool) -> Result<()> {
+        let ck = to_cstring("pause")?;
+        let mut flag: c_int = i32::from(paused);
+        let guard = self.handle.lock();
+        let rc = unsafe {
+            (self.api.set_property)(
+                guard.0,
+                ck.as_ptr(),
+                MPV_FORMAT_FLAG,
+                (&mut flag as *mut c_int).cast::<c_void>(),
+            )
+        };
+        self.api.check_err(rc, "set_property(pause)")
+    }
+
+    fn stop(&self) -> Result<()> {
+        self.run_cmd(&["stop"])
+    }
+
+    fn seek_absolute(&self, sec: f64) -> Result<()> {
+        self.run_cmd(&["seek", &format!("{sec:.3}"), "absolute+exact"])
+    }
+
+    fn seek_relative(&self, delta_sec: f64) -> Result<()> {
+        self.run_cmd(&["seek", &format!("{delta_sec:.3}"), "relative"])
+    }
+
+    fn frame_step(&self, forward: bool) -> Result<()> {
+        self.run_cmd(&[if forward {
+            "frame-step"
+        } else {
+            "frame-back-step"
+        }])
+    }
+
+    fn set_volume(&self, volume_percent: u16) -> Result<()> {
+        let ck = to_cstring("volume")?;
+        let mut val: c_double = f64::from(volume_percent.min(500));
+        let guard = self.handle.lock();
+        let rc = unsafe {
+            (self.api.set_property)(
+                guard.0,
+                ck.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                (&mut val as *mut c_double).cast::<c_void>(),
+            )
+        };
+        self.api.check_err(rc, "set_property(volume)")
+    }
+
+    fn set_muted(&self, muted: bool) -> Result<()> {
+        let ck = to_cstring("mute")?;
+        let mut flag: c_int = i32::from(muted);
+        let guard = self.handle.lock();
+        let rc = unsafe {
+            (self.api.set_property)(
+                guard.0,
+                ck.as_ptr(),
+                MPV_FORMAT_FLAG,
+                (&mut flag as *mut c_int).cast::<c_void>(),
+            )
+        };
+        self.api.check_err(rc, "set_property(mute)")
+    }
+
+    fn set_speed(&self, speed: f64) -> Result<()> {
+        let ck = to_cstring("speed")?;
+        let mut val: c_double = speed.clamp(0.25, 4.0);
+        let guard = self.handle.lock();
+        let rc = unsafe {
+            (self.api.set_property)(
+                guard.0,
+                ck.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                (&mut val as *mut c_double).cast::<c_void>(),
+            )
+        };
+        self.api.check_err(rc, "set_property(speed)")
+    }
+
+    fn select_audio_track(&self, track_id: i64) -> Result<()> {
+        self.set_property_str("aid", &track_id.to_string())
+    }
+
+    fn add_external_audio(&self, path: &Path) -> Result<()> {
+        let p = path.to_string_lossy();
+        self.run_cmd(&["audio-add", &p, "select"])
+    }
+
+    fn select_subtitles(&self, primary: Option<i64>, secondary: Option<i64>) -> Result<()> {
+        let sid = primary
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "no".into());
+        let sec = secondary
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "no".into());
+        self.set_property_str("sid", &sid)?;
+        self.set_property_str("secondary-sid", &sec)
+    }
+
+    fn add_external_subtitle(&self, path: &Path) -> Result<()> {
+        let p = path.to_string_lossy();
+        self.run_cmd(&["sub-add", &p, "select"])
+    }
+
+    fn apply_policy(&self, plan: &EnginePolicyPlan) -> Result<()> {
+        for (k, v) in &plan.mpv_properties {
+            let _ = self.set_property_str(k, v);
+        }
+        Ok(())
+    }
+
+    fn set_property_str(&self, name: &str, value: &str) -> Result<()> {
+        let ck = to_cstring(name)?;
+        let cv = to_cstring(value)?;
+        let guard = self.handle.lock();
+        let rc = unsafe { (self.api.set_property_string)(guard.0, ck.as_ptr(), cv.as_ptr()) };
+        self.api
+            .check_err(rc, name)
+            .with_context(|| format!("failed setting {name}={value}"))
+    }
+
+    fn take_screenshot(&self, output_path: &Path, include_subtitles: bool) -> Result<()> {
+        let mode = if include_subtitles {
+            "subtitles"
+        } else {
+            "video"
+        };
+        let p = output_path.to_string_lossy();
+        self.run_cmd(&["screenshot-to-file", &p, mode])
+    }
+
+    fn poll_telemetry(&self) -> EngineTelemetry {
+        let guard = self.handle.lock();
+        unsafe { drain_events_and_read_telemetry(&self.api, guard.0) }
+    }
+}
+
+/// Construct live `MpvPlaybackEngine` if `libmpv-2` is present, otherwise smoothly return `MockPlaybackEngine`.
+pub fn create_best_engine(
+    raw_wid: Option<i64>,
+    engine_conf_path: Option<&Path>,
+) -> Arc<dyn PlaybackEngine> {
+    match MpvPlaybackEngine::try_new(raw_wid, engine_conf_path) {
+        Ok(engine) => {
+            tracing::info!("Initialized live libmpv (vo=gpu-next) engine");
+            Arc::new(engine)
+        }
+        Err(err) => {
+            tracing::warn!("libmpv-2 not available ({err}); running with MockPlaybackEngine");
+            let mock = MockPlaybackEngine::new();
+            if let Some(wid) = raw_wid {
+                let _ = mock.attach_window_handle(wid);
+            }
+            Arc::new(mock)
+        }
+    }
+}

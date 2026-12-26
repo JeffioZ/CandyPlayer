@@ -1,0 +1,63 @@
+{
+  "id": "mineral-cobalt-cinema",
+  "name": "Mineral Cobalt Cinema",
+  "family": "Candy V3-B",
+  "surfaces": {
+    "l0_stage": "#090B0F",
+    "l1_chrome": "rgba(23, 26, 32, 0.82)",
+    "l2_popover": "rgba(32, 36, 45, 0.93)",
+    "l3_modal": "rgba(26, 30, 38, 0.96)",
+    "l4_scrim": "rgba(4, 6, 10, 0.56)",
+    "l_osd_badge": "rgba(10, 12, 16, 0.84)",
+    "control_fill": "rgba(255, 255, 255, 0.07)",
+    "control_hover": "rgba(199, 218, 255, 0.14)",
+    "control_pressed": "rgba(199, 218, 255, 0.10)",
+    "pill_track": "rgba(255, 255, 255, 0.045)"
+  },
+  "borders": {
+    "subtle": "rgba(199, 218, 255, 0.09)",
+    "glass": "rgba(199, 218, 255, 0.14)",
+    "modal": "rgba(199, 218, 255, 0.16)",
+    "osd": "rgba(255, 255, 255, 0.18)",
+    "strong": "rgba(111, 160, 255, 0.38)",
+    "focus_ring": "rgba(111, 160, 255, 0.75)"
+  },
+  "sdr": {
+    "fg_primary": "#EEF1F6",
+    "fg_secondary": "#A4AEBF",
+    "fg_muted": "#8993A6",
+    "fg_inverse": "#0B152E",
+    "accent_primary": "#6FA0FF",
+    "accent_primary_hover": "#9EBEFF",
+    "accent_primary_active": "#5A8DF0",
+    "accent_hdr": "#F0B44C",
+    "accent_ok": "#4DD19D",
+    "accent_danger": "#F57680",
+    "subtitle_main": "#F8FAFC",
+    "subtitle_sub": "rgba(235, 240, 247, 0.86)",
+    "osd_badge_main": "#FFFFFF"
+  },
+  "hdr_dimmed_120nit": {
+    "fg_primary": "#C4CAD3",
+    "fg_secondary": "#8B93A0",
+    "fg_muted": "#687285",
+    "fg_inverse": "#0B152E",
+    "accent_primary": "#5C86D6",
+    "accent_primary_hover": "#799CE0",
+    "accent_primary_active": "#4E77C4",
+    "accent_hdr": "#CFA258",
+    "accent_ok": "#44B689",
+    "accent_danger": "#D46D6D",
+    "subtitle_main": "#CDD2DA",
+    "subtitle_sub": "rgba(198, 204, 214, 0.78)",
+    "osd_badge_main": "#D6DCE4"
+  },
+  "radii": {
+    "sm": 8.0,
+    "md": 12.0,
+    "popover": 14.0,
+    "lg": 16.0,
+    "modal": 18.0,
+    "pill": 999.0
+  }
+}

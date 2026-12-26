@@ -1,0 +1,268 @@
+//! Independent `372px` Subtitle / Synced Lyrics popover (`[ 字幕 | 字幕调节 ]`).
+
+use crate::app_shell::PlayerShell;
+use crate::components::button::secondary_button;
+use crate::components::motion::{
+    animate_pane_reveal, compute_control_popover_left, present_anchored_bottom_popover,
+};
+use crate::components::pill_group::pill_group;
+use crate::components::scrollbar::with_vertical_scrollbar;
+use crate::controller::ActivePopover;
+use crate::overlays::sub_tune_pane::{
+    dashed_add_btn, render_audio_lyrics_popover, render_sub_style_tune_tab, sub_row,
+};
+use candy_core::state::{MediaKind, SubtitleTrackKind};
+use gpui::{
+    AnyElement, Context, InteractiveElement, MouseButton, ParentElement, SharedString, Styled, div,
+    px, rgba,
+};
+
+pub fn render_sub_popover(
+    shell: &PlayerShell,
+    win_w: f32,
+    win_h: f32,
+    cx: &mut Context<PlayerShell>,
+) -> Option<AnyElement> {
+    let is_closing = shell.ctrl.is_popover_closing(ActivePopover::Subtitle);
+    if shell.ctrl.active_popover != Some(ActivePopover::Subtitle) && !is_closing {
+        return None;
+    }
+    let ctrl = &shell.ctrl;
+    let tokens = ctrl.tokens();
+    let is_audio = ctrl.snapshot.media_kind == MediaKind::Audio || ctrl.snapshot.audio_only_mode;
+    let anim_id = SharedString::from(if is_closing {
+        format!("sub-pop-exit-{}", ctrl.popover_seq)
+    } else {
+        format!("sub-pop-{}", ctrl.popover_seq)
+    });
+
+    if is_audio {
+        return Some(render_audio_lyrics_popover(shell, win_w, anim_id, is_closing, cx));
+    }
+
+    let left_px = compute_control_popover_left(win_w, 372.0, 187.0);
+    let max_body_h = (win_h - 210.0).clamp(160.0, 380.0);
+    let tune_tab = ctrl.sub_popover_tune_tab;
+    let active_kind = ctrl
+        .snapshot
+        .sub_tracks
+        .iter()
+        .find(|t| Some(t.id) == ctrl.snapshot.active_sub_id)
+        .and_then(|t| t.sub_kind)
+        .unwrap_or(SubtitleTrackKind::SrtOrVtt);
+
+    let body = if !tune_tab {
+        let off_selected = ctrl.snapshot.active_sub_id.is_none();
+        let mut list = div()
+            .id("sub-track-scroll")
+            .max_h(px(max_body_h - 72.0))
+            .pr(px(8.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .id("sub-trk-off-item")
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(9.0))
+                    .border_1()
+                    .border_color(if off_selected {
+                        tokens.selected_row_border
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .bg(if off_selected {
+                        tokens.selected_row_bg
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.control_fill))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.snapshot.active_sub_id = None;
+                            this.ctrl.snapshot.secondary_sub_id = None;
+                            let _ = this.ctrl.engine.select_subtitles(None, None);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(tokens.fg_primary)
+                            .child("关闭字幕"),
+                    ),
+            );
+
+        for (idx, trk) in ctrl.snapshot.sub_tracks.iter().enumerate() {
+            let tid = trk.id;
+            let selected = ctrl.snapshot.active_sub_id == Some(tid);
+            let is_ext = trk.is_external;
+            let id = SharedString::from(format!("sub-trk-{idx}"));
+            list = list.child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(9.0))
+                    .border_1()
+                    .border_color(if selected {
+                        tokens.selected_row_border
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .bg(if selected {
+                        tokens.selected_row_bg
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.control_fill))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.ctrl.snapshot.active_sub_id = Some(tid);
+                            let sec = this.ctrl.snapshot.secondary_sub_id.filter(|&s| s != tid);
+                            let _ = this.ctrl.engine.select_subtitles(Some(tid), sec);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_size(px(12.5))
+                            .text_color(tokens.fg_primary)
+                            .child(trk.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(if is_ext {
+                                rgba(0xf0b44c47)
+                            } else {
+                                tokens.border_subtle
+                            })
+                            .bg(tokens.control_fill)
+                            .text_size(px(10.0))
+                            .text_color(if is_ext {
+                                tokens.accent_hdr
+                            } else {
+                                tokens.fg_secondary
+                            })
+                            .child(if is_ext {
+                                "外挂".to_string()
+                            } else {
+                                trk.meta_summary.clone()
+                            }),
+                    ),
+            );
+        }
+
+        let sec_label = ctrl
+            .snapshot
+            .secondary_sub_id
+            .and_then(|sid| ctrl.snapshot.sub_tracks.iter().find(|t| t.id == sid))
+            .map(|t| t.short_tag.clone())
+            .unwrap_or_else(|| "无（点击轮换）".into());
+
+        let scroll_list =
+            with_vertical_scrollbar("sub-trk-scrollbar", list, &ctrl.scrolls.sub_tracks, cx);
+
+        animate_pane_reveal(
+            "sub-pane-tracks",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(scroll_list)
+                .child(sub_row(
+                    "第二字幕",
+                    ctrl.snapshot.sub_tracks.len() < 2,
+                    secondary_button(
+                        "sub-sec-cycle",
+                        sec_label,
+                        tokens,
+                        ctrl.snapshot.secondary_sub_id.is_some(),
+                        ctrl.snapshot.sub_tracks.len() < 2,
+                        cx.listener(|this, _, _, cx| {
+                            let candidates: Vec<i64> = this
+                                .ctrl
+                                .snapshot
+                                .sub_tracks
+                                .iter()
+                                .map(|t| t.id)
+                                .filter(|&id| Some(id) != this.ctrl.snapshot.active_sub_id)
+                                .collect();
+                            let next_sec = match this.ctrl.snapshot.secondary_sub_id {
+                                None => candidates.first().copied(),
+                                Some(cur) => candidates
+                                    .iter()
+                                    .position(|&x| x == cur)
+                                    .and_then(|i| candidates.get(i + 1).copied()),
+                            };
+                            this.ctrl.snapshot.secondary_sub_id = next_sec;
+                            let _ = this
+                                .ctrl
+                                .engine
+                                .select_subtitles(this.ctrl.snapshot.active_sub_id, next_sec);
+                            cx.notify();
+                        }),
+                    ),
+                    tokens,
+                ))
+                .child(dashed_add_btn(
+                    "sub-add-ext-btn",
+                    "+ 添加字幕",
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.load_external_subtitle_async(cx);
+                    }),
+                )),
+        )
+    } else {
+        render_sub_style_tune_tab(shell, max_body_h, active_kind, cx)
+    };
+
+    Some(present_anchored_bottom_popover(
+        anim_id,
+        left_px,
+        102.0,
+        ctrl.popover_sibling_switch,
+        is_closing,
+        div()
+            .id("sub-popover")
+            .w(px(372.0))
+            .p(px(14.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(tokens.border_glass)
+            .bg(tokens.l2_popover)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(pill_group(
+                "sub-pop-tabs",
+                &[(false, "字幕"), (true, "字幕调节")],
+                tune_tab,
+                tokens,
+                cx.listener(|this, &tab, _, cx| {
+                    this.ctrl.sub_popover_tune_tab = tab;
+                    cx.notify();
+                }),
+            ))
+            .child(body),
+    ))
+}

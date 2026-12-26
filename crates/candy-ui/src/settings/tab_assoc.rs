@@ -1,0 +1,315 @@
+//! Settings Tab 5 — File Associations (`关联`): 5-category **80-format** matrix (`18+16+12+14+20`),
+//! zero silent registry hijack on portable launch, and Win11 UCPD Default Apps helper.
+
+use crate::app_shell::PlayerShell;
+use crate::components::button::{primary_button, secondary_button};
+use crate::components::switch::toggle_switch;
+use crate::settings::{settings_group, settings_row};
+use candy_core::associations::{AssocCategory, ExtensionMediaRole, FORMAT_CATALOG};
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    Styled, div, px, rgba,
+};
+
+const CATEGORIES: &[AssocCategory] = &[
+    AssocCategory::MainVideo,
+    AssocCategory::DiscBroadcastVideo,
+    AssocCategory::HiResAudio,
+    AssocCategory::StandardAudio,
+    AssocCategory::LegacyVideoAndPlaylist,
+];
+
+pub fn render_tab_assoc(
+    shell: &PlayerShell,
+    cx: &mut Context<PlayerShell>,
+) -> AnyElement {
+    let assoc = &shell.ctrl.settings.associations;
+    let tokens = shell.ctrl.tokens();
+    let total_selected = assoc.selected_extensions.len();
+
+    let quick_actions = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(secondary_button(
+            "assoc-sel-all",
+            "全选 (80)",
+            tokens,
+            false,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.ctrl.settings.associations.selected_extensions =
+                    FORMAT_CATALOG.iter().map(|f| f.ext.to_string()).collect();
+                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                cx.notify();
+            }),
+        ))
+        .child(secondary_button(
+            "assoc-sel-video",
+            "仅视频",
+            tokens,
+            false,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.ctrl.settings.associations.selected_extensions = FORMAT_CATALOG
+                    .iter()
+                    .filter(|f| f.role == ExtensionMediaRole::Video)
+                    .map(|f| f.ext.to_string())
+                    .collect();
+                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                cx.notify();
+            }),
+        ))
+        .child(secondary_button(
+            "assoc-sel-audio",
+            "仅音频",
+            tokens,
+            false,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.ctrl.settings.associations.selected_extensions = FORMAT_CATALOG
+                    .iter()
+                    .filter(|f| f.role == ExtensionMediaRole::Audio)
+                    .map(|f| f.ext.to_string())
+                    .collect();
+                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                cx.notify();
+            }),
+        ))
+        .child(secondary_button(
+            "assoc-sel-none",
+            "清空",
+            tokens,
+            false,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.ctrl.settings.associations.selected_extensions.clear();
+                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                cx.notify();
+            }),
+        ))
+        .into_any_element();
+
+    let header_group = settings_group(
+        format!("已勾选 {total_selected} / {} 种媒体与列表格式", FORMAT_CATALOG.len()),
+        vec![
+            settings_row("快捷勾选", false, quick_actions, tokens),
+            settings_row(
+                "启动时保持关联（绿色便携版默认关闭）",
+                false,
+                toggle_switch(
+                    "assoc-keep-startup",
+                    assoc.keep_on_startup,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.settings.associations.keep_on_startup =
+                            !this.ctrl.settings.associations.keep_on_startup;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row(
+                "写入当前用户级关联 & 系统默认应用",
+                false,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(secondary_button(
+                        "assoc-open-os-btn",
+                        "打开系统默认应用",
+                        tokens,
+                        false,
+                        false,
+                        cx.listener(|this, _, _, _| {
+                            let _ = this.ctrl.platform.open_os_default_apps_settings();
+                        }),
+                    ))
+                    .child(primary_button(
+                        "assoc-apply-btn",
+                        "应用关联",
+                        tokens,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let exts = this.ctrl.settings.associations.selected_extensions.clone();
+                            match this.ctrl.platform.apply_file_associations(&exts) {
+                                Ok(n) => {
+                                    this.ctrl.show_hud(format!("已注册 {n} 种格式关联"), None, false)
+                                }
+                                Err(e) => {
+                                    this.ctrl.show_hud(format!("关联失败: {e}"), None, true)
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+                tokens,
+            ),
+        ],
+        tokens,
+    );
+
+    let mut page = div().w_full().flex().flex_col().child(header_group);
+
+    for (cat_idx, cat) in CATEGORIES.iter().copied().enumerate() {
+        let cat_entries: Vec<_> = FORMAT_CATALOG
+            .iter()
+            .filter(|e| e.category == cat)
+            .collect();
+        let cat_sel = cat_entries
+            .iter()
+            .filter(|e| assoc.selected_extensions.iter().any(|s| s == e.ext))
+            .count();
+        let is_open = shell.ctrl.assoc_cat_open[cat_idx];
+        let fold_head_id = SharedString::from(format!("assoc-fold-head-{cat_idx}"));
+
+        let mut fold_card = div()
+            .w_full()
+            .mt(px(10.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(tokens.border_subtle)
+            .bg(tokens.pill_track)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(fold_head_id)
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(if is_open {
+                        tokens.border_subtle
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.control_fill))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.ctrl.assoc_cat_open[cat_idx] = !this.ctrl.assoc_cat_open[cat_idx];
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(tokens.fg_primary)
+                                    .child(cat.label_zh()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(tokens.fg_muted)
+                                    .child(format!("{cat_sel} / {}", cat_entries.len())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(tokens.fg_muted)
+                            .child(if is_open { "▴" } else { "▾" }),
+                    ),
+            );
+
+        if is_open {
+            // Clean 5-column checkbox chip grid matching `proto/styles.css` `.ext-grid` / `.ext-chip`!
+            let mut chips = div().p(px(12.0)).flex().flex_wrap().gap(px(6.0));
+            for entry in &cat_entries {
+                let ext_str = entry.ext.to_string();
+                let selected = assoc.selected_extensions.iter().any(|s| s == entry.ext);
+                let chip_id = SharedString::from(format!("ext-chip-{}", entry.ext));
+
+                let checkbox = div()
+                    .w(px(11.0))
+                    .h(px(11.0))
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(if selected {
+                        tokens.accent_primary
+                    } else {
+                        rgba(0xc7daff38)
+                    })
+                    .bg(if selected {
+                        tokens.accent_primary
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(8.5))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(tokens.fg_inverse)
+                    .child(if selected { "✓" } else { "" });
+
+                chips = chips.child(
+                    div()
+                        .id(chip_id)
+                        .w(px(90.0))
+                        .h(px(28.0))
+                        .px(px(8.0))
+                        .rounded(px(7.0))
+                        .border_1()
+                        .border_color(if selected {
+                            tokens.selected_row_border
+                        } else {
+                            rgba(0xc7daff14)
+                        })
+                        .bg(if selected {
+                            rgba(0x6fa0ff1a)
+                        } else {
+                            rgba(0xffffff06)
+                        })
+                        .text_size(px(11.0))
+                        .text_color(if selected {
+                            tokens.fg_primary
+                        } else {
+                            tokens.fg_muted
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                let vec = &mut this.ctrl.settings.associations.selected_extensions;
+                                if let Some(pos) = vec.iter().position(|x| x == &ext_str) {
+                                    vec.remove(pos);
+                                } else {
+                                    vec.push(ext_str.clone());
+                                }
+                                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                                cx.notify();
+                            }),
+                        )
+                        .child(checkbox)
+                        .child(format!(".{}", entry.ext)),
+                );
+            }
+            fold_card = fold_card.child(chips);
+        }
+
+        page = page.child(fold_card);
+    }
+
+    page.into_any_element()
+}

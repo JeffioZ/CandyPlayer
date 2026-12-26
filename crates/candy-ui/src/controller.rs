@@ -1,0 +1,473 @@
+//! Central UI domain controller bridging GPUI views to `candy-core`, `candy-engine`, and `candy-platform`.
+
+pub use crate::chrome::cadence_aura::CadenceAuraState;
+use crate::components::spinner::MinDisplayLatch;
+pub use crate::controller_ops::{file_name_str, format_timecode, middle_elide_path};
+use crate::theme::hdr_dimming::resolve_tokens;
+use crate::theme::loader::I18nDict;
+use crate::theme::tokens::ThemeTokens;
+use candy_core::associations::{ExtensionMediaRole, classify_path};
+use candy_core::audio_meta::cover::{CoverSource, resolve_album_cover};
+use candy_core::audio_meta::tags::{AudioMetadata, read_audio_metadata};
+use candy_core::cache::lru_cache::DiskLruCache;
+use candy_core::config::DataPaths;
+use candy_core::config::keymaps::{KeymapTable, ShortcutAction};
+use candy_core::config::settings::Settings;
+use candy_core::logging::LogController;
+use candy_core::playlist::filter::PlaylistFilterSpec;
+use candy_core::playlist::io::import_playlist_file;
+use candy_core::playlist::sibling_matcher::find_sibling_episodes;
+use candy_core::playlist::sort::PlaylistSortMode;
+use candy_core::state::persistence::apply_media_switch_reset;
+use candy_core::state::{
+    AfterPlayAction, ErrorKind, ErrorRecoveryState, LoopMode, MediaKind, PinMode, PlaybackSnapshot,
+};
+use candy_core::storage::db::LibraryDb;
+use candy_core::storage::history_repo::HistoryRepo;
+use candy_core::storage::playlist_repo::{PlaylistItem, PlaylistRepo};
+use candy_core::storage::search_fts::{QuickSearchHit, QuickSearchIndex};
+use candy_core::subtitle::lyrics::{
+    LyricDocument, find_companion_lyric_file, load_lyrics_from_file, parse_lyrics_str,
+};
+use candy_core::subtitle::matcher::find_companion_subtitles;
+use candy_engine::backend::PlaybackEngine;
+use candy_engine::mediainfo::inspect_mediainfo_report;
+use candy_engine::smart_policy::{DisplayCapabilities, build_smart_policy};
+use candy_network::updater::UpdateStage;
+use gpui::ScrollHandle;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub struct UiScrollHandles {
+    pub settings: ScrollHandle,
+    pub playlist_queue: ScrollHandle,
+    pub playlist_recent: ScrollHandle,
+    pub playlist_chapters: ScrollHandle,
+    pub video_tune: ScrollHandle,
+    pub audio_tracks: ScrollHandle,
+    pub sub_tracks: ScrollHandle,
+    pub sub_tune: ScrollHandle,
+    pub tools: ScrollHandle,
+    pub specs_mi: ScrollHandle,
+    pub quick_search: ScrollHandle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivePopover {
+    Speed, Video, Audio, Subtitle, Tools, Playlist, Settings, QuickSearch, ContactSheet, OpenSplitMenu,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    General, Playback, AudioVideo, Hotkeys, Associations, Advanced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaylistTab {
+    #[default]
+    Queue, Recent, Chapters,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatusHudToast {
+    pub message: String,
+    pub meter_ratio: Option<f32>,
+    pub is_warning: bool,
+    pub expires_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct UndoBanner {
+    pub message: String,
+    pub expires_at: Instant,
+}
+
+pub struct AppController {
+    pub paths: DataPaths,
+    pub settings: Settings,
+    pub keymaps: KeymapTable,
+    pub i18n: I18nDict,
+    pub snapshot: PlaybackSnapshot,
+    pub engine: Arc<dyn PlaybackEngine>,
+    pub platform: Arc<dyn candy_platform::PlatformServices>,
+    pub history_repo: HistoryRepo,
+    pub playlist_repo: PlaylistRepo,
+    pub search_index: QuickSearchIndex,
+    pub cache: DiskLruCache,
+    pub logger: LogController,
+    pub playlist_items: Vec<PlaylistItem>,
+    pub playlist_filter: PlaylistFilterSpec,
+    pub playlist_sort: PlaylistSortMode,
+    pub playlist_tab: PlaylistTab,
+    pub playlist_search_open: bool,
+    pub loop_mode: LoopMode,
+    pub after_play_action: AfterPlayAction,
+    pub show_remaining_time: bool,
+    pub is_fullscreen: bool,
+    pub chrome_visible: bool,
+    pub pointer_inside_window: bool,
+    pub last_pointer_pos: (f32, f32),
+    pub last_pointer_activity: Instant,
+    pub timeline_hovered: bool,
+    pub timeline_hover_ratio: Option<f32>,
+    pub timeline_dragging: bool,
+    pub volume_hover_open: bool,
+    pub active_popover: Option<ActivePopover>,
+    pub closing_popover: Option<(ActivePopover, Instant)>,
+    pub closing_specs_until: Option<Instant>,
+    pub popover_sibling_switch: bool,
+    pub popover_seq: u32,
+    pub window_scale_preset: Option<u8>,
+    pub video_source_size: (u32, u32),
+    pub fit_video_pending: bool,
+    pub close_fade_pump_started: bool,
+    pub assoc_cat_open: [bool; 5],
+    pub sub_top_position: bool,
+    pub lyric_delay_ms: i64,
+    pub intro_skip_sec: Option<f64>,
+    pub outro_skip_sec: Option<f64>,
+    pub scrolls: UiScrollHandles,
+    pub specs_card_open: bool,
+    pub specs_mediainfo_tab: bool,
+    pub cached_mediainfo_text: String,
+    pub context_menu_pos: Option<(f32, f32)>,
+    pub drag_hover_active: bool,
+    pub settings_tab: SettingsTab,
+    pub audio_popover_tune_tab: bool,
+    pub sub_popover_tune_tab: bool,
+    pub recording_hotkey_action: Option<ShortcutAction>,
+    pub hotkey_conflict_notice: Option<String>,
+    pub quick_search_query: String,
+    pub quick_search_hits: Vec<QuickSearchHit>,
+    pub contact_sheet_grid: u8,
+    pub contact_sheet_header: bool,
+    pub mini_lyrics_dock_open: bool,
+    pub mini_playlist_dock_open: bool,
+    pub current_audio_meta: Option<AudioMetadata>,
+    pub current_cover: CoverSource,
+    pub current_lyrics: Option<LyricDocument>,
+    pub status_hud: Option<StatusHudToast>,
+    pub format_osd_until: Option<Instant>,
+    pub undo_banner: Option<UndoBanner>,
+    pub loading_latch: MinDisplayLatch,
+    pub cadence: CadenceAuraState,
+    pub boss_hidden: bool,
+    pub shutdown_done: bool,
+    pub update_stage: UpdateStage,
+}
+
+impl AppController {
+    pub fn new(
+        paths: DataPaths,
+        settings: Settings,
+        keymaps: KeymapTable,
+        db: LibraryDb,
+        logger: LogController,
+        engine: Arc<dyn PlaybackEngine>,
+        platform_svc: Arc<dyn candy_platform::PlatformServices>,
+    ) -> Self {
+        let i18n = I18nDict::load(settings.general.language);
+        let playlist_repo = PlaylistRepo::new(db.clone());
+        let playlist_items = playlist_repo.list_all().unwrap_or_default();
+        let snapshot = PlaybackSnapshot {
+            volume_percent: u16::from(settings.playback.volume_percent),
+            ..Default::default()
+        };
+
+        Self {
+            cache: DiskLruCache::with_default_limit(paths.cache_dir.clone()),
+            history_repo: HistoryRepo::new(db.clone()),
+            playlist_repo,
+            search_index: QuickSearchIndex::new(db),
+            paths,
+            settings,
+            keymaps,
+            i18n,
+            snapshot,
+            engine,
+            logger,
+            playlist_items,
+            playlist_filter: PlaylistFilterSpec::default(),
+            playlist_sort: PlaylistSortMode::NaturalNameAsc,
+            playlist_tab: PlaylistTab::Queue,
+            playlist_search_open: false,
+            loop_mode: LoopMode::Sequential,
+            after_play_action: AfterPlayAction::None,
+            show_remaining_time: false,
+            is_fullscreen: false,
+            chrome_visible: true,
+            pointer_inside_window: true,
+            last_pointer_pos: (0.0, 0.0),
+            last_pointer_activity: Instant::now(),
+            timeline_hovered: false,
+            timeline_hover_ratio: None,
+            timeline_dragging: false,
+            volume_hover_open: false,
+            active_popover: None,
+            closing_popover: None,
+            closing_specs_until: None,
+            popover_sibling_switch: false,
+            popover_seq: 0,
+            window_scale_preset: None,
+            video_source_size: (0, 0),
+            fit_video_pending: false,
+            close_fade_pump_started: false,
+            assoc_cat_open: [true, true, true, false, false],
+            sub_top_position: false,
+            lyric_delay_ms: 0,
+            intro_skip_sec: None,
+            outro_skip_sec: None,
+            scrolls: UiScrollHandles::default(),
+            specs_card_open: false,
+            specs_mediainfo_tab: false,
+            cached_mediainfo_text: String::new(),
+            context_menu_pos: None,
+            drag_hover_active: false,
+            settings_tab: SettingsTab::General,
+            audio_popover_tune_tab: false,
+            sub_popover_tune_tab: false,
+            recording_hotkey_action: None,
+            hotkey_conflict_notice: None,
+            quick_search_query: String::new(),
+            quick_search_hits: Vec::new(),
+            contact_sheet_grid: 4,
+            contact_sheet_header: true,
+            mini_lyrics_dock_open: true,
+            mini_playlist_dock_open: false,
+            current_audio_meta: None,
+            current_cover: CoverSource::VinylVectorFallback,
+            current_lyrics: None,
+            status_hud: None,
+            format_osd_until: None,
+            undo_banner: None,
+            loading_latch: MinDisplayLatch::default(),
+            cadence: CadenceAuraState::default(),
+            boss_hidden: false,
+            shutdown_done: false,
+            update_stage: UpdateStage::default(),
+            platform: platform_svc,
+        }
+    }
+
+    pub fn tokens(&self) -> ThemeTokens {
+        resolve_tokens(
+            self.snapshot.certification.is_hdr_active && self.snapshot.hdr_passthrough_active,
+            self.settings.av.hdr_ui_dim_120nit,
+        )
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        matches!(self.settings.general.pin_mode, PinMode::Always)
+            || (self.settings.general.pin_mode == PinMode::WhilePlaying && self.snapshot.is_playing)
+    }
+
+    pub fn show_hud(&mut self, msg: impl Into<String>, meter: Option<f32>, warn: bool) {
+        self.status_hud = Some(StatusHudToast {
+            message: msg.into(),
+            meter_ratio: meter,
+            is_warning: warn,
+            expires_at: Instant::now() + Duration::from_millis(1350),
+        });
+    }
+
+    pub fn toggle_popover(&mut self, target: ActivePopover) {
+        self.context_menu_pos = None;
+        let prev = self.active_popover;
+        let next = (prev != Some(target)).then_some(target);
+        self.popover_sibling_switch = match (prev, next) {
+            (Some(a), Some(b)) if a != b => is_bottom_bar_popover(a) && is_bottom_bar_popover(b),
+            _ => false,
+        };
+        if self.popover_sibling_switch {
+            self.closing_popover = None;
+        } else if let Some(old) = prev {
+            self.closing_popover = Some((old, Instant::now()));
+        }
+        self.popover_seq = self.popover_seq.wrapping_add(1);
+        self.active_popover = next;
+        if self.active_popover == Some(ActivePopover::QuickSearch) {
+            self.refresh_quick_search();
+        }
+    }
+
+    pub fn handle_escape_hierarchy(&mut self) -> bool {
+        if self.recording_hotkey_action.take().is_some() {
+            self.hotkey_conflict_notice = None;
+            true
+        } else if self.context_menu_pos.take().is_some() || self.close_active_popover() {
+            true
+        } else if self.specs_card_open {
+            self.close_specs_card();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn open_path(&mut self, path: PathBuf, play_now: bool) {
+        if path.is_dir() {
+            self.enqueue_directory(&path, play_now);
+            return;
+        }
+        match classify_path(&path) {
+            Some(ExtensionMediaRole::Subtitle) => {
+                let _ = self.engine.add_external_subtitle(&path);
+                self.show_hud(format!("已挂载字幕 · {}", file_name_str(&path)), None, false);
+                return;
+            }
+            Some(ExtensionMediaRole::Lyrics) => {
+                self.current_lyrics = load_lyrics_from_file(&path);
+                self.show_hud(format!("已加载歌词 · {}", file_name_str(&path)), None, false);
+                return;
+            }
+            Some(ExtensionMediaRole::Playlist) => {
+                if let Ok(entries) = import_playlist_file(&path) {
+                    let paths: Vec<PathBuf> =
+                        entries.into_iter().map(|e| PathBuf::from(e.path_or_url)).collect();
+                    self.enqueue_paths(&paths, "导入列表");
+                    if play_now && let Some(first) = paths.first() {
+                        self.start_single_media(first.clone());
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        if !path.exists() {
+            self.snapshot.active_error = Some(ErrorRecoveryState {
+                kind: ErrorKind::MissingFile,
+                title: "找不到该文件".into(),
+                display_path: middle_elide_path(&path.to_string_lossy(), 54),
+                detail: "该文件可能已移动，或外接存储设备已断开。".into(),
+                raw_path: path,
+            });
+            return;
+        }
+
+        if self.settings.playback.auto_queue_siblings {
+            let siblings = find_sibling_episodes(&path);
+            self.enqueue_paths(&siblings, "");
+        } else {
+            self.enqueue_paths(std::slice::from_ref(&path), "");
+        }
+
+        if play_now {
+            self.start_single_media(path);
+        }
+    }
+
+    pub(crate) fn start_single_media(&mut self, path: PathBuf) {
+        self.persist_current_media_progress();
+        let next_kind = match classify_path(&path) {
+            Some(ExtensionMediaRole::Audio) => MediaKind::Audio,
+            _ if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("iso")) =>
+            {
+                MediaKind::Disc
+            }
+            _ => MediaKind::Video,
+        };
+
+        apply_media_switch_reset(&mut self.snapshot, next_kind, &self.settings);
+        self.loading_latch.set_active(true);
+
+        let path_str = path.to_string_lossy().into_owned();
+        let start_sec = if self.settings.playback.resume_playback {
+            self.history_repo
+                .load_media_state(&path_str)
+                .ok()
+                .flatten()
+                .map(|s| s.resume_position_sec)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+
+        if next_kind == MediaKind::Audio {
+            let meta = read_audio_metadata(&path);
+            self.current_cover = resolve_album_cover(&path, Some(&self.cache));
+            self.current_lyrics = find_companion_lyric_file(&path)
+                .and_then(|p| load_lyrics_from_file(&p))
+                .or_else(|| {
+                    meta.as_ref()
+                        .and_then(|m| m.embedded_lyrics.as_deref())
+                        .map(|raw| parse_lyrics_str(raw, "lrc"))
+                });
+            self.current_audio_meta = meta;
+        } else {
+            self.current_audio_meta = None;
+            self.current_lyrics = None;
+            self.snapshot.mini_audio_mode = false;
+        }
+
+        self.apply_engine_smart_policy();
+        let _ = self.engine.set_volume(self.snapshot.volume_percent);
+        let _ = self.engine.set_speed(self.snapshot.speed);
+        let _ = self.engine.load_media(&path, start_sec);
+        for sub in find_companion_subtitles(&path) {
+            let _ = self.engine.add_external_subtitle(&sub);
+        }
+
+        self.snapshot.filename = file_name_str(&path);
+        self.snapshot.media_path = Some(path.clone());
+        self.snapshot.media_kind = next_kind;
+        self.snapshot.is_playing = true;
+        self.video_source_size = (0, 0);
+        self.window_scale_preset = None;
+        self.fit_video_pending = next_kind == MediaKind::Video
+            && self.settings.general.open_window_behavior
+                != candy_core::config::settings::OpenWindowBehavior::KeepWindow;
+        self.cached_mediainfo_text = inspect_mediainfo_report(&path);
+        self.loading_latch.set_active(false);
+        self.sync_from_engine();
+        self.format_osd_until = Some(Instant::now() + Duration::from_millis(4600));
+        self.record_history_entry(&path);
+        self.platform
+            .set_keep_screen_awake(next_kind != MediaKind::Audio);
+    }
+
+    pub fn apply_engine_smart_policy(&mut self) {
+        let monitors = self.platform.enumerate_monitors();
+        let gpus = self.platform.enumerate_gpus();
+        let battery = self.platform.read_battery_status();
+        let primary_mon = monitors.first();
+        let caps = DisplayCapabilities {
+            display_hdr_enabled: primary_mon.is_some_and(|m| m.hdr_active),
+            max_luminance_nits: primary_mon.and_then(|m| m.max_luminance_nits),
+            // Only send WASAPI exclusive bitstream SPDIF when user explicitly routes to an HDMI AVR/eARC sink!
+            has_avr_passthrough_sink: self.settings.av.hdmi_passthrough
+                && self.settings.av.audio_device == "avr-earc",
+            is_on_battery: battery.has_battery && !battery.is_charging,
+            has_multiple_gpus: gpus.len() > 1,
+        };
+        let plan = build_smart_policy(
+            &self.settings,
+            caps,
+            self.snapshot.certification.is_hdr_active,
+            6,
+            self.snapshot.audio_only_mode,
+            !self.snapshot.hwdec_active,
+            !self.snapshot.hdr_passthrough_active,
+            self.snapshot.video_mode,
+            self.snapshot.audio_scene,
+            self.snapshot.channel_mode,
+        );
+        let _ = self.engine.apply_policy(&plan);
+    }
+}
+
+pub fn is_bottom_bar_popover(p: ActivePopover) -> bool {
+    matches!(
+        p,
+        ActivePopover::Speed
+            | ActivePopover::Video
+            | ActivePopover::Audio
+            | ActivePopover::Subtitle
+            | ActivePopover::Tools
+    )
+}

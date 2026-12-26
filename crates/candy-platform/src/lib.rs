@@ -1,0 +1,140 @@
+//! Cross-platform OS capabilities Trait + Windows 10/11 & macOS conditional implementations.
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuAdapterInfo {
+    pub index: u32,
+    pub name: String,
+    pub vendor_id: u32,
+    pub dedicated_vram_mb: u64,
+    pub is_discrete: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RectPx {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl RectPx {
+    pub fn width(self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+
+    pub fn height(self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MonitorDescriptor {
+    pub id: String,
+    pub name: String,
+    pub bounds: RectPx,
+    pub work_area: RectPx,
+    pub scale_factor: f32,
+    pub hdr_active: bool,
+    pub max_luminance_nits: Option<u32>,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BatteryStatus {
+    pub has_battery: bool,
+    pub is_charging: bool,
+    pub percent: u8,
+    pub is_low_20_percent: bool,
+    pub remaining_minutes: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaskbarPlaybackState {
+    #[default]
+    NoProgress,
+    NormalPlaying,
+    PausedAmber,
+}
+
+pub trait PlatformServices: Send + Sync {
+    fn enumerate_gpus(&self) -> Vec<GpuAdapterInfo>;
+    fn enumerate_monitors(&self) -> Vec<MonitorDescriptor>;
+    fn monitor_work_area_at(&self, screen_x: i32, screen_y: i32) -> RectPx;
+    fn read_battery_status(&self) -> BatteryStatus;
+    fn set_keep_screen_awake(&self, prevent_display_sleep: bool);
+    fn enumerate_system_ui_fonts(&self) -> Vec<String>;
+    fn apply_file_associations(&self, extensions: &[String]) -> Result<usize>;
+    fn open_os_default_apps_settings(&self) -> Result<()>;
+    fn open_os_hdr_calibration_tool(&self) -> Result<()>;
+    fn store_credential(&self, target: &str, username: &str, secret: &str) -> Result<()>;
+    fn load_credential(&self, target: &str) -> Result<Option<(String, String)>>;
+    fn set_cursor_visible(&self, visible: bool);
+}
+
+pub fn create_platform_services() -> Arc<dyn PlatformServices> {
+    #[cfg(target_os = "windows")]
+    {
+        return Arc::new(windows::WindowsPlatformServices::new());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Arc::new(macos::MacPlatformServices::new());
+    }
+    #[allow(unreachable_code)]
+    Arc::new(FallbackPlatformServices)
+}
+
+struct FallbackPlatformServices;
+
+impl PlatformServices for FallbackPlatformServices {
+    fn enumerate_gpus(&self) -> Vec<GpuAdapterInfo> {
+        Vec::new()
+    }
+    fn enumerate_monitors(&self) -> Vec<MonitorDescriptor> {
+        vec![MonitorDescriptor {
+            id: "primary".into(),
+            name: "Primary Display".into(),
+            bounds: RectPx { left: 0, top: 0, right: 1920, bottom: 1080 },
+            work_area: RectPx { left: 0, top: 0, right: 1920, bottom: 1040 },
+            scale_factor: 1.0,
+            hdr_active: false,
+            max_luminance_nits: None,
+            is_primary: true,
+        }]
+    }
+    fn monitor_work_area_at(&self, _x: i32, _y: i32) -> RectPx {
+        RectPx { left: 0, top: 0, right: 1920, bottom: 1040 }
+    }
+    fn read_battery_status(&self) -> BatteryStatus {
+        BatteryStatus::default()
+    }
+    fn set_keep_screen_awake(&self, _prevent_display_sleep: bool) {}
+    fn enumerate_system_ui_fonts(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn apply_file_associations(&self, _extensions: &[String]) -> Result<usize> {
+        Ok(0)
+    }
+    fn open_os_default_apps_settings(&self) -> Result<()> {
+        Ok(())
+    }
+    fn open_os_hdr_calibration_tool(&self) -> Result<()> {
+        Ok(())
+    }
+    fn store_credential(&self, _target: &str, _username: &str, _secret: &str) -> Result<()> {
+        Ok(())
+    }
+    fn load_credential(&self, _target: &str) -> Result<Option<(String, String)>> {
+        Ok(None)
+    }
+    fn set_cursor_visible(&self, _visible: bool) {}
+}

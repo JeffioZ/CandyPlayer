@@ -1,0 +1,18 @@
+# Local proposal docs & interactive prototype (excluded by default)
+docs/
+proto/
+
+# Rust / Cargo, portable data & local runtime DLLs
+/target/
+/bin/
+/data/
+*.dll
+*.pdb
+*.log
+**/*.rs.bk
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

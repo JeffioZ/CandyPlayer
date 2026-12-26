@@ -1,0 +1,60 @@
+//! `vo=gpu-next` (`libplacebo`) native D3D11 Flip / Metal EDR pipeline options & `data/engine.conf` override loader.
+
+use std::fs;
+use std::path::Path;
+
+/// Base initialization options applied before `mpv_initialize()` for zero-copy 10-bit HDR & fast startup.
+pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
+    let mut opts = vec![
+        ("vo", "gpu-next"),
+        ("keep-open", "yes"),
+        ("idle", "yes"),
+        ("osc", "no"),
+        ("osd-level", "0"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("video-sync", "display-resample"),
+        ("target-colorspace-hint", "yes"),
+        ("hdr-compute-peak", "yes"),
+        ("tone-mapping", "auto"),
+        // Disable slow fontconfig full-disk scan: connect libass directly to DirectWrite / CoreText!
+        ("sub-font-provider", "auto"),
+        ("embeddedfonts", "yes"),
+        ("sub-ass-override", "no"),
+        ("secondary-sub-pos", "8"),
+        ("audio-pitch-correction", "yes"),
+        ("volume-max", "500"),
+    ];
+
+    #[cfg(target_os = "windows")]
+    {
+        opts.push(("gpu-api", "d3d11"));
+        opts.push(("gpu-context", "d3d11"));
+        opts.push(("d3d11-flip", "yes"));
+        opts.push(("d3d11-output-csp", "auto"));
+        opts.push(("hwdec", "d3d11va"));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        opts.push(("hwdec", "videotoolbox"));
+    }
+
+    opts
+}
+
+/// Optional geek silent override file (`data/engine.conf`), parsed as `key=value` lines without exposing mpv jargon in UI.
+pub fn load_geek_engine_conf(path: &Path) -> Vec<(String, String)> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.trim_start_matches("--"))
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            Some((k.trim().to_string(), v.trim().trim_matches('"').to_string()))
+        })
+        .collect()
+}

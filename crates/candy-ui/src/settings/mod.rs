@@ -1,0 +1,127 @@
+//! Shared Settings group & card primitives obeying `user_global` UI layout iron laws:
+//! - Group heading sits closer to its card below (`mb: 6px`) than the card above (`mt: 14px`)
+//! - Rows span 100% card width (`px: 16px`), outer card clips corners cleanly without nested row border fights.
+
+pub mod modal;
+pub mod tab_advanced;
+pub mod tab_assoc;
+pub mod tab_av;
+pub mod tab_general;
+pub mod tab_hotkeys;
+pub mod tab_playback;
+
+use crate::theme::tokens::ThemeTokens;
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+
+pub fn settings_group(
+    title: impl Into<String>,
+    rows: Vec<AnyElement>,
+    tokens: ThemeTokens,
+) -> AnyElement {
+    let mut card = div()
+        .w_full()
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(tokens.border_subtle)
+        .bg(tokens.pill_track)
+        .overflow_hidden()
+        .flex()
+        .flex_col();
+
+    let total = rows.len();
+    for (idx, row) in rows.into_iter().enumerate() {
+        card = card.child(row);
+        if idx + 1 < total {
+            card = card.child(div().w_full().h(px(1.0)).bg(tokens.border_subtle));
+        }
+    }
+
+    div()
+        .w_full()
+        .mt(px(12.0))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .mb(px(6.0))
+                .px(px(2.0))
+                .text_size(px(11.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(tokens.fg_muted)
+                .child(title.into()),
+        )
+        .child(card)
+        .into_any_element()
+}
+
+/// Full-width card option row (`px: 16px, min-h: 42px`). Anti-double-dimming: `dim_label_only` dims left label without fading right control twice.
+pub fn settings_row(
+    label: &'static str,
+    dim_label_only: bool,
+    control: AnyElement,
+    tokens: ThemeTokens,
+) -> AnyElement {
+    let label_color = if dim_label_only {
+        tokens.fg_muted
+    } else {
+        tokens.fg_primary
+    };
+    div()
+        .w_full()
+        .min_h(px(42.0))
+        .px(px(16.0))
+        .py(px(6.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(label_color)
+                .child(label),
+        )
+        .child(control)
+        .into_any_element()
+}
+
+/// Full-width card option row with a locked-height secondary description caption below the label (zero height jump when mode changes).
+pub fn settings_row_with_hint(
+    label: &'static str,
+    hint: &'static str,
+    control: AnyElement,
+    tokens: ThemeTokens,
+) -> AnyElement {
+    div()
+        .w_full()
+        .min_h(px(54.0))
+        .px(px(16.0))
+        .py(px(8.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(tokens.fg_primary)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(tokens.fg_muted)
+                        .child(hint),
+                ),
+        )
+        .child(control)
+        .into_any_element()
+}

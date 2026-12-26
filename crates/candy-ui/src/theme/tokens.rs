@@ -1,0 +1,98 @@
+//! Mineral Cobalt Cinema Design Tokens (SDR Standard vs HDR ~120nit Soft-Dimmed).
+
+use gpui::{Rgba, rgb, rgba};
+
+#[derive(Debug, Clone, Copy)]
+pub struct ThemeTokens {
+    pub is_hdr_dimmed: bool,
+    // Surfaces (Elevation L0-L4 + L-OSD)
+    pub l0_stage: Rgba,
+    pub l1_chrome: Rgba,
+    pub l2_popover: Rgba,
+    pub l3_modal: Rgba,
+    pub l4_scrim: Rgba,
+    pub l_osd_badge: Rgba,
+    // Anti-melt inner control fills (DESIGN.md Section 一.1)
+    pub control_fill: Rgba,
+    pub control_hover: Rgba,
+    pub control_pressed: Rgba,
+    pub icon_hover: Rgba,
+    pub pill_track: Rgba,
+    pub selected_row_bg: Rgba,
+    pub selected_row_border: Rgba,
+    // Borders
+    pub border_subtle: Rgba,
+    pub border_glass: Rgba,
+    pub border_modal: Rgba,
+    pub border_osd: Rgba,
+    pub border_control: Rgba,
+    pub focus_ring: Rgba,
+    // Foregrounds & Accents
+    pub fg_primary: Rgba,
+    pub fg_secondary: Rgba,
+    pub fg_muted: Rgba,
+    pub fg_inverse: Rgba,
+    pub accent_primary: Rgba,
+    pub accent_primary_hover: Rgba,
+    pub accent_primary_active: Rgba,
+    pub accent_hdr: Rgba,
+    pub accent_ok: Rgba,
+    pub accent_danger: Rgba,
+    pub pin_active_bg: Rgba,
+    pub pin_active_fg: Rgba,
+}
+
+impl ThemeTokens {
+    pub fn sdr_mineral_cobalt() -> Self {
+        Self {
+            is_hdr_dimmed: false,
+            l0_stage: rgb(0x090b0f),
+            l1_chrome: rgba(0x171a20d1),
+            l2_popover: rgba(0x20242ded),
+            l3_modal: rgba(0x1a1e26f5),
+            l4_scrim: rgba(0x04060a8f),
+            l_osd_badge: rgba(0x0a0c10d6),
+            control_fill: rgba(0xffffff12),
+            control_hover: rgba(0xc7daff24),
+            control_pressed: rgba(0xc7daff1a),
+            icon_hover: rgba(0xc7daff1f),
+            pill_track: rgba(0xffffff0d),
+            selected_row_bg: rgba(0x6fa0ff24),
+            selected_row_border: rgba(0x6fa0ff47),
+            border_subtle: rgba(0xc7daff17),
+            border_glass: rgba(0xc7daff24),
+            border_modal: rgba(0xc7daff29),
+            border_osd: rgba(0xffffff2e),
+            border_control: rgba(0xffffff21),
+            focus_ring: rgba(0x6fa0ffbf),
+            fg_primary: rgb(0xeef1f6),
+            fg_secondary: rgb(0xa4aebf),
+            fg_muted: rgb(0x8993a6),
+            fg_inverse: rgb(0x0b152e),
+            accent_primary: rgb(0x6fa0ff),
+            accent_primary_hover: rgb(0x9ebeff),
+            accent_primary_active: rgb(0x5a8df0),
+            accent_hdr: rgb(0xf0b44c),
+            accent_ok: rgb(0x4dd19d),
+            accent_danger: rgb(0xf57680),
+            pin_active_bg: rgba(0x6fa0ff24),
+            pin_active_fg: rgb(0x9ebeff),
+        }
+    }
+
+    pub fn hdr_dimmed_120nit() -> Self {
+        Self {
+            is_hdr_dimmed: true,
+            fg_primary: rgb(0xc4cad3),
+            fg_secondary: rgb(0x8b93a0),
+            fg_muted: rgb(0x687285),
+            accent_primary: rgb(0x5c86d6),
+            accent_primary_hover: rgb(0x799ce0),
+            accent_primary_active: rgb(0x4e77c4),
+            accent_hdr: rgb(0xcfa258),
+            accent_ok: rgb(0x44b689),
+            accent_danger: rgb(0xd46d6d),
+            ..Self::sdr_mineral_cobalt()
+        }
+    }
+}

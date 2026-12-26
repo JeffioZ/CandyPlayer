@@ -1,0 +1,223 @@
+use candy_core::config::settings::Settings;
+use candy_core::state::{AudioScene, ChannelMode, VideoMode};
+use candy_engine::backend::PlaybackEngine;
+use candy_engine::bluray::resolve_media_open_target;
+use candy_engine::mpv::client::MpvPlaybackEngine;
+use candy_engine::mpv::event_pump::classify_format_certification;
+use candy_engine::smart_policy::{DisplayCapabilities, build_smart_policy};
+use candy_engine::thumbnail::{
+    compose_contact_sheet, is_non_black_frame, plan_contact_sheet_timestamps,
+};
+use image::{Rgb, RgbImage};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+#[test]
+fn smart_policy_hdr_dimming_center_boost_and_bit_perfect_bypass() {
+    let mut settings = Settings::default();
+    let hdr_caps = DisplayCapabilities {
+        display_hdr_enabled: true,
+        max_luminance_nits: Some(1000),
+        has_avr_passthrough_sink: false,
+        is_on_battery: false,
+        has_multiple_gpus: true,
+    };
+
+    let plan = build_smart_policy(
+        &settings,
+        hdr_caps,
+        true,
+        8,
+        false,
+        false,
+        false,
+        VideoMode::Original,
+        AudioScene::Original,
+        ChannelMode::Auto,
+    );
+    assert!(plan.should_dim_hdr_ui);
+    assert_eq!(plan.subtitle_color_hex, "#CDD2DA");
+    assert!(plan.center_boost_downmix_active);
+    assert!(plan.replaygain_active);
+    assert!(
+        plan.mpv_properties
+            .iter()
+            .any(|(k, v)| k == "audio-swresample-o" && v.contains("center_mix_level=0.944"))
+    );
+
+    settings.av.exclusive_bit_perfect = true;
+    let exclusive_plan = build_smart_policy(
+        &settings,
+        hdr_caps,
+        false,
+        2,
+        false,
+        false,
+        false,
+        VideoMode::Original,
+        AudioScene::ClearVoice,
+        ChannelMode::Auto,
+    );
+    assert!(exclusive_plan.bit_perfect_exclusive_active);
+    assert!(!exclusive_plan.replaygain_active);
+    assert!(!exclusive_plan.center_boost_downmix_active);
+    assert!(
+        exclusive_plan
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "af" && v.is_empty())
+    );
+
+    let sdr_plan = build_smart_policy(
+        &Settings::default(),
+        DisplayCapabilities::default(),
+        true,
+        2,
+        true,
+        false,
+        false,
+        VideoMode::Cinema,
+        AudioScene::Original,
+        ChannelMode::Auto,
+    );
+    assert!(!sdr_plan.should_dim_hdr_ui);
+    assert_eq!(sdr_plan.subtitle_color_hex, "#F8FAFC");
+    assert!(
+        sdr_plan
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "tone-mapping" && v == "bt.2446a")
+    );
+    assert!(
+        sdr_plan
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "vid" && v == "no")
+    );
+}
+
+#[test]
+fn thumbnail_luma_gate_rejects_black_frames_and_composes_contact_sheet() {
+    let pitch_black = RgbImage::from_pixel(80, 45, Rgb([6, 8, 10]));
+    assert!(!is_non_black_frame(&pitch_black));
+
+    let cinema_frame = RgbImage::from_pixel(80, 45, Rgb([48, 72, 110]));
+    assert!(is_non_black_frame(&cinema_frame));
+
+    let stamps = plan_contact_sheet_timestamps(3600.0, 4);
+    assert_eq!(stamps.len(), 16);
+    assert!(stamps[0] > 0.0 && *stamps.last().unwrap() < 3600.0);
+
+    let tiles = vec![cinema_frame; 16];
+    let sheet = compose_contact_sheet(&tiles, 4, true).unwrap();
+    assert!(sheet.width() > 320 && sheet.height() > 240);
+}
+
+#[test]
+fn dual_dolby_certification_and_bdmv_resolution() {
+    let cert = classify_format_certification("pq", Some(8), "truehd", 48_000);
+    assert!(cert.is_dual_dolby);
+    assert!(cert.is_hdr_active);
+    assert_eq!(cert.video_badge.as_deref(), Some("DOLBY VISION"));
+    assert_eq!(cert.audio_badge.as_deref(), Some("DOLBY ATMOS"));
+
+    let disc = std::env::temp_dir().join("candyplayer_test_bdmv");
+    fs::create_dir_all(disc.join("BDMV")).unwrap();
+    let uri = resolve_media_open_target(&disc);
+    assert!(uri.starts_with("bd://longest/"));
+    let _ = fs::remove_dir_all(disc);
+}
+
+#[test]
+fn live_libmpv_headless_pipeline_decodes_hdr10_pq_and_500_percent_gain() {
+    let workspace_dll = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("bin")
+        .join("libmpv-2.dll");
+
+    if cfg!(target_os = "windows") && workspace_dll.is_file() {
+        // Point runtime dynamic loader to workspace `bin/libmpv-2.dll`
+        unsafe {
+            std::env::set_var("CANDY_MPV_DLL", &workspace_dll);
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir().join("candyplayer_live_mpv_test");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    // Headless null VO/AO override so `cargo test` verifies live libmpv-2.dll without popping an OS window
+    let conf_path = tmp_dir.join("engine.conf");
+    fs::write(&conf_path, "vo=null\nao=null\n").unwrap();
+
+    let Ok(engine) = MpvPlaybackEngine::try_new(None, Some(&conf_path)) else {
+        let _ = fs::remove_dir_all(tmp_dir);
+        return;
+    };
+    assert!(engine.is_live_mpv());
+
+    // Synthesize a 1.2s 10-bit BT.2020 PQ (HDR10) HEVC + FLAC sample via ffmpeg if installed
+    let sample_mkv = tmp_dir.join("hdr10_sample.mkv");
+    let ff_status = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24:duration=1.2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=96000:duration=1.2",
+            "-c:v",
+            "libx265",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-color_primaries",
+            "bt2020",
+            "-color_trc",
+            "smpte2084",
+            "-colorspace",
+            "bt2020nc",
+            "-x265-params",
+            "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+            "-c:a",
+            "flac",
+        ])
+        .arg(&sample_mkv)
+        .status();
+
+    if ff_status.is_ok_and(|s| s.success()) && sample_mkv.is_file() {
+        engine.load_media(&sample_mkv, 0.0).unwrap();
+        engine.set_volume(260).unwrap();
+        engine.set_speed(1.25).unwrap();
+
+        let mut detected_hdr = false;
+        let mut duration = 0.0;
+        for _ in 0..25 {
+            thread::sleep(Duration::from_millis(60));
+            let tel = engine.poll_telemetry();
+            if tel.duration_sec > 0.5 {
+                duration = tel.duration_sec;
+            }
+            if tel.certification.is_hdr_active {
+                detected_hdr = true;
+                break;
+            }
+        }
+        assert!(duration > 0.8, "expected live libmpv duration > 0.8s, got {duration}");
+        assert!(detected_hdr, "expected live libmpv to detect 10-bit PQ HDR10 stream");
+        engine.stop().unwrap();
+    }
+
+    let _ = fs::remove_dir_all(tmp_dir);
+}

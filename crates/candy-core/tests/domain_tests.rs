@@ -1,0 +1,255 @@
+use candy_core::associations::FORMAT_CATALOG;
+use candy_core::config::keymaps::{KeymapPreset, KeymapTable, SHORTCUT_ACTIONS, ShortcutAction};
+use candy_core::config::settings::Settings;
+use candy_core::logging::redact_credentials;
+use candy_core::playlist::sibling_matcher::find_sibling_episodes;
+use candy_core::playlist::sort::natural_cmp;
+use candy_core::state::media_state::MediaState;
+use candy_core::state::persistence::{apply_media_switch_reset, clamp_persistent_volume};
+use candy_core::state::{MediaKind, MediaOrigin, PlaybackSnapshot};
+use candy_core::storage::db::LibraryDb;
+use candy_core::storage::history_repo::{HistoryDateGroup, HistoryEntry, HistoryRepo};
+use candy_core::storage::playlist_repo::{PlaylistItem, PlaylistRepo};
+use candy_core::storage::search_fts::QuickSearchIndex;
+use candy_core::subtitle::encoding::{decode_text_smart, repair_pseudo_latin1};
+use candy_core::subtitle::lyrics::parse_lyrics_str;
+use candy_core::subtitle::matcher::score_subtitle_priority;
+use std::cmp::Ordering;
+use std::fs;
+
+#[test]
+fn format_catalog_has_exact_80_formats_and_60_recommended_defaults() {
+    assert_eq!(FORMAT_CATALOG.len(), 80);
+    let defaults = Settings::default();
+    assert_eq!(defaults.associations.selected_extensions.len(), 60);
+    assert!(!defaults.associations.keep_on_startup);
+    assert!(!defaults.advanced.debug_logging);
+    assert!(!defaults.av.exclusive_bit_perfect);
+    assert!(defaults.av.hdmi_passthrough);
+    assert!(defaults.av.replay_gain);
+}
+
+#[test]
+fn resume_resets_at_or_above_96_percent() {
+    let (pos_mid, done_mid) = MediaState::normalize_resume(950.0, 1000.0);
+    assert_eq!(pos_mid, 950.0);
+    assert!(!done_mid);
+
+    let (pos_end, done_end) = MediaState::normalize_resume(960.0, 1000.0);
+    assert_eq!(pos_end, 0.0);
+    assert!(done_end);
+}
+
+#[test]
+fn ephemeral_volume_boost_above_100_resets_on_media_switch_and_exit() {
+    assert_eq!(clamp_persistent_volume(320), 100);
+    assert_eq!(clamp_persistent_volume(80), 80);
+
+    let mut snap = PlaybackSnapshot {
+        volume_percent: 260,
+        speed: 1.75,
+        audio_delay_ms: 200,
+        ..Default::default()
+    };
+    let mut settings = Settings::default();
+    settings.playback.keep_speed_across_episodes = true;
+
+    // Audio tracks must always force 1.0x even when keep_speed_across_episodes is true
+    apply_media_switch_reset(&mut snap, MediaKind::Audio, &settings);
+    assert_eq!(snap.volume_percent, 100);
+    assert_eq!(snap.speed, 1.0);
+    assert_eq!(snap.audio_delay_ms, 0);
+}
+
+#[test]
+fn keymap_presets_are_isomorphic_and_detect_conflicts() {
+    let mut table = KeymapTable::default();
+    let pot = table.resolve_all(KeymapPreset::PotPlayer);
+    let iina = table.resolve_all(KeymapPreset::Iina);
+    let vlc = table.resolve_all(KeymapPreset::Vlc);
+
+    assert_eq!(pot.len(), SHORTCUT_ACTIONS.len());
+    assert_eq!(iina.len(), SHORTCUT_ACTIONS.len());
+    assert_eq!(vlc.len(), SHORTCUT_ACTIONS.len());
+
+    // VLC inherits Ctrl+K for QuickSearch without conflict
+    let vlc_search = vlc
+        .iter()
+        .find(|(s, _)| s.action == ShortcutAction::QuickSearch)
+        .unwrap();
+    assert!(!vlc_search.1.is_empty());
+
+    assert_eq!(
+        table.find_conflict(KeymapPreset::PotPlayer, ShortcutAction::BossKey, "Space"),
+        Some("播放 / 暂停")
+    );
+    table.bind_custom("boss", "Ctrl+Shift+B");
+    assert_eq!(
+        table.find_conflict(KeymapPreset::PotPlayer, ShortcutAction::BossKey, "Ctrl+Shift+B"),
+        None
+    );
+}
+
+#[test]
+fn natural_sort_and_smart_sibling_episode_matcher() {
+    assert_eq!(natural_cmp("Show.EP2.mkv", "Show.EP10.mkv"), Ordering::Less);
+
+    let dir = std::env::temp_dir().join("candyplayer_test_siblings");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let ep1 = dir.join("Seaside.S01E01.mkv");
+    let ep2 = dir.join("Seaside.S01E02.mkv");
+    let ep10 = dir.join("Seaside.S01E10.mkv");
+    let random_clip = dir.join("Random_Download_Clip_2026.mp4");
+    let other_show = dir.join("OtherShow.S01E03.mkv");
+    for p in [&ep1, &ep2, &ep10, &random_clip, &other_show] {
+        fs::write(p, b"test").unwrap();
+    }
+
+    let matched = find_sibling_episodes(&ep2);
+    assert_eq!(matched, vec![ep1, ep2, ep10]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sqlite_fts5_lru_history_corrupt_self_heal_and_undo() {
+    let db_path = std::env::temp_dir().join("candyplayer_corrupt_test.db");
+    fs::write(&db_path, b"NOT_A_VALID_SQLITE_HEADER_GARBAGE_BYTES").unwrap();
+
+    // Corrupt DB must self-heal transparently without error
+    let healed = LibraryDb::open(&db_path).unwrap();
+    assert!(healed.recovered_from_corruption());
+
+    let db = LibraryDb::open_in_memory().unwrap();
+    let hist = HistoryRepo::new(db.clone());
+    for idx in 0..205 {
+        hist.upsert_history(&HistoryEntry {
+            path: format!("E:/Media/Ep{idx}.mkv"),
+            title: format!("Solaris Episode {idx}"),
+            media_kind: MediaKind::Video,
+            origin: MediaOrigin::Local,
+            duration_sec: 1400.0,
+            progress_ratio: 0.5,
+            format_tags: "DV Atmos".to_string(),
+            artist: String::new(),
+            album: String::new(),
+            last_played_at: 1_700_000_000 + idx,
+        })
+        .unwrap();
+    }
+    // Enforces 200-item LRU cap
+    assert_eq!(hist.list_all().unwrap().len(), 200);
+    assert_eq!(
+        HistoryDateGroup::classify(1_700_086_400, 1_700_086_400),
+        HistoryDateGroup::Today
+    );
+
+    let pl = PlaylistRepo::new(db.clone());
+    pl.replace_all(&[PlaylistItem {
+        path: "E:/Music/Night.flac".to_string(),
+        title: "Night Observatory".to_string(),
+        folder_group: "Album".to_string(),
+        media_kind: MediaKind::Audio,
+        origin: MediaOrigin::Local,
+        duration_sec: 268.0,
+        format_tags: "FLAC Hi-Res".to_string(),
+        artist: "Acoustic Ensemble".to_string(),
+        album: "Fjord Dome".to_string(),
+        added_unix: 100,
+    }])
+    .unwrap();
+
+    let fts = QuickSearchIndex::new(db);
+    let hits = fts.search("Acoustic", 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Night Observatory");
+
+    assert!(pl.remove_with_undo("E:/Music/Night.flac").unwrap());
+    assert!(pl.list_all().unwrap().is_empty());
+    assert!(pl.undo_last_removal().unwrap());
+    assert_eq!(pl.list_all().unwrap().len(), 1);
+
+    let _ = fs::remove_file(db_path);
+}
+
+#[test]
+fn encoding_repair_subtitle_priority_and_universal_lyrics() {
+    // GBK bytes for "观测站极光"
+    let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("观测站极光");
+    assert_eq!(decode_text_smart(&gbk_bytes), "观测站极光");
+    let pseudo: String = gbk_bytes.iter().map(|&b| b as char).collect();
+    assert_eq!(repair_pseudo_latin1(&pseudo), "观测站极光");
+
+    let s_bi = score_subtitle_priority("简英双语特效", Some("zh"), true);
+    let s_chs = score_subtitle_priority("简体中文", Some("chs"), true);
+    let s_cht = score_subtitle_priority("繁體中文", Some("cht"), true);
+    let s_en = score_subtitle_priority("English", Some("eng"), true);
+    assert!(s_bi > s_chs && s_chs > s_cht && s_cht > s_en);
+
+    // Bilingual merged LRC + ELRC word sync
+    let lrc = "[00:18.00]<00:18.00>Night <00:18.60>falls\n[00:18.00]夜色落下\n[00:38.00]Warm light";
+    let doc = parse_lyrics_str(lrc, "elrc");
+    assert!(doc.is_timed && doc.has_word_sync && doc.has_bilingual);
+    assert_eq!(doc.lines[0].text, "Night falls");
+    assert_eq!(doc.lines[0].translation.as_deref(), Some("夜色落下"));
+    assert_eq!(doc.active_line_index(25_000), Some(0));
+
+    // TTML word sync + bilingual translation
+    let ttml = r#"<tt><body><div><p begin="00:01:00.000" end="00:01:05.000"><span begin="00:01:00.000" end="00:01:02.000">Star </span><span begin="00:01:02.000" end="00:01:05.000">trails</span><span ttm:role="x-translation">星轨</span></p></div></body></tt>"#;
+    let tdoc = parse_lyrics_str(ttml, "ttml");
+    assert!(tdoc.is_timed && tdoc.has_word_sync && tdoc.has_bilingual);
+    assert_eq!(tdoc.lines[0].start_ms, 60_000);
+
+    // Untimed plain text degrades safely to is_timed = false
+    let plain = parse_lyrics_str("第一行纯文本歌词\n第二行无时间戳", "txt");
+    assert!(!plain.is_timed);
+    assert_eq!(plain.active_line_index(5_000), None);
+
+    // Credential redaction
+    let dirty = "Opening smb://nasuser:MySecret123@192.168.1.10/Movies/a.mkv?token=abc999";
+    let clean = redact_credentials(dirty);
+    assert!(!clean.contains("MySecret123"));
+    assert!(!clean.contains("abc999"));
+}
+
+#[test]
+fn window_sizing_three_modes_preserve_zero_black_bars_and_clamp_oversized_4k_8k() {
+    use candy_core::config::settings::{
+        OpenWindowBehavior, Settings, compute_auto_video_client_px, compute_manual_scaled_client_px,
+    };
+
+    // 1. Legacy `RestoreLast` in existing config.toml deserializes cleanly into `KeepWindow`
+    let parsed: Settings = toml::from_str("[general]\nopen_window_behavior = \"RestoreLast\"\n").unwrap();
+    assert_eq!(parsed.general.open_window_behavior, OpenWindowBehavior::KeepWindow);
+
+    // 2. `KeepWindow` never jumps window size on media open/switch
+    assert_eq!(
+        compute_auto_video_client_px(OpenWindowBehavior::KeepWindow, 3840, 2160, 1680, 3836, 2076, 1.5),
+        None
+    );
+
+    // 3. `FitVideo` on 8K (7680x4320) & 4K (3840x2160) caps to <= 85% work area while keeping exact 16:9 (0px black bars)
+    let (w8k, h8k) =
+        compute_auto_video_client_px(OpenWindowBehavior::FitVideo, 7680, 4320, 1680, 3836, 2076, 1.5).unwrap();
+    assert!(w8k <= (3836.0 * 0.855) as i32 && h8k <= (2076.0 * 0.855) as i32);
+    assert!(((w8k as f64 / h8k as f64) - (16.0 / 9.0)).abs() < 0.01);
+
+    // 4. `FitVideo` on narrow vertical short (360x640) proportionally upscales above 480dp*1.5=720px without side black bars
+    let (wv, hv) =
+        compute_auto_video_client_px(OpenWindowBehavior::FitVideo, 360, 640, 1680, 3836, 2076, 1.5).unwrap();
+    assert_eq!(wv, 720);
+    assert_eq!(hv, 1280);
+
+    // 5. `FitAspect` keeps current window width (1680) and adjusts only height for 2.40:1 scope movie (700px)
+    let (wa, ha) =
+        compute_auto_video_client_px(OpenWindowBehavior::FitAspect, 3840, 1600, 1680, 3836, 2076, 1.5).unwrap();
+    assert_eq!(wa, 1680);
+    assert_eq!(ha, 700);
+
+    // 6. Explicit manual `0.5x` vs `2.0x` on 4K video
+    let (s05_w, s05_h, c05) = compute_manual_scaled_client_px(0.5, 3840, 2160, 3836, 2076, 1.5);
+    assert_eq!((s05_w, s05_h, c05), (1920, 1080, false));
+    let (s20_w, s20_h, c20) = compute_manual_scaled_client_px(2.0, 3840, 2160, 3836, 2076, 1.5);
+    assert!(c20 && ((s20_w as f64 / s20_h as f64) - (16.0 / 9.0)).abs() < 0.01);
+}

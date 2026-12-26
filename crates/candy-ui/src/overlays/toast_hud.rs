@@ -1,0 +1,151 @@
+//! Left-Top zero-blur single-pass Status OSD (`<0.03ms`, 3 modes: `CompactGraphic / MinimalText / Off`)
+//! + Top-Center `2.0x 长按加速中` hold-to-speed capsule.
+
+use crate::app_shell::PlayerShell;
+use crate::components::svg_icon::{IconKind, render_icon};
+use candy_core::state::OsdStyle;
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled, div,
+    ease_out_quint, px, rgba,
+};
+use std::time::{Duration, Instant};
+
+pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
+    let style = shell.ctrl.settings.playback.osd_style;
+    if style == OsdStyle::Off {
+        return None;
+    }
+    let toast = shell.ctrl.status_hud.as_ref()?;
+    if Instant::now() >= toast.expires_at {
+        return None;
+    }
+    let tokens = shell.ctrl.tokens();
+    let top_y = if shell.ctrl.chrome_visible { 54.0 } else { 18.0 };
+    let text_color = if toast.is_warning {
+        tokens.accent_hdr
+    } else {
+        tokens.fg_primary
+    };
+
+    let mut pill = div()
+        .absolute()
+        .top(px(top_y))
+        .h(px(29.0))
+        .px(px(11.0))
+        .rounded(px(9.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0));
+
+    // Automatically yield to right corner if Left-Top `Tab` Specs Card is currently open!
+    if shell.ctrl.specs_card_open {
+        pill = pill.right(px(20.0));
+    } else {
+        pill = pill.left(px(20.0));
+    }
+
+    if style == OsdStyle::CompactGraphic {
+        // Zero Gaussian blur sampling: single-pass crisp high-contrast dark background + semantic vector glyph
+        let icon = if toast.is_warning {
+            IconKind::WarningTriangle
+        } else if toast.message.contains("静音") {
+            IconKind::VolumeMute
+        } else if toast.message.contains("音量") {
+            IconKind::VolumeOn
+        } else if toast.message.contains("暂停") {
+            IconKind::Pause
+        } else if toast.message.contains("倍速") || toast.message.contains("跳转") {
+            IconKind::FastForward
+        } else {
+            IconKind::Play
+        };
+        let ic_col = if toast.is_warning {
+            tokens.accent_hdr
+        } else {
+            tokens.accent_primary
+        };
+        pill = pill
+            .border_1()
+            .border_color(tokens.border_subtle)
+            .bg(rgba(0x0c0f14de))
+            .child(render_icon(icon, 14.0, ic_col));
+    }
+
+    pill = pill.child(
+        div()
+            .text_size(px(12.5))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(text_color)
+            .child(toast.message.clone()),
+    );
+
+    if style == OsdStyle::CompactGraphic
+        && let Some(ratio) = toast.meter_ratio
+    {
+        let fill_c = if toast.is_warning {
+            tokens.accent_hdr
+        } else {
+            tokens.accent_primary
+        };
+        pill = pill.child(
+            div()
+                .w(px(54.0))
+                .h(px(3.0))
+                .rounded(px(999.0))
+                .bg(rgba(0xffffff26))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(ratio.clamp(0.0, 1.0)))
+                        .bg(fill_c),
+                ),
+        );
+    }
+
+    Some(
+        pill.with_animation(
+            "status-hud-slide",
+            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+            move |el, t| el.opacity(t).top(px(top_y - 4.0 * (1.0 - t))),
+        )
+        .into_any_element(),
+    )
+}
+
+pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
+    let rate = shell.ctrl.snapshot.hold_speed?;
+    let tokens = shell.ctrl.tokens();
+    Some(
+        div()
+            .absolute()
+            .top(px(58.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .h(px(30.0))
+                    .px(px(14.0))
+                    .rounded(px(999.0))
+                    .border_1()
+                    .border_color(tokens.border_glass)
+                    .bg(tokens.l2_popover)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(tokens.fg_primary)
+                    .child(render_icon(IconKind::FastForward, 13.0, tokens.accent_hdr))
+                    .child(format!("{rate:.1}x 长按加速中")),
+            )
+            .with_animation(
+                "hold-speed-slide",
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).top(px(52.0 + 6.0 * t)),
+            )
+            .into_any_element(),
+    )
+}

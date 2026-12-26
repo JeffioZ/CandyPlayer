@@ -1,0 +1,463 @@
+//! Step 0 Dual-HWND Zero-Copy 10-bit HDR Composition Host (`ui_hwnd` Master + `WS_DISABLED` `video_hwnd` Underlay).
+//!
+//! Why `ui_hwnd` MUST be the master window and `video_hwnd` a `WS_POPUP | WS_DISABLED` underlay:
+//! 1. GPUI creates `ui_hwnd` first with `WS_EX_APPWINDOW`, DirectComposition, resize borders, and taskbar identity.
+//! 2. Calling `SetWindowLongPtrW(GWLP_HWNDPARENT)` after creation does NOT enforce Win32 owner Z-order—showing an
+//!    unowned `video_hwnd` places a pitch-black window ON TOP of `ui_hwnd`, causing startup black screens and eating mouse clicks!
+//! 3. By making `video_hwnd` `WS_POPUP | WS_DISABLED` (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`), keeping it `SW_HIDE`
+//!    whenever no video is playing (`Empty` / `Audio` stages), and positioning it strictly at `hWndInsertAfter = Some(ui_hwnd)`
+//!    inside a non-invasive `GWLP_WNDPROC` subclass hook on `ui_hwnd`, `video_hwnd` can NEVER jump above `ui_hwnd`,
+//!    NEVER steal clicks or `WM_MOUSELEAVE`, and stays pixel-locked 1:1 to `ui_hwnd`'s client area during video playback.
+
+use crate::windows::display_gpu::query_work_area_at;
+use crate::windows::window_anim::{
+    self, WM_CANDY_START_CLOSE_TIMER, WM_CANDY_START_GEOM_TIMER,
+};
+use crate::windows::window_snap::compute_magnetic_snap;
+use crate::RectPx;
+use anyhow::Result;
+use std::ffi::c_void;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateSolidBrush};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_MENU};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, GWLP_WNDPROC, GetClientRect, GetCursorPos,
+    GetWindowLongW, GetWindowRect, GWL_STYLE, HICON, HTCAPTION, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+    IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MINMAXINFO,
+    NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW, SM_CXBORDER, SM_CYBORDER, SW_HIDE, SW_RESTORE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_NCCALCSIZE,
+    WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW,
+    WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP, WS_THICKFRAME,
+};
+use windows::core::PCWSTR;
+
+static REGISTER_HOST_CLASS: Once = Once::new();
+static MASTER_UI_HWND: AtomicIsize = AtomicIsize::new(0);
+static SLAVE_VIDEO_HWND: AtomicIsize = AtomicIsize::new(0);
+static ORIG_UI_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static VIDEO_LAYER_VISIBLE: AtomicBool = AtomicBool::new(false);
+static EDGE_SNAP_ENABLED: AtomicBool = AtomicBool::new(true);
+static AUDIO_MIN_SIZE_MODE: AtomicBool = AtomicBool::new(false);
+static SAVED_MAIN_L: AtomicI32 = AtomicI32::new(0);
+static SAVED_MAIN_T: AtomicI32 = AtomicI32::new(0);
+static SAVED_MAIN_R: AtomicI32 = AtomicI32::new(0);
+static SAVED_MAIN_B: AtomicI32 = AtomicI32::new(0);
+
+const CLASS_NAME_UTF16: &[u16] = &[
+    b'C' as u16, b'a' as u16, b'n' as u16, b'd' as u16, b'y' as u16, b'V' as u16, b'i' as u16,
+    b'd' as u16, b'e' as u16, b'o' as u16, b'H' as u16, b'o' as u16, b's' as u16, b't' as u16, 0,
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct DualLayerHdrHost {
+    pub video_hwnd: isize,
+    pub ui_hwnd: isize,
+}
+
+impl DualLayerHdrHost {
+    /// Create the hidden, input-disabled 10-bit HDR video underlay and subclass `ui_hwnd` to keep it locked underneath.
+    pub fn bind_overlay(ui_hwnd_raw: isize, edge_snap: bool) -> Result<Self> {
+        EDGE_SNAP_ENABLED.store(edge_snap, Ordering::Relaxed);
+        VIDEO_LAYER_VISIBLE.store(false, Ordering::Relaxed);
+        let ui_hwnd = HWND(ui_hwnd_raw as *mut c_void);
+
+        REGISTER_HOST_CLASS.call_once(|| unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let dark_brush = CreateSolidBrush(COLORREF(0x000F_0B09));
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(video_underlay_wndproc),
+                hInstance: hinst.into(),
+                hbrBackground: dark_brush,
+                lpszClassName: PCWSTR(CLASS_NAME_UTF16.as_ptr()),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+        });
+
+        let video_hwnd = unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                PCWSTR(CLASS_NAME_UTF16.as_ptr()),
+                PCWSTR::null(),
+                WS_POPUP | WS_DISABLED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                0, 0, 480, 270, None, None, Some(hinst.into()), None,
+            )?
+        };
+
+        apply_dark_rounded_chrome(ui_hwnd_raw, false);
+        apply_dark_rounded_chrome(video_hwnd.0 as isize, false);
+        apply_hwnd_app_icons(ui_hwnd);
+
+        MASTER_UI_HWND.store(ui_hwnd_raw, Ordering::SeqCst);
+        SLAVE_VIDEO_HWND.store(video_hwnd.0 as isize, Ordering::SeqCst);
+
+        unsafe {
+            let prev = SetWindowLongPtrW(
+                ui_hwnd,
+                GWLP_WNDPROC,
+                ui_master_subclass_proc as *const () as usize as isize,
+            );
+            if prev != 0 {
+                ORIG_UI_WNDPROC.store(prev, Ordering::SeqCst);
+            }
+            // Force immediate WM_NCCALCSIZE recalculation so the 2px left/right non-client white strip is eliminated before Frame 1!
+            let _ = SetWindowPos(
+                ui_hwnd, None, 0, 0, 0, 0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+
+        Ok(Self { video_hwnd: video_hwnd.0 as isize, ui_hwnd: ui_hwnd_raw })
+    }
+
+    /// Show `video_hwnd` strictly underneath `ui_hwnd` ONLY during active video rendering; hide completely on Empty/Audio stage!
+    pub fn set_video_layer_active(&self, active: bool) {
+        let prev = VIDEO_LAYER_VISIBLE.swap(active, Ordering::AcqRel);
+        if prev != active {
+            sync_video_underlay_to_ui(HWND(self.ui_hwnd as *mut c_void));
+        }
+    }
+
+    pub fn set_edge_snap(enabled: bool) {
+        EDGE_SNAP_ENABLED.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_audio_min_size_mode(is_audio_mode: bool) {
+        AUDIO_MIN_SIZE_MODE.store(is_audio_mode, Ordering::Relaxed);
+    }
+
+    /// Transform `ui_hwnd` between the full player window and the frameless floating Mini Music Bar (`496px` wide),
+    /// hiding the main window border completely so ONLY the translucent mini capsules appear on desktop!
+    pub fn sync_mini_audio_window(&self, mini_active: bool, logical_w: f32, logical_h: f32) {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        let was_mini = AUDIO_MIN_SIZE_MODE.swap(mini_active, Ordering::AcqRel);
+
+        unsafe {
+            if mini_active {
+                if !was_mini {
+                    if IsZoomed(ui).as_bool() {
+                        let _ = ShowWindow(ui, SW_RESTORE);
+                    }
+                    let mut wr = RECT::default();
+                    if GetWindowRect(ui, &mut wr).is_ok() && (wr.right - wr.left) > 300 {
+                        SAVED_MAIN_L.store(wr.left, Ordering::Relaxed);
+                        SAVED_MAIN_T.store(wr.top, Ordering::Relaxed);
+                        SAVED_MAIN_R.store(wr.right, Ordering::Relaxed);
+                        SAVED_MAIN_B.store(wr.bottom, Ordering::Relaxed);
+                    }
+                    let no_border = COLORREF(DWMWA_COLOR_NONE);
+                    let _ = DwmSetWindowAttribute(
+                        ui,
+                        DWMWA_BORDER_COLOR,
+                        (&no_border as *const COLORREF).cast(),
+                        size_of::<COLORREF>() as u32,
+                    );
+                }
+
+                let dpi = GetDpiForWindow(ui).max(96) as f32;
+                let scale = dpi / 96.0;
+                let target_cw = (logical_w * scale).round() as i32;
+                let target_ch = (logical_h * scale).round() as i32;
+                let mut wr = RECT::default();
+                let mut cr = RECT::default();
+                if GetWindowRect(ui, &mut wr).is_ok() && GetClientRect(ui, &mut cr).is_ok() {
+                    let fw = (wr.right - wr.left) - (cr.right - cr.left);
+                    let fh = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+                    let total_w = target_cw + fw;
+                    let total_h = target_ch + fh;
+                    let cx = (wr.left + wr.right) / 2;
+                    let work = query_work_area_at(cx, wr.top.max(0));
+                    let left = (cx - total_w / 2)
+                        .clamp(work.left + 8, (work.right - total_w - 8).max(work.left));
+                    let top = if !was_mini {
+                        (wr.top + ((wr.bottom - wr.top) - total_h) / 2)
+                            .clamp(work.top + 8, (work.bottom - total_h - 8).max(work.top))
+                    } else {
+                        wr.top.clamp(work.top + 4, (work.bottom - total_h - 4).max(work.top))
+                    };
+                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, left, top, total_w, total_h, 175);
+                }
+            } else if was_mini {
+                let border_col = COLORREF(0x0022_1B16);
+                let _ = DwmSetWindowAttribute(
+                    ui, DWMWA_BORDER_COLOR, (&border_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32,
+                );
+                let l = SAVED_MAIN_L.load(Ordering::Relaxed);
+                let t = SAVED_MAIN_T.load(Ordering::Relaxed);
+                let r = SAVED_MAIN_R.load(Ordering::Relaxed);
+                let b = SAVED_MAIN_B.load(Ordering::Relaxed);
+                if r - l >= 480 && b - t >= 270 {
+                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, l, t, r - l, b - t, 185);
+                } else {
+                    self.resize_client_centered(1120, 660, false);
+                }
+            }
+        }
+    }
+
+    /// Drag `ui_hwnd` natively via OS caption drag (`video_hwnd` tracks 1:1 underneath via `WM_WINDOWPOSCHANGED`).
+    pub fn begin_synchronized_drag(&self) {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = PostMessageW(Some(ui), WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+        }
+    }
+
+    pub fn set_always_on_top(&self, topmost: bool) {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        let insert_after = if topmost {
+            windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST
+        } else {
+            windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST
+        };
+        unsafe {
+            let _ = SetWindowPos(ui, Some(insert_after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        sync_video_underlay_to_ui(ui);
+    }
+
+    pub fn is_cursor_inside_window(&self) -> bool {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        let mut pt = POINT::default();
+        let mut rc = RECT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok() && GetWindowRect(ui, &mut rc).is_ok() {
+                pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+            } else {
+                false
+            }
+        }
+    }
+
+    /// Read-only query returning `(cur_client_w, cur_client_h, work_max_client_w, work_max_client_h, dpi_scale)`.
+    pub fn query_client_and_work_metrics(&self) -> Option<(i32, i32, i32, i32, f32)> {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        unsafe {
+            let mut wr = RECT::default();
+            let mut cr = RECT::default();
+            if GetWindowRect(ui, &mut wr).is_err() || GetClientRect(ui, &mut cr).is_err() {
+                return None;
+            }
+            let dpi_scale = GetDpiForWindow(ui).max(96) as f32 / 96.0;
+            let fw = (wr.right - wr.left) - (cr.right - cr.left);
+            let fh = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+            let work = query_work_area_at((wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2);
+            let max_cw = (work.width() - fw).max(480);
+            let max_ch = (work.height() - fh).max(270);
+            Some((cr.right - cr.left, cr.bottom - cr.top, max_cw, max_ch, dpi_scale))
+        }
+    }
+
+    pub fn is_zoomed_or_iconic(&self) -> bool {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        unsafe { IsZoomed(ui).as_bool() || IsIconic(ui).as_bool() }
+    }
+
+    /// Schedule a smooth `190ms` centered client resize strictly outside GPUI's `App` borrow!
+    pub fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool) {
+        window_anim::schedule_client_centered_resize(self.ui_hwnd, target_cw, target_ch, restore_if_zoomed, 190);
+    }
+
+    pub fn request_graceful_close(&self) {
+        window_anim::request_graceful_window_close(self.ui_hwnd);
+    }
+}
+
+fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
+    let vid_raw = SLAVE_VIDEO_HWND.load(Ordering::SeqCst);
+    if vid_raw == 0 {
+        return;
+    }
+    let video_hwnd = HWND(vid_raw as *mut c_void);
+    let want_visible = VIDEO_LAYER_VISIBLE.load(Ordering::Relaxed);
+
+    unsafe {
+        if !want_visible || IsIconic(ui_hwnd).as_bool() || !IsWindowVisible(ui_hwnd).as_bool() {
+            if IsWindowVisible(video_hwnd).as_bool() {
+                let _ = ShowWindow(video_hwnd, SW_HIDE);
+            }
+            return;
+        }
+
+        let mut client = RECT::default();
+        if GetClientRect(ui_hwnd, &mut client).is_err() {
+            return;
+        }
+        let cw = (client.right - client.left).max(1);
+        let ch = (client.bottom - client.top).max(1);
+        let mut top_left = POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(ui_hwnd, &mut top_left);
+
+        // `Some(ui_hwnd)` places `video_hwnd` IMMEDIATELY BELOW `ui_hwnd` in Win32 Z-order!
+        let _ = SetWindowPos(video_hwnd, Some(ui_hwnd), top_left.x, top_left.y, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+/// Apply Win11 dark immersive border, rounded corners (`10px`), and optional DWM transient acrylic blur.
+pub fn apply_dark_rounded_chrome(hwnd_raw: isize, enable_transient_backdrop_blur: bool) {
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark as *const i32).cast(), size_of::<i32>() as u32);
+        let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
+        let border_col = COLORREF(0x0022_1B16);
+        let caption_col = COLORREF(0x000F_0B09);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&border_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&caption_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32);
+        if enable_transient_backdrop_blur {
+            let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(), size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32);
+        }
+    }
+}
+
+fn load_embedded_app_icon() -> HICON {
+    unsafe {
+        let Ok(hinst) = GetModuleHandleW(None) else { return HICON::default(); };
+        LoadImageW(Some(hinst.into()), PCWSTR(std::ptr::without_provenance::<u16>(1)), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default()
+    }
+}
+
+fn apply_hwnd_app_icons(hwnd: HWND) {
+    let icon = load_embedded_app_icon();
+    if !icon.0.is_null() {
+        unsafe {
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(icon.0 as isize)));
+        }
+    }
+}
+
+unsafe extern "system" fn ui_master_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CANDY_START_GEOM_TIMER => {
+            window_anim::handle_start_geom_timer(hwnd);
+            return LRESULT(0);
+        }
+        WM_CANDY_START_CLOSE_TIMER => {
+            window_anim::begin_close_timer_if_needed(hwnd, SLAVE_VIDEO_HWND.load(Ordering::SeqCst));
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            if window_anim::handle_anim_timer_tick(hwnd, wparam.0, SLAVE_VIDEO_HWND.load(Ordering::SeqCst)) {
+                return LRESULT(0);
+            }
+        }
+        WM_CLOSE if !window_anim::is_closing_complete() => {
+            window_anim::begin_close_timer_if_needed(hwnd, SLAVE_VIDEO_HWND.load(Ordering::SeqCst));
+            return LRESULT(0);
+        }
+        WM_ENTERSIZEMOVE | WM_SIZING => window_anim::cancel_geom_anim(hwnd),
+        WM_EXITSIZEMOVE => window_anim::record_manual_size_move_exit(hwnd, AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed)),
+        _ => {}
+    }
+
+    if msg == WM_MOVING && lparam.0 != 0 && EDGE_SNAP_ENABLED.load(Ordering::Relaxed) {
+        let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
+        let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
+        let cx = (rc.left + rc.right) / 2;
+        let cy = (rc.top + rc.bottom) / 2;
+        let work = query_work_area_at(cx, cy);
+        let snapped = compute_magnetic_snap(
+            RectPx {
+                left: rc.left,
+                top: rc.top,
+                right: rc.right,
+                bottom: rc.bottom,
+            },
+            work,
+            1.0,
+            0,
+            0,
+            false,
+            alt_down,
+        );
+        rc.left = snapped.left;
+        rc.top = snapped.top;
+        rc.right = snapped.right;
+        rc.bottom = snapped.bottom;
+    }
+
+    let orig_raw = ORIG_UI_WNDPROC.load(Ordering::SeqCst);
+    let res = if orig_raw != 0 {
+        let orig_fn: WNDPROC = unsafe { std::mem::transmute(orig_raw) };
+        unsafe { CallWindowProcW(orig_fn, hwnd, msg, wparam, lparam) }
+    } else {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    };
+
+    // Allow Mini Audio Bar to shrink vertically down to `64px` (overriding GPUI's `270px` main window min-height!)
+    if msg == WM_GETMINMAXINFO && lparam.0 != 0 && AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
+        unsafe {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = 320;
+            mmi.ptMinTrackSize.y = 56;
+        }
+    }
+
+    // Eliminate GPUI's 1dp (2px @ 150% DPI) left/right/bottom non-client gap inside `DWMWA_EXTENDED_FRAME_BOUNDS`
+    // that leaked desktop white pixels on `WS_EX_NOREDIRECTIONBITMAP` windows!
+    if msg == WM_NCCALCSIZE && wparam.0 != 0 && lparam.0 != 0 {
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let has_thickframe = (style & WS_THICKFRAME.0) != 0;
+            if has_thickframe && !IsZoomed(hwnd).as_bool() {
+                let dpi = GetDpiForWindow(hwnd);
+                let bx = GetSystemMetricsForDpi(SM_CXBORDER, dpi).max(1);
+                let by = GetSystemMetricsForDpi(SM_CYBORDER, dpi).max(1);
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                params.rgrc[0].left -= bx;
+                params.rgrc[0].right += bx;
+                params.rgrc[0].bottom += by;
+            }
+        }
+    }
+
+    match msg {
+        WM_WINDOWPOSCHANGED | WM_SIZE | WM_MOVE | WM_ACTIVATE => {
+            sync_video_underlay_to_ui(hwnd);
+        }
+        WM_DESTROY => {
+            let vid = SLAVE_VIDEO_HWND.swap(0, Ordering::SeqCst);
+            MASTER_UI_HWND.store(0, Ordering::SeqCst);
+            if vid != 0 {
+                unsafe {
+                    let _ = ShowWindow(HWND(vid as *mut c_void), SW_HIDE);
+                }
+            }
+        }
+        _ => {}
+    }
+    res
+}
+
+unsafe extern "system" fn video_underlay_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}

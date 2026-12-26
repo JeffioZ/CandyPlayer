@@ -1,0 +1,343 @@
+//! Audited factory defaults (`Settings::default()`) and atomic `config.toml` persistence.
+
+use crate::associations::FORMAT_CATALOG;
+use crate::config::atomic_write_bytes;
+use crate::config::keymaps::KeymapPreset;
+use crate::state::{OsdStyle, PinMode};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiLanguage {
+    #[default]
+    ZhCn,
+    ZhTw,
+    En,
+    Ja,
+}
+
+impl UiLanguage {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::ZhTw => "zh-TW",
+            Self::En => "en",
+            Self::Ja => "ja",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OpenWindowBehavior {
+    /// 窗口适应画面：按片源显示分辨率 1:1 去黑边；超屏（4K/8K）自动等比收敛至屏幕工作区 85%。
+    #[default]
+    FitVideo,
+    /// 画面适应窗口：固定窗口尺寸不变（记忆上次大小），画面在窗口内等比缩放，切集零跳变。
+    #[serde(alias = "RestoreLast")]
+    KeepWindow,
+    /// 定宽去黑边：保持当前窗口宽度不变，仅按片源长宽比微调窗口高度消除黑边。
+    FitAspect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DecodeStrategy {
+    #[default]
+    AutoHardwareZeroCopy,
+    ForceSoftware,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GpuPreference {
+    #[default]
+    Auto,
+    Integrated,
+    Discrete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ScreenshotFormat {
+    #[default]
+    PngLossless,
+    Jpeg,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralSettings {
+    pub language: UiLanguage,
+    pub open_window_behavior: OpenWindowBehavior,
+    pub saved_window_size: (u32, u32),
+    pub pin_mode: PinMode,
+    pub edge_snap: bool,
+    pub chrome_always_visible: bool,
+    pub allow_multi_instance: bool,
+    pub stealth_mode: bool,
+    pub boss_key_enabled: bool,
+    pub clear_history_on_exit: bool,
+    pub auto_install_updates_on_exit: bool,
+    pub playlist_thumbnail_view: bool,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            language: UiLanguage::ZhCn,
+            open_window_behavior: OpenWindowBehavior::FitVideo,
+            saved_window_size: (1120, 660),
+            pin_mode: PinMode::Off,
+            edge_snap: true,
+            chrome_always_visible: false,
+            allow_multi_instance: false,
+            stealth_mode: false,
+            boss_key_enabled: false,
+            clear_history_on_exit: false,
+            auto_install_updates_on_exit: true,
+            playlist_thumbnail_view: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaybackSettings {
+    pub volume_percent: u8,
+    pub resume_playback: bool,
+    pub auto_queue_siblings: bool,
+    pub pause_on_headphone_unplug: bool,
+    pub click_canvas_to_pause: bool,
+    pub hold_right_speed: f64,
+    pub keep_speed_across_episodes: bool,
+    pub osd_style: OsdStyle,
+    pub scrub_thumbnails: bool,
+    pub pause_arrow_frame_step: bool,
+    pub pause_on_minimize_or_lock: bool,
+    pub screenshot_include_subtitles: bool,
+    pub screenshot_copy_clipboard: bool,
+    pub screenshot_format: ScreenshotFormat,
+    pub screenshot_dir: Option<PathBuf>,
+}
+
+impl Default for PlaybackSettings {
+    fn default() -> Self {
+        Self {
+            volume_percent: 80,
+            resume_playback: true,
+            auto_queue_siblings: true,
+            pause_on_headphone_unplug: true,
+            click_canvas_to_pause: false,
+            hold_right_speed: 2.0,
+            keep_speed_across_episodes: false,
+            osd_style: OsdStyle::CompactGraphic,
+            scrub_thumbnails: true,
+            pause_arrow_frame_step: false,
+            pause_on_minimize_or_lock: false,
+            screenshot_include_subtitles: true,
+            screenshot_copy_clipboard: true,
+            screenshot_format: ScreenshotFormat::PngLossless,
+            screenshot_dir: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AvSettings {
+    pub hdr_ui_dim_120nit: bool,
+    pub audio_device: String,
+    pub hdmi_passthrough: bool,
+    pub exclusive_bit_perfect: bool,
+    pub replay_gain: bool,
+    pub subtitle_font_preset: String,
+    pub subtitle_font_size_px: u8,
+    pub subtitle_font_weight: u16,
+    pub subtitle_color_hex: String,
+    pub subtitle_stroke: bool,
+    pub auto_load_sibling_fonts: bool,
+    pub ass_override_default: bool,
+    pub show_bilingual_lyric_translation: bool,
+    pub lyric_karaoke_sweep: bool,
+    pub lyric_font_size_px: u8,
+    pub smart_auto_adapt: bool,
+    pub gyro_stabilization: bool,
+}
+
+impl Default for AvSettings {
+    fn default() -> Self {
+        Self {
+            hdr_ui_dim_120nit: true,
+            audio_device: "auto".to_string(),
+            hdmi_passthrough: true,
+            exclusive_bit_perfect: false,
+            replay_gain: true,
+            subtitle_font_preset: "default".to_string(),
+            subtitle_font_size_px: 20,
+            subtitle_font_weight: 500,
+            subtitle_color_hex: "#F8FAFC".to_string(),
+            subtitle_stroke: true,
+            auto_load_sibling_fonts: true,
+            ass_override_default: false,
+            show_bilingual_lyric_translation: true,
+            lyric_karaoke_sweep: true,
+            lyric_font_size_px: 22,
+            smart_auto_adapt: true,
+            gyro_stabilization: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssociationSettings {
+    pub keep_on_startup: bool,
+    pub selected_extensions: Vec<String>,
+}
+
+impl Default for AssociationSettings {
+    fn default() -> Self {
+        Self {
+            // Portable build never silently hijacks OS registry on first launch.
+            keep_on_startup: false,
+            selected_extensions: FORMAT_CATALOG
+                .iter()
+                .filter(|f| f.recommended_default)
+                .map(|f| f.ext.to_string())
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AdvancedSettings {
+    pub decode_strategy: DecodeStrategy,
+    pub gpu_preference: GpuPreference,
+    pub debug_logging: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Settings {
+    pub general: GeneralSettings,
+    pub playback: PlaybackSettings,
+    pub av: AvSettings,
+    pub keymap_preset: KeymapPreset,
+    pub associations: AssociationSettings,
+    pub advanced: AdvancedSettings,
+}
+
+impl Settings {
+    pub fn load_or_default(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let mut parsed: Self = toml::from_str(&raw).unwrap_or_default();
+        parsed.playback.volume_percent = parsed.playback.volume_percent.min(100);
+        parsed
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+        let mut sanitized = self.clone();
+        sanitized.playback.volume_percent = sanitized.playback.volume_percent.min(100);
+        let serialized = toml::to_string_pretty(&sanitized)?;
+        atomic_write_bytes(path, serialized.as_bytes())
+    }
+}
+
+/// Compute target physical client `(width, height)` on media open/switch with 0px black-bar proportional clamping.
+/// - Oversized 4K/8K videos are proportionally capped to `85%` of `work_max_cw × work_max_ch` so the window never overflows or swallows the whole desktop.
+/// - Small or vertical clips narrower than `480×270` logical dp are proportionally upscaled to preserve exact aspect ratio.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_auto_video_client_px(
+    mode: OpenWindowBehavior,
+    video_w: u32,
+    video_h: u32,
+    cur_cw: i32,
+    work_max_cw: i32,
+    work_max_ch: i32,
+    dpi_scale: f32,
+) -> Option<(i32, i32)> {
+    if mode == OpenWindowBehavior::KeepWindow || video_w < 64 || video_h < 64 {
+        return None;
+    }
+    let scale = dpi_scale.clamp(1.0, 4.0) as f64;
+    let min_w = (480.0 * scale).round();
+    let min_h = (270.0 * scale).round();
+    let max_w = ((work_max_cw as f64) * 0.85).round().max(min_w);
+    let max_h = ((work_max_ch as f64) * 0.85).round().max(min_h);
+
+    let vw = f64::from(video_w);
+    let vh = f64::from(video_h);
+    let aspect = (vw / vh).clamp(0.15, 6.0);
+
+    let (mut w, mut h) = match mode {
+        OpenWindowBehavior::FitVideo => (vw, vh),
+        OpenWindowBehavior::FitAspect => {
+            let base_w = (cur_cw as f64).clamp(min_w, max_w);
+            (base_w, base_w / aspect)
+        }
+        OpenWindowBehavior::KeepWindow => unreachable!(),
+    };
+
+    if w < min_w || h < min_h {
+        let up = (min_w / w).max(min_h / h);
+        w *= up;
+        h *= up;
+    }
+    if w > max_w || h > max_h {
+        let down = (max_w / w).min(max_h / h);
+        w *= down;
+        h *= down;
+    }
+
+    Some((
+        w.round().clamp(min_w, max_w) as i32,
+        h.round().clamp(min_h, max_h) as i32,
+    ))
+}
+
+/// Compute target physical client `(width, height, hit_screen_ceiling)` for explicit `0.5x / 1.0x / 1.5x / 2.0x` preset clicks.
+/// Explicit manual scaling allows up to `94%` of monitor work area while preserving exact video aspect ratio.
+pub fn compute_manual_scaled_client_px(
+    factor: f32,
+    video_w: u32,
+    video_h: u32,
+    work_max_cw: i32,
+    work_max_ch: i32,
+    dpi_scale: f32,
+) -> (i32, i32, bool) {
+    let scale = dpi_scale.clamp(1.0, 4.0) as f64;
+    let min_w = (420.0 * scale).round();
+    let min_h = (236.0 * scale).round();
+    let max_w = ((work_max_cw as f64) * 0.94).round().max(min_w);
+    let max_h = ((work_max_ch as f64) * 0.94).round().max(min_h);
+
+    let (base_w, base_h) = if video_w >= 64 && video_h >= 64 {
+        (f64::from(video_w), f64::from(video_h))
+    } else {
+        (1120.0 * scale, 660.0 * scale)
+    };
+
+    let mut w = base_w * f64::from(factor);
+    let mut h = base_h * f64::from(factor);
+    let mut clamped_ceiling = false;
+
+    if w < min_w || h < min_h {
+        let up = (min_w / w).max(min_h / h);
+        w *= up;
+        h *= up;
+    }
+    if w > max_w || h > max_h {
+        let down = (max_w / w).min(max_h / h);
+        w *= down;
+        h *= down;
+        clamped_ceiling = true;
+    }
+
+    (
+        w.round().clamp(min_w, max_w) as i32,
+        h.round().clamp(min_h, max_h) as i32,
+        clamped_ceiling,
+    )
+}

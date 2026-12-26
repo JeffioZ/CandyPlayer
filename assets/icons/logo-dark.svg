@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 108 108" fill="none" shape-rendering="geometricPrecision">
+  <defs>
+    <linearGradient id="cp-bg" x1="22" y1="14" x2="88" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222836"/>
+      <stop offset="55%" stop-color="#151922"/>
+      <stop offset="100%" stop-color="#0D1017"/>
+    </linearGradient>
+    <radialGradient id="cp-sky" cx="34" cy="24" r="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cp-cyan" cx="84" cy="86" r="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cp-fg" x1="54" y1="28" x2="54" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#F2F7FF"/>
+      <stop offset="100%" stop-color="#DCEBFF"/>
+    </linearGradient>
+    <radialGradient id="cp-core" cx="51.2" cy="50.8" r="17.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#E4F3FF"/>
+      <stop offset="100%" stop-color="#9BC9FF"/>
+    </radialGradient>
+    <radialGradient id="cp-dot" cx="73.0" cy="31.8" r="6.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7FCFF"/>
+      <stop offset="48%" stop-color="#C9E9FF"/>
+      <stop offset="100%" stop-color="#85C5FA"/>
+    </radialGradient>
+  </defs>
+  <rect x="3" y="3" width="102" height="102" rx="26" fill="url(#cp-bg)"/>
+  <rect x="3" y="3" width="102" height="102" rx="26" fill="url(#cp-sky)"/>
+  <rect x="3" y="3" width="102" height="102" rx="26" fill="url(#cp-cyan)"/>
+  <g transform="translate(0,2.8)" opacity="0.14">
+    <path d="M 79 49 L 79 67 A 12 12 0 0 1 67 79 L 41 79 A 12 12 0 0 1 29 67 L 29 41 A 12 12 0 0 1 41 29 L 59 29" stroke="#02050D" stroke-width="10.0" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 45.0 44.8 C 45.0 42.6 47.4 41.3 49.3 42.4 L 63.2 51.7 C 65.0 52.8 65.0 55.2 63.2 56.3 L 49.3 65.6 C 47.4 66.7 45.0 65.4 45.0 63.2 Z" fill="#02050D"/>
+    <circle cx="74.5" cy="33.5" r="6.1" fill="#02050D"/>
+  </g>
+  <g transform="translate(0,1.9)" opacity="0.18">
+    <path d="M 79 49 L 79 67 A 12 12 0 0 1 67 79 L 41 79 A 12 12 0 0 1 29 67 L 29 41 A 12 12 0 0 1 41 29 L 59 29" stroke="#02050D" stroke-width="9.0" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 45.0 44.8 C 45.0 42.6 47.4 41.3 49.3 42.4 L 63.2 51.7 C 65.0 52.8 65.0 55.2 63.2 56.3 L 49.3 65.6 C 47.4 66.7 45.0 65.4 45.0 63.2 Z" fill="#02050D"/>
+    <circle cx="74.5" cy="33.5" r="5.7" fill="#02050D"/>
+  </g>
+  <g transform="translate(0,1.2)" opacity="0.12">
+    <path d="M 79 49 L 79 67 A 12 12 0 0 1 67 79 L 41 79 A 12 12 0 0 1 29 67 L 29 41 A 12 12 0 0 1 41 29 L 59 29" stroke="#02050D" stroke-width="8.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 45.0 44.8 C 45.0 42.6 47.4 41.3 49.3 42.4 L 63.2 51.7 C 65.0 52.8 65.0 55.2 63.2 56.3 L 49.3 65.6 C 47.4 66.7 45.0 65.4 45.0 63.2 Z" fill="#02050D"/>
+    <circle cx="74.5" cy="33.5" r="5.4" fill="#02050D"/>
+  </g>
+  <path d="M 79 49 L 79 67 A 12 12 0 0 1 67 79 L 41 79 A 12 12 0 0 1 29 67 L 29 41 A 12 12 0 0 1 41 29 L 59 29" stroke="url(#cp-fg)" stroke-width="8.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 29 52 L 29 41 A 12 12 0 0 1 41 29 L 56 29" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.35" stroke-linecap="round"/>
+  <path d="M 45.0 44.8 C 45.0 42.6 47.4 41.3 49.3 42.4 L 63.2 51.7 C 65.0 52.8 65.0 55.2 63.2 56.3 L 49.3 65.6 C 47.4 66.7 45.0 65.4 45.0 63.2 Z" fill="url(#cp-core)"/>
+  <ellipse cx="49.2" cy="47.8" rx="2.3" ry="1.35" transform="rotate(-30 49.2 47.8)" fill="#FFFFFF" fill-opacity="0.76"/>
+  <circle cx="74.5" cy="33.5" r="5.4" fill="url(#cp-dot)"/>
+  <circle cx="73.1" cy="32.1" r="1.2" fill="#FFFFFF" fill-opacity="0.48"/>
+  <rect x="3.5" y="3.5" width="101" height="101" rx="25.5" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+</svg>

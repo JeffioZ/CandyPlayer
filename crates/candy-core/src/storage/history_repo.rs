@@ -1,0 +1,275 @@
+//! Recent history (200 LRU cap + date grouping) and per-file `media_state` (2,000 LRU cap).
+
+use crate::state::media_state::MediaState;
+use crate::state::{MediaKind, MediaOrigin};
+use crate::storage::db::LibraryDb;
+use crate::storage::search_fts;
+use anyhow::Result;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_HISTORY_ITEMS: usize = 200;
+pub const MAX_MEDIA_STATES: usize = 2_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum HistoryDateGroup {
+    Today,
+    Yesterday,
+    ThisWeek,
+    Earlier,
+}
+
+impl HistoryDateGroup {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Today => "今天",
+            Self::Yesterday => "昨天",
+            Self::ThisWeek => "本周",
+            Self::Earlier => "更早",
+        }
+    }
+
+    pub fn classify(item_unix: i64, now_unix: i64) -> Self {
+        let now_day = now_unix.div_euclid(86_400);
+        let item_day = item_unix.div_euclid(86_400);
+        let diff_days = now_day.saturating_sub(item_day);
+        match diff_days {
+            0 => Self::Today,
+            1 => Self::Yesterday,
+            2..=6 => Self::ThisWeek,
+            _ => Self::Earlier,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub path: String,
+    pub title: String,
+    pub media_kind: MediaKind,
+    pub origin: MediaOrigin,
+    pub duration_sec: f64,
+    pub progress_ratio: f32,
+    pub format_tags: String,
+    pub artist: String,
+    pub album: String,
+    pub last_played_at: i64,
+}
+
+pub struct HistoryRepo {
+    db: LibraryDb,
+}
+
+impl HistoryRepo {
+    pub fn new(db: LibraryDb) -> Self {
+        Self { db }
+    }
+
+    pub fn upsert_history(&self, entry: &HistoryEntry) -> Result<()> {
+        self.db.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                r#"
+                INSERT INTO history_items
+                    (path, title, media_kind, origin, duration_sec, progress_ratio, format_tags, artist, album, last_played_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                ON CONFLICT(path) DO UPDATE SET
+                    title = excluded.title,
+                    media_kind = excluded.media_kind,
+                    origin = excluded.origin,
+                    duration_sec = excluded.duration_sec,
+                    progress_ratio = excluded.progress_ratio,
+                    format_tags = excluded.format_tags,
+                    artist = excluded.artist,
+                    album = excluded.album,
+                    last_played_at = excluded.last_played_at
+                "#,
+                params![
+                    entry.path,
+                    entry.title,
+                    serde_json::to_string(&entry.media_kind)?,
+                    serde_json::to_string(&entry.origin)?,
+                    entry.duration_sec,
+                    f64::from(entry.progress_ratio),
+                    entry.format_tags,
+                    entry.artist,
+                    entry.album,
+                    entry.last_played_at,
+                ],
+            )?;
+            tx.execute(
+                r#"
+                DELETE FROM history_items
+                WHERE path NOT IN (
+                    SELECT path FROM history_items
+                    ORDER BY last_played_at DESC
+                    LIMIT ?1
+                )
+                "#,
+                params![MAX_HISTORY_ITEMS as i64],
+            )?;
+            search_fts::upsert_fts_tx(
+                &tx,
+                &entry.path,
+                &entry.title,
+                &entry.artist,
+                &entry.album,
+                &entry.format_tags,
+                entry.origin,
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn list_grouped(&self, now_unix: i64) -> Result<Vec<(HistoryDateGroup, Vec<HistoryEntry>)>> {
+        let items = self.list_all()?;
+        let mut buckets: [Vec<HistoryEntry>; 4] = Default::default();
+        for item in items {
+            match HistoryDateGroup::classify(item.last_played_at, now_unix) {
+                HistoryDateGroup::Today => buckets[0].push(item),
+                HistoryDateGroup::Yesterday => buckets[1].push(item),
+                HistoryDateGroup::ThisWeek => buckets[2].push(item),
+                HistoryDateGroup::Earlier => buckets[3].push(item),
+            }
+        }
+        let groups = [
+            HistoryDateGroup::Today,
+            HistoryDateGroup::Yesterday,
+            HistoryDateGroup::ThisWeek,
+            HistoryDateGroup::Earlier,
+        ];
+        Ok(groups
+            .into_iter()
+            .zip(buckets)
+            .filter(|(_, list)| !list.is_empty())
+            .collect())
+    }
+
+    pub fn list_all(&self) -> Result<Vec<HistoryEntry>> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, title, media_kind, origin, duration_sec, progress_ratio, format_tags, artist, album, last_played_at
+                 FROM history_items ORDER BY last_played_at DESC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let kind_s: String = row.get(2)?;
+                let orig_s: String = row.get(3)?;
+                let ratio: f64 = row.get(5)?;
+                Ok(HistoryEntry {
+                    path: row.get(0)?,
+                    title: row.get(1)?,
+                    media_kind: serde_json::from_str(&kind_s).unwrap_or_default(),
+                    origin: serde_json::from_str(&orig_s).unwrap_or_default(),
+                    duration_sec: row.get(4)?,
+                    progress_ratio: ratio as f32,
+                    format_tags: row.get(6)?,
+                    artist: row.get(7)?,
+                    album: row.get(8)?,
+                    last_played_at: row.get(9)?,
+                })
+            })?;
+            Ok(rows.flatten().collect())
+        })
+    }
+
+    pub fn save_media_state(&self, mut state: MediaState) -> Result<()> {
+        let (norm_pos, completed) =
+            MediaState::normalize_resume(state.resume_position_sec, state.duration_sec);
+        state.resume_position_sec = norm_pos;
+        state.completed = completed;
+
+        self.db.with_conn(|conn| {
+            conn.execute(
+                r#"
+                INSERT INTO media_state
+                    (path, file_size, head_hash, resume_position_sec, duration_sec, completed,
+                     audio_track_id, primary_sub_id, secondary_sub_id, intro_skip_sec, outro_skip_sec,
+                     play_count, last_played_unix)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                ON CONFLICT(path) DO UPDATE SET
+                    file_size = excluded.file_size,
+                    head_hash = excluded.head_hash,
+                    resume_position_sec = excluded.resume_position_sec,
+                    duration_sec = excluded.duration_sec,
+                    completed = excluded.completed,
+                    audio_track_id = excluded.audio_track_id,
+                    primary_sub_id = excluded.primary_sub_id,
+                    secondary_sub_id = excluded.secondary_sub_id,
+                    intro_skip_sec = excluded.intro_skip_sec,
+                    outro_skip_sec = excluded.outro_skip_sec,
+                    play_count = excluded.play_count,
+                    last_played_unix = excluded.last_played_unix
+                "#,
+                params![
+                    state.path,
+                    state.file_size as i64,
+                    state.head_hash as i64,
+                    state.resume_position_sec,
+                    state.duration_sec,
+                    i32::from(state.completed),
+                    state.audio_track_id,
+                    state.primary_sub_id,
+                    state.secondary_sub_id,
+                    state.intro_skip_sec,
+                    state.outro_skip_sec,
+                    i64::from(state.play_count),
+                    state.last_played_unix,
+                ],
+            )?;
+            conn.execute(
+                r#"
+                DELETE FROM media_state
+                WHERE path NOT IN (
+                    SELECT path FROM media_state
+                    ORDER BY last_played_unix DESC
+                    LIMIT ?1
+                )
+                "#,
+                params![MAX_MEDIA_STATES as i64],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn load_media_state(&self, path: &str) -> Result<Option<MediaState>> {
+        self.db.with_conn(|conn| {
+            let item = conn
+                .query_row(
+                    r#"
+                    SELECT path, file_size, head_hash, resume_position_sec, duration_sec, completed,
+                           audio_track_id, primary_sub_id, secondary_sub_id, intro_skip_sec, outro_skip_sec,
+                           play_count, last_played_unix
+                    FROM media_state WHERE path = ?1
+                    "#,
+                    params![path],
+                    |row| {
+                        Ok(MediaState {
+                            path: row.get(0)?,
+                            file_size: row.get::<_, i64>(1)? as u64,
+                            head_hash: row.get::<_, i64>(2)? as u64,
+                            resume_position_sec: row.get(3)?,
+                            duration_sec: row.get(4)?,
+                            completed: row.get::<_, i32>(5)? != 0,
+                            audio_track_id: row.get(6)?,
+                            primary_sub_id: row.get(7)?,
+                            secondary_sub_id: row.get(8)?,
+                            intro_skip_sec: row.get(9)?,
+                            outro_skip_sec: row.get(10)?,
+                            play_count: row.get::<_, i64>(11)? as u32,
+                            last_played_unix: row.get(12)?,
+                        })
+                    },
+                )
+                .optional()?;
+            Ok(item)
+        })
+    }
+
+    pub fn clear_all(&self) -> Result<()> {
+        self.db.with_conn(|conn| {
+            conn.execute_batch("DELETE FROM history_items; DELETE FROM media_state;")?;
+            Ok(())
+        })
+    }
+}
