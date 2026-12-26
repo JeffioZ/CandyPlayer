@@ -23,14 +23,18 @@ import ctypes
 import hashlib
 import os
 import platform
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 # Standard Windows system DLL prefixes/names allowed in PE import table
 WINDOWS_SYSTEM_DLLS = {
     "advapi32.dll",
+    "avicap32.dll",
     "avrt.dll",
     "bcrypt.dll",
     "bcryptprimitives.dll",
@@ -89,6 +93,7 @@ WINDOWS_SYSTEM_DLLS = {
     "winspool.drv",
     "wldap32.dll",
     "ws2_32.dll",
+    "wsock32.dll",
 }
 
 
@@ -228,6 +233,8 @@ def run_smoke_test(lib_path: Path, strict: bool) -> int:
     lib.mpv_set_property_string.restype = ctypes.c_int
     lib.mpv_get_property_string.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.mpv_get_property_string.restype = ctypes.c_void_p
+    lib.mpv_command.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_char_p)]
+    lib.mpv_command.restype = ctypes.c_int
     lib.mpv_free.argtypes = [ctypes.c_void_p]
     lib.mpv_terminate_destroy.argtypes = [ctypes.c_void_p]
 
@@ -315,7 +322,7 @@ def run_smoke_test(lib_path: Path, strict: bool) -> int:
                 print(f"[FAIL] {msg}")
                 failures.append(msg)
 
-        # 5. Check audio-pitch-correction / rubberband & encoder-list sanity
+        # 5. Check screenshot image encoders
         encoders = get_prop("encoder-list")
         for enc in ("png", "mjpeg"):
             if enc in encoders or enc in (lib_path.read_bytes().decode("latin1")):
@@ -324,6 +331,50 @@ def run_smoke_test(lib_path: Path, strict: bool) -> int:
                 msg = f"Missing screenshot image encoder: {enc}"
                 print(f"[FAIL] {msg}")
                 failures.append(msg)
+
+        # 6. Live decode sanity check (catches MinGW GCC LTO / decoder ABI crashes in CI!)
+        sample_target = "av://lavfi:testsrc2=size=64x64:rate=10:duration=0.4"
+        tmp_dir_obj = None
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            tmp_dir_obj = tempfile.TemporaryDirectory(prefix="candy_mpv_smoke_")
+            sample_mkv = Path(tmp_dir_obj.name) / "smoke_hevc.mkv"
+            gen = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=128x72:rate=15:duration=0.4",
+                    "-c:v",
+                    "libx265",
+                    "-pix_fmt",
+                    "yuv420p10le",
+                    str(sample_mkv),
+                ],
+                capture_output=True,
+                check=False,
+            )
+            if gen.returncode == 0 and sample_mkv.is_file():
+                sample_target = str(sample_mkv)
+
+        cmd_arr = (ctypes.c_char_p * 4)(
+            b"loadfile", sample_target.encode("utf-8"), b"replace", None
+        )
+        rc = lib.mpv_command(handle, cmd_arr)
+        if rc == 0:
+            time.sleep(0.35)
+            print(f"[PASS] Live video decode survived: {sample_target}")
+        else:
+            msg = f"Live video decode loadfile failed (rc={rc})"
+            print(f"[FAIL] {msg}")
+            failures.append(msg)
+        if tmp_dir_obj is not None:
+            tmp_dir_obj.cleanup()
 
     finally:
         lib.mpv_terminate_destroy(handle)

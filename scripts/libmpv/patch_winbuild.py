@@ -50,6 +50,7 @@ FFMPEG_REMOVE_DEPENDS = {
 }
 
 FFMPEG_REMOVE_FLAGS = {
+    "${ffmpeg_lto}",
     "--enable-libx264",
     "--enable-libx265",
     "--enable-libsvtav1",
@@ -115,6 +116,7 @@ MPV_MESON_OVERRIDES = {
     "optimization": "3",
     "debug": "false",
     "b_ndebug": "true",
+    "b_lto": "false",
     "d3d11": "enabled",
     "d3d-hwaccel": "enabled",
     "vulkan": "enabled",
