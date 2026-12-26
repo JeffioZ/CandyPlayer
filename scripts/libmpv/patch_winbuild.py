@@ -103,6 +103,7 @@ MPV_REMOVE_DEPENDS = {
     "fontconfig",
     "libjpeg",
     "libsixel",
+    "subrandr",
     "curl",
 }
 
@@ -125,7 +126,7 @@ MPV_MESON_OVERRIDES = {
     "vapoursynth": "enabled",
     "lcms2": "enabled",
     "uchardet": "enabled",
-    "subrandr": "enabled",
+    "subrandr": "disabled",
     "lua": "disabled",
     "javascript": "disabled",
     "gl": "disabled",

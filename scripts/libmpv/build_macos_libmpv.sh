@@ -180,6 +180,27 @@ if [[ -n "${LEAKS}" ]]; then
   exit 1
 fi
 
+# Deduplicate LC_RPATH entries (macOS 15+ dyld rejects duplicate rpaths from dylibbundler)
+dedup_rpaths() {
+  local target="$1"
+  local seen=""
+  local rpath
+  while IFS= read -r rpath; do
+    [[ -z "${rpath}" ]] && continue
+    if [[ ":${seen}:" == *":${rpath}:"* ]]; then
+      install_name_tool -delete_rpath "${rpath}" "${target}" 2>/dev/null || true
+    else
+      seen="${seen}:${rpath}"
+    fi
+  done < <(otool -l "${target}" | awk '/cmd LC_RPATH/{f=1} f && /path /{print $2; f=0}')
+}
+
+dedup_rpaths "${OUT_ABS}/libmpv.2.dylib"
+for f in "${OUT_ABS}"/lib/*.dylib; do
+  [[ -e "$f" ]] || continue
+  dedup_rpaths "$f"
+done
+
 # Apple Silicon requires valid ad-hoc signature after install_name_tool / strip
 codesign --force -s - "${OUT_ABS}/libmpv.2.dylib"
 for f in "${OUT_ABS}"/lib/*.dylib; do
