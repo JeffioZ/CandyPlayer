@@ -134,30 +134,31 @@ meson compile -C "${WORK_DIR}/build-mpv" -j "${NCPU}"
 meson install -C "${WORK_DIR}/build-mpv"
 
 echo "=== [4/5] Bundling self-contained dylibs + MoltenVK ICD (zero /opt/homebrew paths) ==="
-mkdir -p "${OUT_ABS}/lib" "${OUT_ABS}/vulkan/icd.d"
+mkdir -p "${OUT_ABS}/vulkan/icd.d"
 cp -L "${PREFIX}/lib/libmpv.2.dylib" "${OUT_ABS}/libmpv.2.dylib"
 
-# Bundle non-system dynamic libraries next to libmpv.2.dylib under ./lib/ with @loader_path
+# Bundle non-system dynamic libraries flat alongside libmpv.2.dylib using @loader_path/
+# so both libmpv.2.dylib and transitive dylibs resolve siblings cleanly without lib/lib/ nesting.
 dylibbundler \
   --overwrite-files \
   --bundle-deps \
   --fix-file "${OUT_ABS}/libmpv.2.dylib" \
-  --dest-dir "${OUT_ABS}/lib" \
-  --install-path "@loader_path/lib/" \
+  --dest-dir "${OUT_ABS}" \
+  --install-path "@loader_path/" \
   --search-path "${PREFIX}/lib" \
   --search-path "${BREW_PREFIX}/lib"
 
 # Include MoltenVK runtime + portable ICD JSON so libplacebo Vulkan->Metal works without Vulkan SDK
 MOLTENVK_DYLIB="$(find "${BREW_PREFIX}/opt/molten-vk" -name 'libMoltenVK.dylib' | head -n 1 || true)"
 if [[ -n "${MOLTENVK_DYLIB}" ]]; then
-  cp -L "${MOLTENVK_DYLIB}" "${OUT_ABS}/lib/libMoltenVK.dylib"
-  chmod 755 "${OUT_ABS}/lib/libMoltenVK.dylib"
-  install_name_tool -id "@loader_path/lib/libMoltenVK.dylib" "${OUT_ABS}/lib/libMoltenVK.dylib"
+  cp -L "${MOLTENVK_DYLIB}" "${OUT_ABS}/libMoltenVK.dylib"
+  chmod 755 "${OUT_ABS}/libMoltenVK.dylib"
+  install_name_tool -id "@loader_path/libMoltenVK.dylib" "${OUT_ABS}/libMoltenVK.dylib"
   cat > "${OUT_ABS}/vulkan/icd.d/MoltenVK_icd.json" <<'EOF'
 {
   "file_format_version": "1.0.0",
   "ICD": {
-    "library_path": "../../lib/libMoltenVK.dylib",
+    "library_path": "../../libMoltenVK.dylib",
     "api_version": "1.2.0",
     "is_portability_driver": true
   }
@@ -166,14 +167,13 @@ EOF
 fi
 
 echo "=== [5/5] Stripping debug symbols, verifying otool -L, and ad-hoc signing ==="
-strip -x "${OUT_ABS}/libmpv.2.dylib" || true
-for f in "${OUT_ABS}"/lib/*.dylib; do
+for f in "${OUT_ABS}"/*.dylib; do
   [[ -e "$f" ]] || continue
   strip -x "$f" || true
 done
 
 # Verify zero /opt/homebrew or /usr/local dependencies remain
-LEAKS="$(otool -L "${OUT_ABS}/libmpv.2.dylib" "${OUT_ABS}"/lib/*.dylib 2>/dev/null | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' || true)"
+LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' || true)"
 if [[ -n "${LEAKS}" ]]; then
   echo "ERROR: Found non-portable Homebrew dylib references:" >&2
   echo "${LEAKS}" >&2
@@ -195,15 +195,13 @@ dedup_rpaths() {
   done < <(otool -l "${target}" | awk '/cmd LC_RPATH/{f=1} f && /path /{print $2; f=0}')
 }
 
-dedup_rpaths "${OUT_ABS}/libmpv.2.dylib"
-for f in "${OUT_ABS}"/lib/*.dylib; do
+for f in "${OUT_ABS}"/*.dylib; do
   [[ -e "$f" ]] || continue
   dedup_rpaths "$f"
 done
 
 # Apple Silicon requires valid ad-hoc signature after install_name_tool / strip
-codesign --force -s - "${OUT_ABS}/libmpv.2.dylib"
-for f in "${OUT_ABS}"/lib/*.dylib; do
+for f in "${OUT_ABS}"/*.dylib; do
   [[ -e "$f" ]] || continue
   codesign --force -s - "$f"
 done

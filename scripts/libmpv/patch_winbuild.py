@@ -228,6 +228,25 @@ def patch_mpv_cmake(path: Path, dry_run: bool) -> None:
     original = path.read_text(encoding="utf-8")
     text, removed_deps = strip_depends_block(original, MPV_REMOVE_DEPENDS)
 
+    # Remove upstream variable expansions that re-enable GL/ANGLE or expect cplayer/pdf/fontconfig artifacts
+    drop_line_substrings = (
+        "${mpv_gl}",
+        "${mpv_add_debuglink}",
+        "${mpv_copy_debug}",
+        "mpv.exe",
+        "mpv.com",
+        "mpv.pdf",
+        "fonts.conf",
+        "mpv-register.bat",
+        "mpv-unregister.bat",
+    )
+    filtered_lines = [
+        line
+        for line in text.splitlines()
+        if not any(sub in line for sub in drop_line_substrings)
+    ]
+    text = "\n".join(filtered_lines) + "\n"
+
     # Replace any existing -Dkey=value occurrences
     seen_keys: set[str] = set()
     for key, val in MPV_MESON_OVERRIDES.items():
