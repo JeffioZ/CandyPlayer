@@ -45,6 +45,8 @@ NCPU="$(sysctl -n hw.ncpu)"
 
 export PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig:${BREW_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 export PATH="${PREFIX}/bin:${BREW_PREFIX}/bin:${PATH}"
+export CPPFLAGS="-I${BREW_PREFIX}/include ${CPPFLAGS:-}"
+export LDFLAGS="-L${BREW_PREFIX}/lib ${LDFLAGS:-}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 
 echo "=== [1/5] Installing build tools & library dependencies via Homebrew ==="
@@ -72,6 +74,9 @@ pushd "${WORK_DIR}/build-ffmpeg" >/dev/null
   --disable-programs \
   --disable-doc \
   --disable-debug \
+  --disable-avdevice \
+  --disable-xlib \
+  --disable-libxcb \
   --disable-encoders \
   --enable-encoder=png,mjpeg \
   --disable-muxers \

@@ -26,6 +26,7 @@ from pathlib import Path
 FFMPEG_REMOVE_DEPENDS = {
     "x264",
     "x265",
+    "${ffmpeg_x265}",
     "svtav1",
     "aom",
     "libvpx",
@@ -40,6 +41,10 @@ FFMPEG_REMOVE_DEPENDS = {
     "libjxl",
     "libopenmpt",
     "libmodplug",
+    "libvpl",
+    "libzvbi",
+    "fontconfig",
+    "openal-soft",
     "amf-headers",
     "nvcodec-headers",  # d3d11va handles NVIDIA/AMD/Intel zero-copy HW decode cleanly
 }
@@ -61,12 +66,16 @@ FFMPEG_REMOVE_FLAGS = {
     "--enable-libjxl",
     "--enable-libopenmpt",
     "--enable-libmodplug",
+    "--enable-libvpl",
+    "--enable-libmfx",
+    "--enable-libzvbi",
+    "--enable-libfontconfig",
+    "--enable-openal",
     "--enable-amf",
+    "--enable-nvdec",
     "--enable-nvenc",
     "--enable-cuvid",
     "--enable-cuda-llvm",
-    "--enable-libvpl",
-    "--enable-libmfx",
 }
 
 FFMPEG_INJECT_FLAGS = [
@@ -88,10 +97,12 @@ MPV_REMOVE_DEPENDS = {
     "mujs",
     "angle-headers",
     "sdl2",
+    "libsdl2",
     "openal-soft",
     "libarchive",
     "fontconfig",
     "libjpeg",
+    "libsixel",
     "curl",
 }
 
@@ -154,7 +165,7 @@ def strip_depends_block(content: str, remove_set: set[str]) -> tuple[str, list[s
         return header + "\n".join(new_lines) + "\n"
 
     pattern = re.compile(
-        r"(DEPENDS\s*\n)((?:[ \t]+[A-Za-z0-9_.\-]+\s*\n)+)",
+        r"(DEPENDS\s*\n)((?:[ \t]+[A-Za-z0-9_.\-${}]+\s*\n)+)",
         re.MULTILINE,
     )
     updated = pattern.sub(_repl, content)
