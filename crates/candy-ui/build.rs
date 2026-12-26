@@ -7,6 +7,15 @@ fn main() {
 
     #[cfg(target_os = "windows")]
     windows_icon::embed();
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        && std::env::var("PROFILE").as_deref() == Ok("release")
+    {
+        // Fold identical monomorphized functions/drop-glue in release without affecting dev incremental links.
+        println!("cargo:rustc-link-arg-bin=candyplayer=/OPT:REF");
+        println!("cargo:rustc-link-arg-bin=candyplayer=/OPT:ICF");
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -47,7 +56,7 @@ mod windows_icon {
         let tree = usvg::Tree::from_data(svg_bytes, &opts).expect("valid logo-dark.svg");
         let svg_size = tree.size();
 
-        let mut dib_blobs: Vec<(u32, Vec<u8>)> = Vec::with_capacity(ICON_SIZES.len());
+        let mut blobs: Vec<(u32, Vec<u8>)> = Vec::with_capacity(ICON_SIZES.len());
         for &sz in ICON_SIZES {
             let mut pixmap = tiny_skia::Pixmap::new(sz, sz).expect("pixmap alloc");
             let tx = tiny_skia::Transform::from_scale(
@@ -55,12 +64,19 @@ mod windows_icon {
                 sz as f32 / svg_size.height(),
             );
             resvg::render(&tree, tx, &mut pixmap.as_mut());
-            dib_blobs.push((sz, encode_bgra_dib(&pixmap)));
+            // Keep small icons (<=32px) as raw DIB for legacy Win32 compatibility;
+            // use lossless PNG-in-ICO (natively supported since Windows Vista) for >=48px.
+            let blob = if sz >= 48 {
+                pixmap.encode_png().expect("encode icon png")
+            } else {
+                encode_bgra_dib(&pixmap)
+            };
+            blobs.push((sz, blob));
         }
 
-        let count = dib_blobs.len() as u16;
-        let header_bytes = 6 + (dib_blobs.len() * 16);
-        let total_bytes: usize = header_bytes + dib_blobs.iter().map(|(_, b)| b.len()).sum::<usize>();
+        let count = blobs.len() as u16;
+        let header_bytes = 6 + (blobs.len() * 16);
+        let total_bytes: usize = header_bytes + blobs.iter().map(|(_, b)| b.len()).sum::<usize>();
         let mut ico = Vec::with_capacity(total_bytes);
 
         // ICONDIR (6 bytes)
@@ -70,7 +86,7 @@ mod windows_icon {
 
         // ICONDIRENTRY array (16 bytes each)
         let mut offset = header_bytes as u32;
-        for (sz, blob) in &dib_blobs {
+        for (sz, blob) in &blobs {
             let dim_byte = if *sz >= 256 { 0u8 } else { *sz as u8 };
             let len = blob.len() as u32;
             ico.push(dim_byte);
@@ -84,7 +100,7 @@ mod windows_icon {
             offset += len;
         }
 
-        for (_, blob) in dib_blobs {
+        for (_, blob) in blobs {
             ico.extend_from_slice(&blob);
         }
         ico
