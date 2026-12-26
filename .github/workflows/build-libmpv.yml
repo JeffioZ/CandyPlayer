@@ -73,21 +73,27 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run_windows == 'true'
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/archlinux/archlinux:base-devel
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.win_matrix) }}
     steps:
+      - name: Install Arch cross-compilation prerequisites
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm
+          pacman -S --noconfirm --needed \
+            git ninja cmake meson pkgconf curl wget 7zip unzip \
+            nasm yasm gperf ragel flex bison python python-mako \
+            texinfo gettext libtool autoconf automake lzip mimalloc
+          git config --global --add safe.directory '*'
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
       - name: Checkout CandyPlayer scripts
         uses: actions/checkout@v4
-
-      - name: Install Linux cross-compilation prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build meson pkg-config \
-            git curl wget p7zip-full nasm yasm gperf ragel flex bison \
-            python3-mako python3-pip texinfo autopoint gettext libtool \
-            autoconf automake lzip unzip clang lld llvm
 
       - name: Clone upstream mpv-winbuild recipe
         run: |
@@ -97,22 +103,22 @@ jobs:
         run: |
           python3 scripts/libmpv/patch_winbuild.py mpv-winbuild
 
-      - name: Cache LLVM-MinGW cross toolchain
+      - name: Cache MinGW-GCC cross toolchain
         id: toolchain-cache
         uses: actions/cache@v4
         with:
           path: mpv-winbuild/build64/install
-          key: candy-libmpv-llvm-toolchain-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
+          key: candy-libmpv-gcc-toolchain-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
           restore-keys: |
-            candy-libmpv-llvm-toolchain-${{ matrix.gcc_arch }}-
+            candy-libmpv-gcc-toolchain-${{ matrix.gcc_arch }}-
 
-      - name: Configure CMake (Clang + ThinLTO + ${{ matrix.gcc_arch }})
+      - name: Configure CMake (GCC + O3 + ${{ matrix.gcc_arch }})
         working-directory: mpv-winbuild
         run: |
           cmake -G Ninja \
             -DTARGET_ARCH=x86_64-w64-mingw32 \
             -DGCC_ARCH=${{ matrix.gcc_arch }} \
-            -DCOMPILER_TOOLCHAIN=clang \
+            -DCOMPILER_TOOLCHAIN=gcc \
             -DSINGLE_SOURCE_LOCATION="${{ runner.temp }}/src_packages" \
             -B build64 -S .
 
@@ -120,8 +126,7 @@ jobs:
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         working-directory: mpv-winbuild/build64
         run: |
-          ninja llvm
-          ninja llvm-clang || true
+          ninja gcc
 
       - name: Build libmpv-2.dll
         working-directory: mpv-winbuild/build64
@@ -143,7 +148,7 @@ jobs:
             exit 1
           fi
           cp "${DLL_PATH}" "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
-          llvm-strip --strip-unneeded "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll" || true
+          mpv-winbuild/build64/install/bin/x86_64-w64-mingw32-strip --strip-unneeded "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll" || true
           ls -lh "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
           7z a -t7z -mx=9 -m0=lzma2 \
             "dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z" \

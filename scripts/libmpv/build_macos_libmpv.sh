@@ -107,7 +107,6 @@ meson setup "${WORK_DIR}/build-mpv" "${WORK_DIR}/src/mpv" \
   -Db_ndebug=true \
   -Db_lto=true \
   -Dvulkan=enabled \
-  -Dlibplacebo=enabled \
   -Dshaderc=enabled \
   -Dspirv-cross=enabled \
   -Dlibbluray=enabled \
