@@ -86,8 +86,8 @@ jobs:
           pacman -Syu --noconfirm
           pacman -S --noconfirm --needed \
             git ninja cmake meson pkgconf curl wget 7zip unzip \
-            nasm yasm gperf ragel flex bison python python-mako \
-            texinfo gettext libtool autoconf automake lzip mimalloc
+            nasm yasm gperf ragel flex bison python python-mako python-jinja \
+            texinfo gettext libtool autoconf automake lzip mimalloc shaderc
           git config --global --add safe.directory '*'
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -144,7 +144,7 @@ jobs:
         if: failure()
         working-directory: mpv-winbuild/build64
         run: |
-          find . -name "*-err.log" -size +0c -print -exec tail -n 60 {} + || true
+          find . \( -name "*-err.log" -o -name "*-build-out.log" \) -size +0c -printf "%T@ %p\n" | sort -nr | head -n 8 | cut -d' ' -f2- | xargs -r tail -n 60 || true
 
       - name: Locate, strip, and package libmpv-2.dll
         run: |

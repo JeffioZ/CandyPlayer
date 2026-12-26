@@ -109,8 +109,6 @@ meson setup "${WORK_DIR}/build-mpv" "${WORK_DIR}/src/mpv" \
   -Dvulkan=enabled \
   -Dvideotoolbox-pl=enabled \
   -Dcoreaudio=enabled \
-  -Dshaderc=enabled \
-  -Dspirv-cross=enabled \
   -Dlibbluray=enabled \
   -Ddvdnav=enabled \
   -Drubberband=enabled \
