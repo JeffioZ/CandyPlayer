@@ -63,6 +63,24 @@ pub enum ScreenshotFormat {
     Jpeg,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MouseClickAction {
+    #[default]
+    DragWindow,
+    TogglePlayPause,
+    ToggleFullscreen,
+    ToggleMute,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MouseWheelAction {
+    #[default]
+    Volume,
+    Seek,
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralSettings {
@@ -107,6 +125,10 @@ pub struct PlaybackSettings {
     pub auto_queue_siblings: bool,
     pub pause_on_headphone_unplug: bool,
     pub click_canvas_to_pause: bool,
+    pub mouse_left_click: MouseClickAction,
+    pub mouse_left_double_click: MouseClickAction,
+    pub mouse_middle_click: MouseClickAction,
+    pub mouse_wheel: MouseWheelAction,
     pub hold_right_speed: f64,
     pub keep_speed_across_episodes: bool,
     pub osd_style: OsdStyle,
@@ -127,6 +149,10 @@ impl Default for PlaybackSettings {
             auto_queue_siblings: true,
             pause_on_headphone_unplug: true,
             click_canvas_to_pause: false,
+            mouse_left_click: MouseClickAction::DragWindow,
+            mouse_left_double_click: MouseClickAction::ToggleFullscreen,
+            mouse_middle_click: MouseClickAction::TogglePlayPause,
+            mouse_wheel: MouseWheelAction::Volume,
             hold_right_speed: 2.0,
             keep_speed_across_episodes: false,
             osd_style: OsdStyle::CompactGraphic,

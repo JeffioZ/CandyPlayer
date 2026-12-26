@@ -99,6 +99,7 @@ pub fn render_speed_popover(
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(10.0))

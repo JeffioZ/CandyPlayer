@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 
 pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
     let until = shell.ctrl.format_osd_until?;
-    if Instant::now() >= until {
+    let now = Instant::now();
+    if now >= until {
         return None;
     }
+    let is_exiting = until.saturating_duration_since(now) <= Duration::from_millis(240);
     let cert = &shell.ctrl.snapshot.certification;
     if cert.video_badge.is_none() && cert.audio_badge.is_none() {
         return None;
@@ -100,9 +102,16 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
         plaque
             .shadow(elevated_popover_shadow())
             .with_animation(
-                "format-osd-slide",
-                Animation::new(Duration::from_millis(420)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t).right(px(4.0 + 18.0 * t)),
+                if is_exiting { "format-osd-exit" } else { "format-osd-slide" },
+                Animation::new(Duration::from_millis(if is_exiting { 230 } else { 420 }))
+                    .with_easing(ease_out_quint()),
+                move |el, t| {
+                    if is_exiting {
+                        el.opacity((1.0 - t).max(0.0)).right(px(22.0 - 14.0 * t))
+                    } else {
+                        el.opacity(t).right(px(4.0 + 18.0 * t))
+                    }
+                },
             )
             .into_any_element(),
     )

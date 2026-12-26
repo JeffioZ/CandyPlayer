@@ -3,8 +3,9 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::{primary_button, secondary_button};
+use crate::components::motion::animate_pane_reveal;
 use crate::components::switch::toggle_switch;
-use crate::settings::{settings_group, settings_row};
+use crate::settings::{settings_group, settings_row, settings_row_with_hint};
 use candy_core::associations::{AssocCategory, ExtensionMediaRole, FORMAT_CATALOG};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
@@ -94,9 +95,9 @@ pub fn render_tab_assoc(
         format!("已勾选 {total_selected} / {} 种媒体与列表格式", FORMAT_CATALOG.len()),
         vec![
             settings_row("快捷勾选", false, quick_actions, tokens),
-            settings_row(
-                "启动时保持关联（绿色便携版默认关闭）",
-                false,
+            settings_row_with_hint(
+                "启动时保持关联",
+                "绿色便携版默认关闭，不主动修改系统注册表",
                 toggle_switch(
                     "assoc-keep-startup",
                     assoc.keep_on_startup,
@@ -112,7 +113,7 @@ pub fn render_tab_assoc(
                 tokens,
             ),
             settings_row(
-                "写入当前用户级关联 & 系统默认应用",
+                "应用文件关联",
                 false,
                 div()
                     .flex()
@@ -305,7 +306,10 @@ pub fn render_tab_assoc(
                         .child(format!(".{}", entry.ext)),
                 );
             }
-            fold_card = fold_card.child(chips);
+            fold_card = fold_card.child(animate_pane_reveal(
+                SharedString::from(format!("assoc-chips-{cat_idx}")),
+                chips,
+            ));
         }
 
         page = page.child(fold_card);

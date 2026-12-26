@@ -56,7 +56,7 @@ pub fn settings_group(
 
 /// Full-width card option row (`px: 16px, min-h: 42px`). Anti-double-dimming: `dim_label_only` dims left label without fading right control twice.
 pub fn settings_row(
-    label: &'static str,
+    label: impl Into<String>,
     dim_label_only: bool,
     control: AnyElement,
     tokens: ThemeTokens,
@@ -68,60 +68,80 @@ pub fn settings_row(
     };
     div()
         .w_full()
+        .min_w(px(0.0))
         .min_h(px(42.0))
         .px(px(16.0))
-        .py(px(6.0))
+        .py(px(7.0))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(14.0))
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(12.5))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(label_color)
-                .child(label),
+                .child(label.into()),
         )
-        .child(control)
+        .child(div().flex_shrink_0().child(control))
         .into_any_element()
 }
 
-/// Full-width card option row with a locked-height secondary description caption below the label (zero height jump when mode changes).
+/// Full-width card option row with a secondary description caption below the label (prevents wide label overflow).
 pub fn settings_row_with_hint(
-    label: &'static str,
-    hint: &'static str,
+    label: impl Into<String>,
+    hint: impl Into<String>,
     control: AnyElement,
     tokens: ThemeTokens,
 ) -> AnyElement {
+    settings_row_with_hint_dim(label, hint, false, control, tokens)
+}
+
+pub fn settings_row_with_hint_dim(
+    label: impl Into<String>,
+    hint: impl Into<String>,
+    dim_label_only: bool,
+    control: AnyElement,
+    tokens: ThemeTokens,
+) -> AnyElement {
+    let label_color = if dim_label_only {
+        tokens.fg_muted
+    } else {
+        tokens.fg_primary
+    };
     div()
         .w_full()
+        .min_w(px(0.0))
         .min_h(px(54.0))
         .px(px(16.0))
         .py(px(8.0))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(14.0))
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(2.5))
                 .child(
                     div()
                         .text_size(px(12.5))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(tokens.fg_primary)
-                        .child(label),
+                        .text_color(label_color)
+                        .child(label.into()),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
                         .text_color(tokens.fg_muted)
-                        .child(hint),
+                        .child(hint.into()),
                 ),
         )
-        .child(control)
+        .child(div().flex_shrink_0().child(control))
         .into_any_element()
 }

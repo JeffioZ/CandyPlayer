@@ -3,17 +3,21 @@
 use crate::app_shell::PlayerShell;
 use crate::controller::ActivePopover;
 use candy_core::config::keymaps::SHORTCUT_ACTIONS;
-use candy_core::config::settings::compute_manual_scaled_client_px;
+use candy_core::config::settings::{MouseClickAction, compute_manual_scaled_client_px};
 use candy_core::state::{MediaKind, PinMode};
 use gpui::{Context, KeyDownEvent, KeyUpEvent, Window};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 impl PlayerShell {
     pub fn apply_window_scale(&mut self, scale: f32, preset_idx: u8, window: &mut Window) {
         self.ctrl.snapshot.mini_audio_mode = false;
         if self.ctrl.is_fullscreen {
             self.ctrl.is_fullscreen = false;
+            #[cfg(target_os = "windows")]
+            if let Some(host) = self.hdr_host {
+                host.set_fullscreen_chrome(false);
+            }
             window.toggle_fullscreen();
         }
         self.ctrl.window_scale_preset = Some(preset_idx);
@@ -41,21 +45,12 @@ impl PlayerShell {
             return;
         }
         self.ctrl.close_fade_pump_started = true;
-        let _ = self.ctrl.engine.set_volume(self.ctrl.snapshot.volume_percent / 4);
+        let _ = self.ctrl.engine.set_volume(0);
         let _ = self.ctrl.engine.set_paused(true);
         self.ctrl.on_app_shutdown();
         #[cfg(target_os = "windows")]
         if let Some(host) = self.hdr_host {
             host.request_graceful_close();
-            cx.spawn(async move |weak, cx| {
-                for _ in 0..16 {
-                    cx.background_executor().timer(Duration::from_millis(10)).await;
-                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
             return;
         }
         cx.quit();
@@ -74,8 +69,31 @@ impl PlayerShell {
     pub fn minimize_host(&self, window: &mut Window) { window.minimize_window(); }
     pub fn maximize_host(&self, window: &mut Window) { window.zoom_window(); }
     pub fn toggle_host_fullscreen(&mut self, window: &mut Window) {
+        self.ctrl.pending_window_drag = None;
         self.ctrl.is_fullscreen = !self.ctrl.is_fullscreen;
+        self.ctrl.fullscreen_transition_seq = self.ctrl.fullscreen_transition_seq.wrapping_add(1);
+        #[cfg(target_os = "windows")]
+        if let Some(host) = self.hdr_host {
+            host.set_fullscreen_chrome(self.ctrl.is_fullscreen);
+        }
         window.toggle_fullscreen();
+    }
+
+    pub fn execute_mouse_action(&mut self, action: MouseClickAction, window: &mut Window) {
+        match action {
+            MouseClickAction::ToggleFullscreen => self.toggle_host_fullscreen(window),
+            MouseClickAction::TogglePlayPause => self.ctrl.toggle_play_pause(),
+            MouseClickAction::ToggleMute => {
+                self.ctrl.snapshot.muted = !self.ctrl.snapshot.muted;
+                let _ = self.ctrl.engine.set_muted(self.ctrl.snapshot.muted);
+                self.ctrl.show_hud(
+                    if self.ctrl.snapshot.muted { "静音" } else { "取消静音" },
+                    None,
+                    false,
+                );
+            }
+            MouseClickAction::DragWindow | MouseClickAction::None => {}
+        }
     }
 
     pub(crate) fn handle_key_down(
@@ -116,7 +134,45 @@ impl PlayerShell {
             return;
         }
 
-        // 3. Quick Search modal live text typing (`Ctrl+K`)
+        // 3. Open URL modal live typing & Ctrl+V paste (`Ctrl+U`)
+        let ctrl_or_cmd = ks.modifiers.control || ks.modifiers.platform;
+        if self.ctrl.active_popover == Some(ActivePopover::OpenUrl) {
+            if key == "v" && ctrl_or_cmd {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    self.ctrl.open_url_input.push_str(text.trim());
+                    cx.notify();
+                }
+                return;
+            }
+            if !ctrl_or_cmd {
+                if key == "backspace" {
+                    self.ctrl.open_url_input.pop();
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    let url = self.ctrl.open_url_input.trim().to_string();
+                    if !url.is_empty() {
+                        self.ctrl.close_active_popover();
+                        self.ctrl.open_url(&url);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let Some(ch) = &ks.key_char
+                    && !ch.chars().all(char::is_control)
+                {
+                    self.ctrl.open_url_input.push_str(ch);
+                    cx.notify();
+                    return;
+                }
+            }
+            return;
+        }
+
+        // 4. Quick Search modal live text typing (`Ctrl+K`)
         if self.ctrl.active_popover == Some(ActivePopover::QuickSearch) && !ks.modifiers.control {
             if key == "backspace" {
                 self.ctrl.quick_search_query.pop();
@@ -142,8 +198,7 @@ impl PlayerShell {
             }
         }
 
-        // 4. Core playback & window shortcuts
-        let ctrl_or_cmd = ks.modifiers.control || ks.modifiers.platform;
+        // 5. Core playback & window shortcuts
         match key.as_str() {
             "space" => {
                 if self.ctrl.snapshot.media_path.is_none() {
@@ -220,6 +275,7 @@ impl PlayerShell {
             }
             "," | "p" if ctrl_or_cmd => self.ctrl.toggle_popover(ActivePopover::Settings),
             "k" if ctrl_or_cmd => self.ctrl.toggle_popover(ActivePopover::QuickSearch),
+            "u" if ctrl_or_cmd => self.ctrl.toggle_popover(ActivePopover::OpenUrl),
             "o" if ctrl_or_cmd => self.open_files_async(cx),
             "z" if ctrl_or_cmd => self.ctrl.undo_last_playlist_removal(),
             "t" if ctrl_or_cmd => {
@@ -296,8 +352,10 @@ impl PlayerShell {
         cx: &mut Context<Self>,
     ) {
         if ev.keystroke.key.eq_ignore_ascii_case("right")
-            && self.ctrl.snapshot.hold_speed.take().is_some()
+            && let Some(rate) = self.ctrl.snapshot.hold_speed.take()
         {
+            self.ctrl.last_hold_speed = rate;
+            self.ctrl.closing_hold_speed_until = Some(Instant::now() + Duration::from_millis(140));
             let _ = self.ctrl.engine.set_speed(self.ctrl.snapshot.speed);
             cx.notify();
         }

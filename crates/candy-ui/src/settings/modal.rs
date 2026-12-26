@@ -40,6 +40,7 @@ pub fn render_settings_modal(
 
     let mut sidebar = div()
         .w(px(196.0))
+        .flex_shrink_0()
         .h_full()
         .px(px(10.0))
         .py(px(16.0))
@@ -124,15 +125,27 @@ pub fn render_settings_modal(
     sidebar = sidebar.child(nav_col).child(
         div()
             .pt(px(10.0))
-            .px(px(10.0))
+            .px(px(8.0))
             .border_t_1()
             .border_color(tokens.border_subtle)
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(6.0))
             .text_size(px(11.0))
             .child(div().text_color(tokens.fg_muted).child(mode_tag))
-            .child(div().text_color(tokens.accent_ok).child("最新")),
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x4dd19d1a))
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(tokens.accent_ok)
+                    .child(ctrl.i18n.tr("latest_badge").to_string()),
+            ),
     );
 
     let (pane_title, pane_body) = match cur_tab {
@@ -164,11 +177,15 @@ pub fn render_settings_modal(
 
     let right_main = div()
         .flex_1()
+        .min_w(px(0.0))
         .h_full()
+        .overflow_hidden()
         .flex()
         .flex_col()
         .child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .h(px(50.0))
                 .px(px(20.0))
                 .border_b_1()
@@ -201,17 +218,20 @@ pub fn render_settings_modal(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .min_h(px(0.0))
+                .overflow_hidden()
                 .child(with_vertical_scrollbar(
                     "settings-main-scrollbar",
                     div()
                         .id("settings-content-scroll")
                         .size_full()
-                        .px(px(22.0))
+                        .min_w(px(0.0))
+                        .px(px(20.0))
                         .pb(px(22.0))
                         .child(animate_pane_reveal(
                             SharedString::from(format!("settings-pane-{}", cur_tab as usize)),
-                            div().w_full().child(pane_body),
+                            div().w_full().min_w(px(0.0)).child(pane_body),
                         )),
                     &ctrl.scrolls.settings,
                     cx,
@@ -238,8 +258,8 @@ pub fn render_settings_modal(
             .child(
                 div()
                     .id("settings-modal-window")
-                    .w(px(740.0))
-                    .h(px(520.0))
+                    .w(px(780.0))
+                    .h(px(540.0))
                     .rounded(px(18.0))
                     .border_1()
                     .border_color(tokens.border_modal)

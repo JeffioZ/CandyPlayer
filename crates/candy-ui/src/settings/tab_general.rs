@@ -15,19 +15,20 @@ pub fn render_tab_general(
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
     let g = &shell.ctrl.settings.general;
+    let i18n = &shell.ctrl.i18n;
     let tokens = shell.ctrl.tokens();
 
     let open_win_hint = match g.open_window_behavior {
-        OpenWindowBehavior::KeepWindow => "固定窗口大小不变，画面在窗内缩放，切集零尺寸跳变",
-        OpenWindowBehavior::FitVideo => "自动贴合片源分辨率消除黑边；超屏 4K/8K 自动收敛至屏幕 85%",
-        OpenWindowBehavior::FitAspect => "保持当前窗口宽度不变，仅按片源长宽比平滑调整高度去黑边",
+        OpenWindowBehavior::KeepWindow => "保持当前窗口大小，画面在窗内缩放，切集不跳变",
+        OpenWindowBehavior::FitVideo => "按片源分辨率自动贴合去黑边，超屏时收敛至 85%",
+        OpenWindowBehavior::FitAspect => "保持当前窗口宽度，仅按片源比例调整高度去黑边",
     };
 
     let win_group = settings_group(
-        "窗口与界面",
+        i18n.tr("set_grp_window"),
         vec![
             settings_row(
-                "界面语言",
+                i18n.tr("set_lang"),
                 false,
                 pill_group(
                     "set-lang-seg",
@@ -49,13 +50,13 @@ pub fn render_tab_general(
                 tokens,
             ),
             settings_row_with_hint(
-                "每次播放窗口尺寸",
+                i18n.tr("set_open_win"),
                 open_win_hint,
                 pill_group(
                     "set-open-win-seg",
                     &[
-                        (OpenWindowBehavior::KeepWindow, "画面适应窗口"),
-                        (OpenWindowBehavior::FitVideo, "窗口适应画面"),
+                        (OpenWindowBehavior::KeepWindow, "适应窗口"),
+                        (OpenWindowBehavior::FitVideo, "适应画面"),
                         (OpenWindowBehavior::FitAspect, "定宽去黑边"),
                     ],
                     g.open_window_behavior,
@@ -74,7 +75,7 @@ pub fn render_tab_general(
                 tokens,
             ),
             settings_row(
-                "窗口置顶策略",
+                i18n.tr("set_pin_mode"),
                 false,
                 pill_group(
                     "set-pin-seg",
@@ -94,9 +95,9 @@ pub fn render_tab_general(
                 ),
                 tokens,
             ),
-            settings_row(
-                "窗口边缘自动吸附 (14px 磁吸 · Alt 旁路)",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_edge_snap"),
+                i18n.tr("set_edge_snap_hint"),
                 toggle_switch(
                     "set-edge-snap",
                     g.edge_snap,
@@ -113,9 +114,9 @@ pub fn render_tab_general(
                 ),
                 tokens,
             ),
-            settings_row(
-                "播控栏常显（不自动隐身）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_chrome_lock"),
+                i18n.tr("set_chrome_lock_hint"),
                 toggle_switch(
                     "set-chrome-lock",
                     g.chrome_always_visible,
@@ -138,11 +139,11 @@ pub fn render_tab_general(
     );
 
     let privacy_group = settings_group(
-        "隐私（默认全部关闭）",
+        i18n.tr("set_grp_privacy"),
         vec![
-            settings_row(
-                "隐身模式（鼠标移出窗口隐藏）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_stealth"),
+                i18n.tr("set_stealth_hint"),
                 toggle_switch(
                     "set-stealth",
                     g.stealth_mode,
@@ -157,9 +158,9 @@ pub fn render_tab_general(
                 ),
                 tokens,
             ),
-            settings_row(
-                "老板键 (Alt+B 瞬间静音暂停并隐藏)",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_boss_key"),
+                i18n.tr("set_boss_key_hint"),
                 toggle_switch(
                     "set-boss-key",
                     g.boss_key_enabled,
@@ -174,9 +175,9 @@ pub fn render_tab_general(
                 ),
                 tokens,
             ),
-            settings_row(
-                "退出时清空播放列表与最近记录",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_clear_exit"),
+                i18n.tr("set_clear_exit_hint"),
                 toggle_switch(
                     "set-clear-exit",
                     g.clear_history_on_exit,
@@ -196,10 +197,10 @@ pub fn render_tab_general(
     );
 
     let update_group = settings_group(
-        "更新（Ed25519 签名校验）",
+        i18n.tr("set_grp_update"),
         vec![
             settings_row(
-                "退出时静默安装已校验更新",
+                i18n.tr("set_auto_update"),
                 false,
                 toggle_switch(
                     "set-auto-update",
@@ -215,12 +216,12 @@ pub fn render_tab_general(
                 ),
                 tokens,
             ),
-            settings_row(
-                "当前版本 v0.1.0（已是最新）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_cur_version"),
+                i18n.tr("set_cur_version_hint"),
                 secondary_button(
                     "set-check-upd-btn",
-                    "检查更新",
+                    i18n.tr("set_check_update"),
                     tokens,
                     false,
                     false,

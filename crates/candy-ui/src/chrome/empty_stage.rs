@@ -29,15 +29,13 @@ pub fn render_empty_stage(
     let open_label = shell.ctrl.i18n.tr("open_file").to_string();
     let split_open = shell.ctrl.active_popover == Some(ActivePopover::OpenSplitMenu);
 
-    // 80x80 static hit area + 20px symmetric vertical optical margin; 168x168 unclipped vector canvas centered inside!
+    // 80x80 static hit area + 20px symmetric vertical optical margin; 168x168 unclipped vector canvas pinned at (-24, -24)!
     let logo_stage = div()
         .id("empty-v3b-cadence-logo")
         .w(px(120.0))
         .h(px(120.0))
+        .flex_shrink_0()
         .relative()
-        .flex()
-        .items_center()
-        .justify_center()
         .cursor_pointer()
         .on_mouse_down(
             MouseButton::Left,
@@ -50,24 +48,27 @@ pub fn render_empty_stage(
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                this.ctrl.cadence.set_pressed(false);
-                this.ctrl.cadence.trigger_tap();
-                cx.notify();
+                if this.ctrl.cadence.is_pressed() {
+                    this.ctrl.cadence.set_pressed(false);
+                    this.ctrl.cadence.trigger_tap();
+                    cx.notify();
+                }
             }),
         )
         .on_mouse_up_out(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                if this.ctrl.cadence.render_frame().1 {
+                if this.ctrl.cadence.is_pressed() {
                     this.ctrl.cadence.set_pressed(false);
                     cx.notify();
-                } else {
-                    this.ctrl.cadence.set_pressed(false);
                 }
             }),
         )
         .child(
             img(ImageSource::Render(cadence_image))
+                .absolute()
+                .left(px(-24.0))
+                .top(px(-24.0))
                 .w(px(168.0))
                 .h(px(168.0)),
         );
@@ -141,8 +142,8 @@ pub fn render_empty_stage(
         );
 
     if split_open {
-        let lbl_file = shell.ctrl.i18n.tr("open_local_file").to_string();
         let lbl_folder = shell.ctrl.i18n.tr("open_folder").to_string();
+        let lbl_url = shell.ctrl.i18n.tr("open_url_nas").to_string();
         let lbl_disc = shell.ctrl.i18n.tr("open_disc").to_string();
 
         let dropdown = div()
@@ -166,23 +167,26 @@ pub fn render_empty_stage(
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .child(menu_item_row(
-                "split-open-file",
-                lbl_file,
-                Some("Ctrl+O"),
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.open_files_async(cx);
-                    cx.notify();
-                }),
-            ))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(menu_item_row(
                 "split-open-folder",
                 lbl_folder,
                 None,
                 tokens,
                 cx.listener(|this, _, _, cx| {
+                    this.ctrl.close_active_popover();
                     this.open_folder_async(cx);
+                    cx.notify();
+                }),
+            ))
+            .child(menu_item_row(
+                "split-open-url",
+                lbl_url,
+                Some("Ctrl+U"),
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.toggle_popover(ActivePopover::OpenUrl);
                     cx.notify();
                 }),
             ))
@@ -192,6 +196,7 @@ pub fn render_empty_stage(
                 None,
                 tokens,
                 cx.listener(|this, _, _, cx| {
+                    this.ctrl.close_active_popover();
                     this.open_files_async(cx);
                     cx.notify();
                 }),
@@ -224,10 +229,12 @@ pub fn render_empty_stage(
                     return;
                 }
                 if ev.click_count == 2 {
+                    this.ctrl.pending_window_drag = None;
                     this.toggle_host_fullscreen(win);
                     cx.notify();
                 } else if !this.ctrl.is_fullscreen {
-                    this.begin_native_drag();
+                    this.ctrl.pending_window_drag =
+                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                 }
             }),
         )

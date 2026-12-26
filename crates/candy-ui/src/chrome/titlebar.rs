@@ -206,10 +206,12 @@ pub fn render_titlebar(
             MouseButton::Left,
             cx.listener(|this, ev: &gpui::MouseDownEvent, win, cx| {
                 if ev.click_count == 2 {
+                    this.ctrl.pending_window_drag = None;
                     this.maximize_host(win);
                     cx.notify();
                 } else if !this.ctrl.is_fullscreen {
-                    this.begin_native_drag();
+                    this.ctrl.pending_window_drag =
+                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                 }
             }),
         )

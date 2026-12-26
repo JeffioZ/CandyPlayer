@@ -18,12 +18,13 @@ use crate::RectPx;
 use anyhow::Result;
 use std::ffi::c_void;
 use std::sync::Once;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND,
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateSolidBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -35,11 +36,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MINMAXINFO,
     NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW, SM_CXBORDER, SM_CYBORDER, SW_HIDE, SW_RESTORE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_NCCALCSIZE,
-    WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW,
-    WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP, WS_THICKFRAME,
+    SendMessageW, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE,
+    WM_CLOSE, WM_DESTROY, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING,
+    WM_NCCALCSIZE, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED,
+    WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED,
+    WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -50,10 +51,12 @@ static ORIG_UI_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static VIDEO_LAYER_VISIBLE: AtomicBool = AtomicBool::new(false);
 static EDGE_SNAP_ENABLED: AtomicBool = AtomicBool::new(true);
 static AUDIO_MIN_SIZE_MODE: AtomicBool = AtomicBool::new(false);
+static FULLSCREEN_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SAVED_MAIN_L: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_T: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_R: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_B: AtomicI32 = AtomicI32::new(0);
+static SAVED_MAIN_STYLE: AtomicU32 = AtomicU32::new(0);
 
 const CLASS_NAME_UTF16: &[u16] = &[
     b'C' as u16, b'a' as u16, b'n' as u16, b'd' as u16, b'y' as u16, b'V' as u16, b'i' as u16,
@@ -98,7 +101,7 @@ impl DualLayerHdrHost {
         };
 
         apply_dark_rounded_chrome(ui_hwnd_raw, false);
-        apply_dark_rounded_chrome(video_hwnd.0 as isize, false);
+        apply_underlay_borderless_chrome(video_hwnd.0 as isize);
         apply_hwnd_app_icons(ui_hwnd);
 
         MASTER_UI_HWND.store(ui_hwnd_raw, Ordering::SeqCst);
@@ -139,6 +142,56 @@ impl DualLayerHdrHost {
         AUDIO_MIN_SIZE_MODE.store(is_audio_mode, Ordering::Relaxed);
     }
 
+    /// Strip Win11 rounded corners and border stroke in fullscreen; restore subtle dark chrome when returning to windowed mode.
+    pub fn set_fullscreen_chrome(&self, fullscreen: bool) {
+        FULLSCREEN_CHROME_ACTIVE.store(fullscreen, Ordering::Release);
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        unsafe {
+            let corner: DWM_WINDOW_CORNER_PREFERENCE = if fullscreen {
+                DWMWCP_DONOTROUND
+            } else {
+                DWMWCP_ROUND
+            };
+            let _ = DwmSetWindowAttribute(
+                ui,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            let vid_raw = SLAVE_VIDEO_HWND.load(Ordering::SeqCst);
+            if vid_raw != 0 {
+                let vh = HWND(vid_raw as *mut c_void);
+                let _ = DwmSetWindowAttribute(
+                    vh,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                );
+            }
+            let border_col = if fullscreen || AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
+                COLORREF(DWMWA_COLOR_NONE)
+            } else {
+                COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
+            };
+            let _ = DwmSetWindowAttribute(
+                ui,
+                DWMWA_BORDER_COLOR,
+                (&border_col as *const COLORREF).cast(),
+                size_of::<COLORREF>() as u32,
+            );
+            let _ = SetWindowPos(
+                ui,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        sync_video_underlay_to_ui(ui);
+    }
+
     /// Transform `ui_hwnd` between the full player window and the frameless floating Mini Music Bar (`496px` wide),
     /// hiding the main window border completely so ONLY the translucent mini capsules appear on desktop!
     pub fn sync_mini_audio_window(&self, mini_active: bool, logical_w: f32, logical_h: f32) {
@@ -158,6 +211,21 @@ impl DualLayerHdrHost {
                         SAVED_MAIN_R.store(wr.right, Ordering::Relaxed);
                         SAVED_MAIN_B.store(wr.bottom, Ordering::Relaxed);
                     }
+                    // Strip Win32 caption/thickframe & DWM corner/border so ONLY the translucent floating capsules appear!
+                    let orig_style = GetWindowLongW(ui, GWL_STYLE) as u32;
+                    SAVED_MAIN_STYLE.store(orig_style, Ordering::Relaxed);
+                    let popup_style = (orig_style
+                        & !(WS_THICKFRAME.0 | WS_CAPTION.0 | WS_BORDER.0 | WS_DLGFRAME.0))
+                        | WS_POPUP.0
+                        | WS_VISIBLE.0;
+                    let _ = SetWindowLongW(ui, GWL_STYLE, popup_style as i32);
+                    let square: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+                    let _ = DwmSetWindowAttribute(
+                        ui,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        (&square as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                        size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                    );
                     let no_border = COLORREF(DWMWA_COLOR_NONE);
                     let _ = DwmSetWindowAttribute(
                         ui,
@@ -165,19 +233,23 @@ impl DualLayerHdrHost {
                         (&no_border as *const COLORREF).cast(),
                         size_of::<COLORREF>() as u32,
                     );
+                    let _ = SetWindowPos(
+                        ui,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                 }
 
                 let dpi = GetDpiForWindow(ui).max(96) as f32;
                 let scale = dpi / 96.0;
-                let target_cw = (logical_w * scale).round() as i32;
-                let target_ch = (logical_h * scale).round() as i32;
+                let total_w = (logical_w * scale).round() as i32;
+                let total_h = (logical_h * scale).round() as i32;
                 let mut wr = RECT::default();
-                let mut cr = RECT::default();
-                if GetWindowRect(ui, &mut wr).is_ok() && GetClientRect(ui, &mut cr).is_ok() {
-                    let fw = (wr.right - wr.left) - (cr.right - cr.left);
-                    let fh = (wr.bottom - wr.top) - (cr.bottom - cr.top);
-                    let total_w = target_cw + fw;
-                    let total_h = target_ch + fh;
+                if GetWindowRect(ui, &mut wr).is_ok() {
                     let cx = (wr.left + wr.right) / 2;
                     let work = query_work_area_at(cx, wr.top.max(0));
                     let left = (cx - total_w / 2)
@@ -188,19 +260,47 @@ impl DualLayerHdrHost {
                     } else {
                         wr.top.clamp(work.top + 4, (work.bottom - total_h - 4).max(work.top))
                     };
-                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, left, top, total_w, total_h, 175);
+                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, left, top, total_w, total_h, 0);
                 }
             } else if was_mini {
-                let border_col = COLORREF(0x0022_1B16);
+                let saved_style = SAVED_MAIN_STYLE.load(Ordering::Relaxed);
+                if saved_style != 0 {
+                    let _ = SetWindowLongW(ui, GWL_STYLE, saved_style as i32);
+                }
+                let round: DWM_WINDOW_CORNER_PREFERENCE = if FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed) {
+                    DWMWCP_DONOTROUND
+                } else {
+                    DWMWCP_ROUND
+                };
+                let _ = DwmSetWindowAttribute(
+                    ui,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&round as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                );
+                let border_col = if FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed) {
+                    COLORREF(DWMWA_COLOR_NONE)
+                } else {
+                    COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
+                };
                 let _ = DwmSetWindowAttribute(
                     ui, DWMWA_BORDER_COLOR, (&border_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32,
+                );
+                let _ = SetWindowPos(
+                    ui,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 let l = SAVED_MAIN_L.load(Ordering::Relaxed);
                 let t = SAVED_MAIN_T.load(Ordering::Relaxed);
                 let r = SAVED_MAIN_R.load(Ordering::Relaxed);
                 let b = SAVED_MAIN_B.load(Ordering::Relaxed);
                 if r - l >= 480 && b - t >= 270 {
-                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, l, t, r - l, b - t, 185);
+                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, l, t, r - l, b - t, 0);
                 } else {
                     self.resize_client_centered(1120, 660, false);
                 }
@@ -267,9 +367,10 @@ impl DualLayerHdrHost {
         unsafe { IsZoomed(ui).as_bool() || IsIconic(ui).as_bool() }
     }
 
-    /// Schedule a smooth `190ms` centered client resize strictly outside GPUI's `App` borrow!
+    /// Schedule a single-frame atomic centered client resize strictly outside GPUI's `App` borrow
+    /// (avoids 1-frame DWM-vs-D3D11 phase-lag jitter on centered logos during multi-step `SetWindowPos` loops).
     pub fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool) {
-        window_anim::schedule_client_centered_resize(self.ui_hwnd, target_cw, target_ch, restore_if_zoomed, 190);
+        window_anim::schedule_client_centered_resize(self.ui_hwnd, target_cw, target_ch, restore_if_zoomed, 0);
     }
 
     pub fn request_graceful_close(&self) {
@@ -307,6 +408,9 @@ fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
     }
 }
 
+/// Subtle 1px dark slate border (`BGR: 0x0018_1411`, barely brighter than `#090B0F` stage) so windowed frames feel crisp rather than thick.
+pub const WINDOW_SUBTLE_BORDER_COLOR: u32 = 0x0018_1411;
+
 /// Apply Win11 dark immersive border, rounded corners (`10px`), and optional DWM transient acrylic blur.
 pub fn apply_dark_rounded_chrome(hwnd_raw: isize, enable_transient_backdrop_blur: bool) {
     let hwnd = HWND(hwnd_raw as *mut c_void);
@@ -315,7 +419,7 @@ pub fn apply_dark_rounded_chrome(hwnd_raw: isize, enable_transient_backdrop_blur
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark as *const i32).cast(), size_of::<i32>() as u32);
         let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
-        let border_col = COLORREF(0x0022_1B16);
+        let border_col = COLORREF(WINDOW_SUBTLE_BORDER_COLOR);
         let caption_col = COLORREF(0x000F_0B09);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&border_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&caption_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32);
@@ -323,6 +427,19 @@ pub fn apply_dark_rounded_chrome(hwnd_raw: isize, enable_transient_backdrop_blur
             let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(), size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32);
         }
+    }
+}
+
+/// Keep `video_hwnd` borderless (`DWMWA_COLOR_NONE`) while matching `ui_hwnd`'s smooth Win11 `DWMWCP_ROUND` corner clip.
+fn apply_underlay_borderless_chrome(hwnd_raw: isize) {
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark as *const i32).cast(), size_of::<i32>() as u32);
+        let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
+        let no_border = COLORREF(DWMWA_COLOR_NONE);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&no_border as *const COLORREF).cast(), size_of::<COLORREF>() as u32);
     }
 }
 
@@ -418,12 +535,15 @@ unsafe extern "system" fn ui_master_subclass_proc(
     }
 
     // Eliminate GPUI's 1dp (2px @ 150% DPI) left/right/bottom non-client gap inside `DWMWA_EXTENDED_FRAME_BOUNDS`
-    // that leaked desktop white pixels on `WS_EX_NOREDIRECTIONBITMAP` windows!
+    // that leaked desktop white pixels on `WS_EX_NOREDIRECTIONBITMAP` windows (skipped in fullscreen/maximized).
     if msg == WM_NCCALCSIZE && wparam.0 != 0 && lparam.0 != 0 {
         unsafe {
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             let has_thickframe = (style & WS_THICKFRAME.0) != 0;
-            if has_thickframe && !IsZoomed(hwnd).as_bool() {
+            if has_thickframe
+                && !IsZoomed(hwnd).as_bool()
+                && !FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed)
+            {
                 let dpi = GetDpiForWindow(hwnd);
                 let bx = GetSystemMetricsForDpi(SM_CXBORDER, dpi).max(1);
                 let by = GetSystemMetricsForDpi(SM_CYBORDER, dpi).max(1);

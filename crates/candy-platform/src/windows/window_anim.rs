@@ -15,17 +15,15 @@ use parking_lot::Mutex;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Instant;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetClientRect, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
-    KillTimer, LWA_ALPHA, PostMessageW, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, WM_APP,
-    WM_CLOSE, WS_EX_LAYERED,
+    GetClientRect, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, KillTimer, PostMessageW,
+    SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_APP,
+    WM_CLOSE,
 };
 
 pub const WIN_GEOM_TIMER_ID: usize = 0xCA4D;
-pub const WIN_CLOSE_TIMER_ID: usize = 0xCA4E;
 pub const WM_CANDY_START_GEOM_TIMER: u32 = WM_APP + 0x41;
 pub const WM_CANDY_START_CLOSE_TIMER: u32 = WM_APP + 0x42;
 
@@ -34,7 +32,6 @@ static USER_MANUAL_RESIZED_H: AtomicI32 = AtomicI32::new(0);
 static CLOSE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static CLOSING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CLOSING_COMPLETE: AtomicBool = AtomicBool::new(false);
-static CLOSE_PROGRESS_PERMILLE: AtomicI32 = AtomicI32::new(0);
 
 #[derive(Clone, Copy)]
 enum PendingGeomGoal {
@@ -69,18 +66,8 @@ struct ActiveGeomAnim {
     duration_sec: f32,
 }
 
-#[derive(Clone, Copy)]
-struct ActiveCloseAnim {
-    start_l: i32,
-    start_t: i32,
-    start_w: i32,
-    start_h: i32,
-    started_at: Instant,
-}
-
 static PENDING_GOAL: Mutex<Option<PendingGeomGoal>> = Mutex::new(None);
 static ACTIVE_GEOM: Mutex<Option<ActiveGeomAnim>> = Mutex::new(None);
-static ACTIVE_CLOSE: Mutex<Option<ActiveCloseAnim>> = Mutex::new(None);
 
 /// Schedule a non-reentrant smooth centered client resize (safe to call from inside any GPUI listener/tick/render).
 pub fn schedule_client_centered_resize(
@@ -130,7 +117,7 @@ pub fn schedule_outer_rect_resize(
     }
 }
 
-/// Request a smooth `140ms` cinema close fade-out (safe to call from GPUI `×` button or Win32 `WM_CLOSE`).
+/// Request an immediate, native DWM-composited window close (zero hollow-border residue, zero swapchain resize flash).
 pub fn request_graceful_window_close(ui_hwnd_raw: isize) {
     if CLOSING_COMPLETE.load(Ordering::Relaxed) {
         return;
@@ -150,12 +137,9 @@ pub fn is_closing_complete() -> bool {
     CLOSING_COMPLETE.load(Ordering::Acquire)
 }
 
-/// Returns `Some(0.0..=1.0)` while the `140ms` close fade-out is playing, `None` otherwise.
+/// Keep GPUI content solid (`None` -> opacity `1.0`) so Windows 11 DWM animates the entire window + border atomically.
 pub fn close_fade_progress() -> Option<f32> {
-    if !CLOSING_ACTIVE.load(Ordering::Acquire) {
-        return None;
-    }
-    Some((CLOSE_PROGRESS_PERMILLE.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0))
+    None
 }
 
 /// Poll and consume the latest logical `(width, height)` after the user finishes a manual border drag resize.
@@ -290,6 +274,7 @@ pub(crate) fn handle_start_geom_timer(ui: HWND) {
 }
 
 /// Executed inside `ui_master_subclass_proc` on `WM_CANDY_START_CLOSE_TIMER` or first `WM_CLOSE`.
+/// Hides `video_hwnd` immediately and lets Windows 11 DWM close `ui_hwnd` atomically (zero border residue or flash).
 pub(crate) fn begin_close_timer_if_needed(ui: HWND, video_hwnd_raw: isize) {
     if CLOSING_ACTIVE.swap(true, Ordering::AcqRel) {
         return;
@@ -301,27 +286,16 @@ pub(crate) fn begin_close_timer_if_needed(ui: HWND, video_hwnd_raw: isize) {
         if video_hwnd_raw != 0 {
             let vh = HWND(video_hwnd_raw as *mut c_void);
             if IsWindowVisible(vh).as_bool() {
-                let ex = GetWindowLongW(vh, GWL_EXSTYLE) as u32;
-                let _ = SetWindowLongW(vh, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as i32);
-                let _ = SetLayeredWindowAttributes(vh, COLORREF(0), 235, LWA_ALPHA);
+                let _ = ShowWindow(vh, SW_HIDE);
             }
         }
-        let mut cur = RECT::default();
-        if GetWindowRect(ui, &mut cur).is_ok() {
-            *ACTIVE_CLOSE.lock() = Some(ActiveCloseAnim {
-                start_l: cur.left,
-                start_t: cur.top,
-                start_w: (cur.right - cur.left).max(100),
-                start_h: (cur.bottom - cur.top).max(60),
-                started_at: Instant::now(),
-            });
-        }
-        let _ = SetTimer(Some(ui), WIN_CLOSE_TIMER_ID, 8, None);
+        CLOSING_COMPLETE.store(true, Ordering::Release);
+        let _ = PostMessageW(Some(ui), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
 }
 
-/// Step active `WIN_GEOM_TIMER_ID` or `WIN_CLOSE_TIMER_ID` at 120Hz outside GPUI's `App` borrow.
-pub(crate) fn handle_anim_timer_tick(ui: HWND, timer_id: usize, video_hwnd_raw: isize) -> bool {
+/// Step active `WIN_GEOM_TIMER_ID` at 120Hz outside GPUI's `App` borrow.
+pub(crate) fn handle_anim_timer_tick(ui: HWND, timer_id: usize, _video_hwnd_raw: isize) -> bool {
     if timer_id == WIN_GEOM_TIMER_ID {
         let state = *ACTIVE_GEOM.lock();
         let Some(anim) = state else {
@@ -329,59 +303,23 @@ pub(crate) fn handle_anim_timer_tick(ui: HWND, timer_id: usize, video_hwnd_raw: 
             return true;
         };
         let raw_t = (anim.started_at.elapsed().as_secs_f32() / anim.duration_sec).clamp(0.0, 1.0);
-        // Smooth quartic ease-out (`1 - (1 - t)^4`)
+        // Smooth quartic ease-out (`1 - (1 - t)^4`), anchoring left/top to interpolated center to prevent ±1px logo jitter!
         let eased = 1.0 - (1.0 - raw_t).powi(4);
-        let l = lerp_i32(anim.start_l, anim.target_l, eased);
-        let t = lerp_i32(anim.start_t, anim.target_t, eased);
         let w = lerp_i32(anim.start_w, anim.target_w, eased);
         let h = lerp_i32(anim.start_h, anim.target_h, eased);
+        let start_cx = anim.start_l as f32 + anim.start_w as f32 * 0.5;
+        let start_cy = anim.start_t as f32 + anim.start_h as f32 * 0.5;
+        let target_cx = anim.target_l as f32 + anim.target_w as f32 * 0.5;
+        let target_cy = anim.target_t as f32 + anim.target_h as f32 * 0.5;
+        let cx = start_cx + (target_cx - start_cx) * eased;
+        let cy = start_cy + (target_cy - start_cy) * eased;
+        let l = (cx - w as f32 * 0.5).round() as i32;
+        let t = (cy - h as f32 * 0.5).round() as i32;
         unsafe {
             let _ = SetWindowPos(ui, None, l, t, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             if raw_t >= 1.0 {
                 *ACTIVE_GEOM.lock() = None;
                 let _ = KillTimer(Some(ui), WIN_GEOM_TIMER_ID);
-            }
-        }
-        return true;
-    }
-
-    if timer_id == WIN_CLOSE_TIMER_ID {
-        let state = *ACTIVE_CLOSE.lock();
-        let raw_t = state
-            .map(|a| (a.started_at.elapsed().as_secs_f32() / 0.145).clamp(0.0, 1.0))
-            .unwrap_or(1.0);
-        let eased = 1.0 - (1.0 - raw_t).powi(3);
-        CLOSE_PROGRESS_PERMILLE.store((eased * 1000.0).round() as i32, Ordering::Relaxed);
-
-        unsafe {
-            if video_hwnd_raw != 0 {
-                let vh = HWND(video_hwnd_raw as *mut c_void);
-                if IsWindowVisible(vh).as_bool() {
-                    let alpha = ((1.0 - eased) * 255.0).round().clamp(0.0, 255.0) as u8;
-                    let _ = SetLayeredWindowAttributes(vh, COLORREF(0), alpha, LWA_ALPHA);
-                    if raw_t >= 0.96 {
-                        let _ = ShowWindow(vh, SW_HIDE);
-                    }
-                }
-            }
-            if let Some(a) = state && !IsZoomed(ui).as_bool() && !IsIconic(ui).as_bool() {
-                let inset_x = (6.0 * eased).round() as i32;
-                let inset_y = (4.0 * eased).round() as i32;
-                let _ = SetWindowPos(
-                    ui,
-                    None,
-                    a.start_l + inset_x,
-                    a.start_t + inset_y,
-                    (a.start_w - inset_x * 2).max(80),
-                    (a.start_h - inset_y * 2).max(48),
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-            if raw_t >= 1.0 {
-                *ACTIVE_CLOSE.lock() = None;
-                let _ = KillTimer(Some(ui), WIN_CLOSE_TIMER_ID);
-                CLOSING_COMPLETE.store(true, Ordering::Release);
-                let _ = PostMessageW(Some(ui), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
         return true;

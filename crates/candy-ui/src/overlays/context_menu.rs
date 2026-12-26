@@ -153,6 +153,18 @@ pub fn render_context_menu(
                     cx.notify();
                 }),
             ))
+            .child(ctx_item(
+                "ctx-open-url",
+                "打开网址 / 流媒体…",
+                Some("Ctrl+U"),
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.context_menu_pos = None;
+                    this.ctrl.toggle_popover(ActivePopover::OpenUrl);
+                    cx.notify();
+                }),
+            ))
             .child(sep(tokens))
             .child(scale_row)
             .child(ctx_item(

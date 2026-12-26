@@ -1,21 +1,30 @@
-//! Sleek `5px` (`6px` hover) dark translucent scrollbar component (`proto/styles.css` `::-webkit-scrollbar-thumb`)
-//! backed by GPUI `ScrollHandle` (`0` decoration when content fits; frame-accurate wheel & click-to-jump sync).
+//! Unified overlay `4px` (`6px` hover) translucent scrollbar (`0` decoration when content fits; click-to-jump + drag-to-scroll).
 
 use crate::app_shell::PlayerShell;
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, ScrollEvent, ScrollHandle, Stateful,
+    MouseDownEvent, MouseMoveEvent, ParentElement, ScrollEvent, ScrollHandle, Stateful,
     StatefulInteractiveElement, Styled, div, point, px, rgba,
 };
 
-/// Wrap a scrollable `Stateful<Div>` with `.track_scroll(handle)`, wheel-repaint notification,
-/// and a floating right-edge dark pill scrollbar thumb that automatically hides when content does not overflow.
+fn scroll_handle_to_pointer_y(handle: &ScrollHandle, pointer_y: f32) {
+    let b = handle.bounds();
+    let h = f32::from(b.size.height).max(40.0);
+    let rel_y = ((pointer_y - f32::from(b.top())) / h).clamp(0.0, 1.0);
+    let cur_max = f32::from(handle.max_offset().y).max(0.0);
+    handle.set_offset(point(px(0.0), px(-rel_y * cur_max)));
+}
+
+/// Wrap any scrollable `Stateful<Div>` with `.track_scroll(handle)`, wheel-repaint notification,
+/// and a dedicated right-edge scrollbar lane that appears ONLY when content overflows (zero overlap with row hover states!).
 pub fn with_vertical_scrollbar(
     gutter_id: impl Into<ElementId>,
     scroll_div: Stateful<Div>,
     handle: &ScrollHandle,
     cx: &mut Context<PlayerShell>,
 ) -> Stateful<Div> {
+    let id: ElementId = gutter_id.into();
+    let wrap_id = ElementId::from((id.clone(), "wrap"));
     let tracked = scroll_div
         .overflow_y_scroll()
         .track_scroll(handle)
@@ -23,19 +32,21 @@ pub fn with_vertical_scrollbar(
             cx.notify();
         }));
 
-    let Some(overlay) = render_scrollbar_gutter(gutter_id, handle, cx) else {
-        return div().id("scroll-wrap-static").relative().size_full().child(tracked);
+    let Some(gutter) = render_scrollbar_gutter(id, handle, cx) else {
+        return div().id(wrap_id).size_full().min_w(px(0.0)).child(tracked);
     };
 
     div()
-        .id("scroll-wrap-active")
-        .relative()
+        .id(wrap_id)
         .size_full()
-        .child(tracked)
-        .child(overlay)
+        .min_w(px(0.0))
+        .flex()
+        .flex_row()
+        .child(div().flex_1().min_w(px(0.0)).h_full().child(tracked))
+        .child(gutter)
 }
 
-/// Render only the floating right-edge scrollbar gutter (`None` when `max_offset.y <= 1.5px`).
+/// Render only the dedicated right-edge scrollbar lane (`None` when `max_offset.y <= 1.5px`).
 pub fn render_scrollbar_gutter(
     gutter_id: impl Into<ElementId>,
     handle: &ScrollHandle,
@@ -52,40 +63,44 @@ pub fn render_scrollbar_gutter(
     let scrolled_y = (-f32::from(handle.offset().y)).clamp(0.0, max_y);
     let scroll_ratio = (scrolled_y / max_y).clamp(0.0, 1.0);
     let top_spacer_ratio = (scroll_ratio * (1.0 - thumb_ratio)).clamp(0.0, 0.88);
-    let handle_for_click = handle.clone();
+    let handle_for_down = handle.clone();
+    let handle_for_move = handle.clone();
 
     Some(
         div()
             .id(gutter_id)
-            .absolute()
-            .top(px(3.0))
-            .bottom(px(3.0))
-            .right(px(1.5))
-            .w(px(9.0))
-            .px(px(2.0))
+            .flex_shrink_0()
+            .w(px(10.0))
+            .h_full()
+            .py(px(4.0))
+            .pl(px(3.0))
+            .pr(px(1.0))
             .flex()
             .flex_col()
+            .items_end()
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let b = handle_for_click.bounds();
-                    let h = f32::from(b.size.height).max(40.0);
-                    let rel_y = ((f32::from(ev.position.y) - f32::from(b.top())) / h).clamp(0.0, 1.0);
-                    let cur_max = f32::from(handle_for_click.max_offset().y).max(0.0);
-                    handle_for_click.set_offset(point(px(0.0), px(-rel_y * cur_max)));
+                    scroll_handle_to_pointer_y(&handle_for_down, f32::from(ev.position.y));
                     cx.notify();
                 }),
             )
+            .on_mouse_move(cx.listener(move |_, ev: &MouseMoveEvent, _, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    scroll_handle_to_pointer_y(&handle_for_move, f32::from(ev.position.y));
+                    cx.notify();
+                }
+            }))
             .child(div().w_full().h(gpui::relative(top_spacer_ratio)))
             .child(
                 div()
-                    .w(px(5.0))
+                    .w(px(4.0))
                     .h(gpui::relative(thumb_ratio))
                     .rounded(px(999.0))
-                    .bg(rgba(0xc7daff36))
-                    .hover(|s| s.w(px(6.0)).bg(rgba(0xc7daff66))),
+                    .bg(rgba(0xc7daff2e))
+                    .hover(|s| s.w(px(6.0)).bg(rgba(0xc7daff73))),
             )
             .into_any_element(),
     )

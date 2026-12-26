@@ -7,15 +7,17 @@ use crate::theme::tokens::ThemeTokens;
 use candy_core::state::MediaKind;
 use candy_core::storage::playlist_repo::PlaylistItem;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px, rgba,
+    AnyElement, Context, ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, RenderImage, SharedString, Styled, StyledImage as _, div, img, px, rgba,
 };
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub fn render_thumb_row(
     idx: usize,
     item: &PlaylistItem,
     is_active: bool,
+    thumb: Option<Arc<RenderImage>>,
     tokens: ThemeTokens,
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
@@ -23,31 +25,44 @@ pub fn render_thumb_row(
     let missing = item.is_missing_local();
     let row_id = SharedString::from(format!("pl-thumb-row-{idx}"));
 
+    let thumb_visual = if let Some(image) = thumb {
+        img(ImageSource::Render(image))
+            .size_full()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element()
+    } else if item.media_kind == MediaKind::Audio {
+        render_icon(IconKind::VinylFallback, 28.0, tokens.accent_primary).into_any_element()
+    } else {
+        render_icon(
+            IconKind::Play,
+            14.0,
+            if is_active {
+                tokens.accent_primary
+            } else {
+                tokens.fg_muted
+            },
+        )
+        .into_any_element()
+    };
+
     let thumb_box = div()
         .w(px(80.0))
         .h(px(45.0))
+        .flex_shrink_0()
         .rounded(px(7.0))
         .border_1()
-        .border_color(tokens.border_subtle)
+        .border_color(if is_active {
+            tokens.selected_row_border
+        } else {
+            tokens.border_subtle
+        })
         .bg(tokens.l0_stage)
+        .overflow_hidden()
         .relative()
         .flex()
         .items_center()
         .justify_center()
-        .child(if item.media_kind == MediaKind::Audio {
-            render_icon(IconKind::VinylFallback, 28.0, tokens.accent_primary).into_any_element()
-        } else {
-            render_icon(
-                IconKind::Play,
-                14.0,
-                if is_active {
-                    tokens.accent_primary
-                } else {
-                    tokens.fg_muted
-                },
-            )
-            .into_any_element()
-        })
+        .child(thumb_visual)
         .children((item.duration_sec > 0.5).then(|| {
             div()
                 .absolute()

@@ -5,20 +5,23 @@ use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
 use crate::components::pill_group::pill_group;
 use crate::components::switch::toggle_switch;
-use crate::settings::{settings_group, settings_row};
+use crate::settings::{
+    settings_group, settings_row, settings_row_with_hint, settings_row_with_hint_dim,
+};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
 pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyElement {
     let av = &shell.ctrl.settings.av;
+    let i18n = &shell.ctrl.i18n;
     let tokens = shell.ctrl.tokens();
     let exclusive = av.exclusive_bit_perfect;
 
     let mut hdr_rows = vec![settings_row(
-        "HDR 界面与字幕亮度",
+        i18n.tr("set_hdr_dim"),
         false,
         pill_group(
             "set-hdr-dim-seg",
-            &[(true, "柔和压暗 (~120nit)"), (false, "标准亮度")],
+            &[(true, "柔和压暗"), (false, "标准亮度")],
             av.hdr_ui_dim_120nit,
             tokens,
             cx.listener(|this, &dim, _, cx| {
@@ -34,11 +37,11 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
     #[cfg(target_os = "windows")]
     {
         hdr_rows.push(settings_row(
-            "Windows 11 HDR 屏幕峰值校准引导",
+            i18n.tr("set_win_hdr_calib"),
             false,
             secondary_button(
                 "set-win-hdr-calib",
-                "打开官方 HDR 校准工具",
+                i18n.tr("set_open_hdr_calib"),
                 tokens,
                 false,
                 false,
@@ -65,18 +68,18 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
     };
 
     let audio_group = settings_group(
-        "无损音频链路",
+        i18n.tr("set_grp_audio"),
         vec![
             settings_row(
-                "输出设备类型",
+                i18n.tr("set_audio_dev"),
                 false,
                 pill_group(
                     "set-audio-dev-seg",
                     &[
-                        (0u8, "跟随系统"),
+                        (0u8, "系统默认"),
                         (1, "HDMI 功放"),
                         (2, "USB DAC"),
-                        (3, "耳机/扬声器"),
+                        (3, "耳机"),
                     ],
                     dev_idx,
                     tokens,
@@ -95,9 +98,9 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
                 ),
                 tokens,
             ),
-            settings_row(
-                "HDMI 源码直通（全景声 / DTS:X 直出功放）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_hdmi_pass"),
+                i18n.tr("set_hdmi_pass_hint"),
                 toggle_switch(
                     "set-hdmi-pass",
                     av.hdmi_passthrough,
@@ -113,9 +116,9 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
                 ),
                 tokens,
             ),
-            settings_row(
-                "独占音频设备 Bit-Perfect（USB DAC 零重采样）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_bit_perfect"),
+                i18n.tr("set_bit_perfect_hint"),
                 toggle_switch(
                     "set-bit-perfect",
                     exclusive,
@@ -132,8 +135,9 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
                 tokens,
             ),
             // Anti-double-dimming: when Bit-Perfect Exclusive is ON, ReplayGain is auto-bypassed & dimmed cleanly
-            settings_row(
-                "音乐响度均衡 ReplayGain（独占模式自动旁路）",
+            settings_row_with_hint_dim(
+                i18n.tr("set_replaygain"),
+                i18n.tr("set_replaygain_hint"),
                 exclusive,
                 toggle_switch(
                     "set-replaygain",
@@ -154,14 +158,14 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
     );
 
     let sub_smart_group = settings_group(
-        "字幕字体与智能适配",
+        i18n.tr("set_grp_sub"),
         vec![
             settings_row(
-                "文本字幕默认字体（中西文双字体配对）",
+                i18n.tr("set_sub_font"),
                 false,
                 pill_group(
                     "set-sub-font-seg",
-                    &[(0u8, "系统优选"), (1, "黑体"), (2, "楷体"), (3, "宋体"), (4, "等宽")],
+                    &[(0u8, "系统"), (1, "黑体"), (2, "楷体"), (3, "宋体"), (4, "等宽")],
                     font_idx,
                     tokens,
                     cx.listener(|this, &idx, _, cx| {
@@ -180,9 +184,9 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
                 ),
                 tokens,
             ),
-            settings_row(
-                "自动临时挂载同目录 Fonts 字体（不污染系统）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_sandbox_fonts"),
+                i18n.tr("set_sandbox_fonts_hint"),
                 toggle_switch(
                     "set-sandbox-fonts",
                     av.auto_load_sibling_fonts,
@@ -198,11 +202,11 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
                 tokens,
             ),
             settings_row(
-                "ASS 脚本字幕默认策略",
+                i18n.tr("set_ass_policy"),
                 false,
                 pill_group(
                     "set-ass-policy",
-                    &[(false, "保留原片特效"), (true, "统一覆盖字体")],
+                    &[(false, "保留特效"), (true, "统一字体")],
                     av.ass_override_default,
                     tokens,
                     cx.listener(|this, &ov, _, cx| {
@@ -213,9 +217,9 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
                 ),
                 tokens,
             ),
-            settings_row(
-                "全自动智能适配（硬解 / HDR / 声道 / 字幕）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_smart_auto"),
+                i18n.tr("set_smart_auto_hint"),
                 toggle_switch(
                     "set-smart-auto",
                     av.smart_auto_adapt,
@@ -230,9 +234,9 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
                 ),
                 tokens,
             ),
-            settings_row(
-                "手机陀螺仪防抖（默认关以保持 100% 原始画幅）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_gyro"),
+                i18n.tr("set_gyro_hint"),
                 toggle_switch(
                     "set-gyro",
                     av.gyro_stabilization,
@@ -255,7 +259,7 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
         .w_full()
         .flex()
         .flex_col()
-        .child(settings_group("HDR 与色彩", hdr_rows, tokens))
+        .child(settings_group(i18n.tr("set_grp_hdr"), hdr_rows, tokens))
         .child(audio_group)
         .child(sub_smart_group)
         .into_any_element()

@@ -3,8 +3,8 @@
 use crate::app_shell::PlayerShell;
 use crate::components::pill_group::pill_group;
 use crate::components::switch::toggle_switch;
-use crate::settings::{settings_group, settings_row};
-use candy_core::config::settings::ScreenshotFormat;
+use crate::settings::{settings_group, settings_row, settings_row_with_hint};
+use candy_core::config::settings::{MouseClickAction, ScreenshotFormat};
 use candy_core::state::{AfterPlayAction, OsdStyle};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
@@ -13,14 +13,15 @@ pub fn render_tab_playback(
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
     let p = &shell.ctrl.settings.playback;
+    let i18n = &shell.ctrl.i18n;
     let tokens = shell.ctrl.tokens();
 
     let habits_group = settings_group(
-        "播控习惯",
+        i18n.tr("set_grp_habits"),
         vec![
-            settings_row(
-                "记住播放进度（≥96% 自动归零断点）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_resume"),
+                i18n.tr("set_resume_hint"),
                 toggle_switch(
                     "set-resume",
                     p.resume_playback,
@@ -35,9 +36,9 @@ pub fn render_tab_playback(
                 ),
                 tokens,
             ),
-            settings_row(
-                "同目录剧集自动连播（仅匹配同前缀连续剧集）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_siblings"),
+                i18n.tr("set_siblings_hint"),
                 toggle_switch(
                     "set-siblings",
                     p.auto_queue_siblings,
@@ -52,9 +53,9 @@ pub fn render_tab_playback(
                 ),
                 tokens,
             ),
-            settings_row(
-                "耳机断开自动暂停（拔出/蓝牙断连防外放）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_unplug_pause"),
+                i18n.tr("set_unplug_pause_hint"),
                 toggle_switch(
                     "set-unplug-pause",
                     p.pause_on_headphone_unplug,
@@ -69,26 +70,33 @@ pub fn render_tab_playback(
                 ),
                 tokens,
             ),
-            settings_row(
-                "单击画面暂停 / 播放（默认关以优先拖窗聚焦）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_click_pause"),
+                i18n.tr("set_click_pause_hint"),
                 toggle_switch(
                     "set-click-pause",
-                    p.click_canvas_to_pause,
+                    p.click_canvas_to_pause || p.mouse_left_click == MouseClickAction::TogglePlayPause,
                     false,
                     tokens,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.click_canvas_to_pause =
-                            !this.ctrl.settings.playback.click_canvas_to_pause;
+                        let next = !(this.ctrl.settings.playback.click_canvas_to_pause
+                            || this.ctrl.settings.playback.mouse_left_click
+                                == MouseClickAction::TogglePlayPause);
+                        this.ctrl.settings.playback.click_canvas_to_pause = next;
+                        this.ctrl.settings.playback.mouse_left_click = if next {
+                            MouseClickAction::TogglePlayPause
+                        } else {
+                            MouseClickAction::DragWindow
+                        };
                         let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
                         cx.notify();
                     }),
                 ),
                 tokens,
             ),
-            settings_row(
-                "倍速跨集保持（纯音频始终锁定 1.0x）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_keep_speed"),
+                i18n.tr("set_keep_speed_hint"),
                 toggle_switch(
                     "set-keep-speed",
                     p.keep_speed_across_episodes,
@@ -104,12 +112,12 @@ pub fn render_tab_playback(
                 tokens,
             ),
             settings_row(
-                "左上角画面状态 OSD（零高斯模糊）",
+                i18n.tr("set_osd_style"),
                 false,
                 pill_group(
                     "set-osd-style",
                     &[
-                        (OsdStyle::CompactGraphic, "简洁图文"),
+                        (OsdStyle::CompactGraphic, "图文"),
                         (OsdStyle::MinimalText, "纯文字"),
                         (OsdStyle::Off, "关闭"),
                     ],
@@ -123,9 +131,9 @@ pub fn render_tab_playback(
                 ),
                 tokens,
             ),
-            settings_row(
-                "暂停时方向键 ←/→ 逐帧（默认关仍进退 5 秒）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_pause_frame"),
+                i18n.tr("set_pause_frame_hint"),
                 toggle_switch(
                     "set-pause-frame",
                     p.pause_arrow_frame_step,
@@ -140,9 +148,9 @@ pub fn render_tab_playback(
                 ),
                 tokens,
             ),
-            settings_row(
-                "本次播完后动作（退出自动复位）",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_after_play"),
+                i18n.tr("set_after_play_hint"),
                 pill_group(
                     "set-after-play",
                     &[
@@ -164,10 +172,10 @@ pub fn render_tab_playback(
     );
 
     let shot_group = settings_group(
-        "视频截图",
+        i18n.tr("set_grp_shot"),
         vec![
             settings_row(
-                "截图默认包含字幕",
+                i18n.tr("set_shot_sub"),
                 false,
                 toggle_switch(
                     "set-shot-sub",
@@ -184,7 +192,7 @@ pub fn render_tab_playback(
                 tokens,
             ),
             settings_row(
-                "输出格式",
+                i18n.tr("set_shot_fmt"),
                 false,
                 pill_group(
                     "set-shot-fmt",

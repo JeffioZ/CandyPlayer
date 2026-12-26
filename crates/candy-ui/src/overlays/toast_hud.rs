@@ -2,11 +2,12 @@
 //! + Top-Center `2.0x 长按加速中` hold-to-speed capsule.
 
 use crate::app_shell::PlayerShell;
+use crate::components::motion::soft_chrome_spring;
 use crate::components::svg_icon::{IconKind, render_icon};
 use candy_core::state::OsdStyle;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled, div,
-    ease_out_quint, px, rgba,
+    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, SharedString, Styled,
+    div, ease_out_quint, px, rgba,
 };
 use std::time::{Duration, Instant};
 
@@ -16,11 +17,13 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
         return None;
     }
     let toast = shell.ctrl.status_hud.as_ref()?;
-    if Instant::now() >= toast.expires_at {
+    let now = Instant::now();
+    if now >= toast.expires_at {
         return None;
     }
+    let is_exiting = now >= toast.fade_out_at;
     let tokens = shell.ctrl.tokens();
-    let top_y = if shell.ctrl.chrome_visible { 54.0 } else { 18.0 };
+    let target_top_y = if shell.ctrl.chrome_visible { 54.0 } else { 18.0 };
     let text_color = if toast.is_warning {
         tokens.accent_hdr
     } else {
@@ -28,21 +31,12 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
     };
 
     let mut pill = div()
-        .absolute()
-        .top(px(top_y))
         .h(px(29.0))
         .px(px(11.0))
         .rounded(px(9.0))
         .flex()
         .items_center()
         .gap(px(8.0));
-
-    // Automatically yield to right corner if Left-Top `Tab` Specs Card is currently open!
-    if shell.ctrl.specs_card_open {
-        pill = pill.right(px(20.0));
-    } else {
-        pill = pill.left(px(20.0));
-    }
 
     if style == OsdStyle::CompactGraphic {
         // Zero Gaussian blur sampling: single-pass crisp high-contrast dark background + semantic vector glyph
@@ -103,18 +97,56 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
         );
     }
 
+    let anim_id = SharedString::from(if is_exiting {
+        format!("status-hud-out-{}", toast.seq)
+    } else {
+        format!("status-hud-in-{}", toast.seq)
+    });
+    let animated_pill = pill.with_animation(
+        anim_id,
+        Animation::new(Duration::from_millis(if is_exiting { 175 } else { 170 }))
+            .with_easing(ease_out_quint()),
+        move |el, t| {
+            if is_exiting {
+                el.opacity((1.0 - t).max(0.0)).mt(px(-4.0 * t))
+            } else {
+                el.opacity(t).mt(px(-5.0 * (1.0 - t)))
+            }
+        },
+    );
+
+    // Outer container springs smoothly between `top: 54px` (chrome visible) and `top: 18px` (chrome hidden).
+    let mut anchor = div().absolute().child(animated_pill);
+    if shell.ctrl.specs_card_open {
+        anchor = anchor.right(px(20.0));
+    } else {
+        anchor = anchor.left(px(20.0));
+    }
+
     Some(
-        pill.with_animation(
-            "status-hud-slide",
-            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-            move |el, t| el.opacity(t).top(px(top_y - 4.0 * (1.0 - t))),
-        )
-        .into_any_element(),
+        anchor
+            .with_spring(
+                "status-hud-top-spring",
+                soft_chrome_spring(target_top_y),
+                |el, y| el.top(px(y)),
+            )
+            .into_any_element(),
     )
 }
 
 pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
-    let rate = shell.ctrl.snapshot.hold_speed?;
+    let now = Instant::now();
+    let (rate, is_exiting) = if let Some(r) = shell.ctrl.snapshot.hold_speed {
+        (r, false)
+    } else if shell
+        .ctrl
+        .closing_hold_speed_until
+        .is_some_and(|u| now < u)
+    {
+        (shell.ctrl.last_hold_speed, true)
+    } else {
+        return None;
+    };
     let tokens = shell.ctrl.tokens();
     Some(
         div()
@@ -142,9 +174,16 @@ pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
                     .child(format!("{rate:.1}x 长按加速中")),
             )
             .with_animation(
-                "hold-speed-slide",
-                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t).top(px(52.0 + 6.0 * t)),
+                if is_exiting { "hold-speed-exit" } else { "hold-speed-slide" },
+                Animation::new(Duration::from_millis(if is_exiting { 135 } else { 160 }))
+                    .with_easing(ease_out_quint()),
+                move |el, t| {
+                    if is_exiting {
+                        el.opacity((1.0 - t).max(0.0)).top(px(58.0 - 6.0 * t))
+                    } else {
+                        el.opacity(t).top(px(52.0 + 6.0 * t))
+                    }
+                },
             )
             .into_any_element(),
     )

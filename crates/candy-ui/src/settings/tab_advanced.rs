@@ -5,26 +5,28 @@ use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
 use crate::components::pill_group::pill_group;
 use crate::components::switch::toggle_switch;
-use crate::settings::{settings_group, settings_row};
+use crate::settings::{settings_group, settings_row, settings_row_with_hint};
 use candy_core::config::settings::{DecodeStrategy, GpuPreference, Settings};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
+use std::time::{Duration, Instant};
 
 pub fn render_tab_advanced(
     shell: &PlayerShell,
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
     let ctrl = &shell.ctrl;
+    let i18n = &ctrl.i18n;
     let adv = &ctrl.settings.advanced;
     let tokens = ctrl.tokens();
     let gpus = ctrl.platform.enumerate_gpus();
 
     let mut hw_rows = vec![settings_row(
-        "解码排障策略",
+        i18n.tr("set_hwdec"),
         false,
         pill_group(
             "set-hwdec-seg",
             &[
-                (DecodeStrategy::AutoHardwareZeroCopy, "自动零拷贝硬解"),
+                (DecodeStrategy::AutoHardwareZeroCopy, "自动硬解"),
                 (DecodeStrategy::ForceSoftware, "强制软解"),
             ],
             adv.decode_strategy,
@@ -43,14 +45,14 @@ pub fn render_tab_advanced(
     // Single-GPU machines automatically hide Multi-GPU scheduling option (PROPOSAL.md Section 三.2)
     if gpus.len() > 1 {
         hw_rows.push(settings_row(
-            "多显卡智能调度",
+            i18n.tr("set_gpu_pref"),
             false,
             pill_group(
                 "set-gpu-pref",
                 &[
                     (GpuPreference::Auto, "自动"),
                     (GpuPreference::Integrated, "集显省电"),
-                    (GpuPreference::Discrete, "独显算力"),
+                    (GpuPreference::Discrete, "独显性能"),
                 ],
                 adv.gpu_preference,
                 tokens,
@@ -66,9 +68,9 @@ pub fn render_tab_advanced(
 
     let log_on = ctrl.logger.is_enabled();
     let log_dir = ctrl.logger.log_dir().to_path_buf();
-    hw_rows.push(settings_row(
-        "调试日志（默认关闭零落盘 · 开启即时生效并自动脱敏）",
-        false,
+    hw_rows.push(settings_row_with_hint(
+        i18n.tr("set_debug_log"),
+        i18n.tr("set_debug_log_hint"),
         div()
             .flex()
             .items_center()
@@ -76,7 +78,7 @@ pub fn render_tab_advanced(
             .children(log_on.then(|| {
                 secondary_button(
                     "set-open-log-dir",
-                    "打开日志目录",
+                    "打开目录",
                     tokens,
                     false,
                     false,
@@ -107,54 +109,63 @@ pub fn render_tab_advanced(
     ));
 
     let cache_mb = ctrl.cache.total_bytes() as f64 / (1024.0 * 1024.0);
+    let awaiting_reset_confirm = ctrl
+        .factory_reset_confirm_until
+        .is_some_and(|u| Instant::now() < u);
     let maint_group = settings_group(
-        "缓存与出厂重置",
+        i18n.tr("set_grp_maint"),
         vec![
-            settings_row(
-                "缩略图与元数据 LRU 缓存（上限 200 MB）",
-                false,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(tokens.fg_muted)
-                            .child(format!("{cache_mb:.1} MB / 200 MB")),
-                    )
-                    .child(secondary_button(
-                        "set-clear-cache-btn",
-                        "清理缓存",
-                        tokens,
-                        false,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            let _ = this.ctrl.cache.clear_all();
-                            this.ctrl.show_hud("已清理本地缩略图与元数据缓存", None, false);
-                            cx.notify();
-                        }),
-                    ))
-                    .into_any_element(),
+            settings_row_with_hint(
+                i18n.tr("set_cache"),
+                format!("已用 {cache_mb:.1} MB / 200 MB"),
+                secondary_button(
+                    "set-clear-cache-btn",
+                    i18n.tr("set_clear_cache"),
+                    tokens,
+                    false,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        let _ = this.ctrl.cache.clear_all();
+                        this.ctrl.playlist_thumbs.clear();
+                        this.ctrl.thumb_loading.clear();
+                        this.ctrl.show_hud("已清理本地缩略图与元数据缓存", None, false);
+                        cx.notify();
+                    }),
+                ),
                 tokens,
             ),
-            settings_row(
-                "重置全部偏好设置与自定义热键",
-                false,
+            settings_row_with_hint(
+                i18n.tr("set_factory_reset"),
+                i18n.tr("set_factory_reset_hint"),
                 secondary_button(
                     "set-factory-reset-btn",
-                    "恢复出厂默认",
+                    if awaiting_reset_confirm {
+                        i18n.tr("set_factory_reset_confirm")
+                    } else {
+                        i18n.tr("set_factory_reset_btn")
+                    },
                     tokens,
                     true,
                     false,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings = Settings::default();
-                        this.ctrl.keymaps.reset_all();
-                        this.ctrl.logger.set_enabled(false);
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        let _ = this.ctrl.keymaps.save_atomic(&this.ctrl.paths.keymaps_toml);
-                        this.ctrl.apply_engine_smart_policy();
-                        this.ctrl.show_hud("已恢复全部出厂默认设置", None, false);
+                        let now = Instant::now();
+                        if this
+                            .ctrl
+                            .factory_reset_confirm_until
+                            .is_some_and(|u| now < u)
+                        {
+                            this.ctrl.factory_reset_confirm_until = None;
+                            this.ctrl.settings = Settings::default();
+                            this.ctrl.keymaps.reset_all();
+                            this.ctrl.logger.set_enabled(false);
+                            let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                            let _ = this.ctrl.keymaps.save_atomic(&this.ctrl.paths.keymaps_toml);
+                            this.ctrl.apply_engine_smart_policy();
+                            this.ctrl.show_hud("已恢复全部默认设置", None, false);
+                        } else {
+                            this.ctrl.factory_reset_confirm_until =
+                                Some(now + Duration::from_secs(3));
+                        }
                         cx.notify();
                     }),
                 ),
@@ -168,7 +179,7 @@ pub fn render_tab_advanced(
         .w_full()
         .flex()
         .flex_col()
-        .child(settings_group("硬件解码与诊断", hw_rows, tokens))
+        .child(settings_group(i18n.tr("set_grp_hw"), hw_rows, tokens))
         .child(maint_group)
         .into_any_element()
 }

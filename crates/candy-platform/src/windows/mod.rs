@@ -8,6 +8,7 @@ pub mod keychain;
 pub mod media_keys;
 pub mod power;
 pub mod taskbar;
+pub mod thumbnails;
 pub mod touch;
 pub mod video_host;
 pub mod window_anim;
@@ -105,5 +106,14 @@ impl PlatformServices for WindowsPlatformServices {
 
     fn set_cursor_visible(&self, visible: bool) {
         touch::set_win32_cursor_visible(visible);
+    }
+
+    fn extract_media_thumbnail_bgra(
+        &self,
+        path: &std::path::Path,
+        width: u32,
+        height: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        thumbnails::extract_shell_thumbnail_bgra(path, width, height)
     }
 }

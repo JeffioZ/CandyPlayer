@@ -120,6 +120,10 @@ impl CadenceAuraState {
         self.intro_started_at = None;
     }
 
+    pub fn is_pressed(&self) -> bool {
+        self.pressed
+    }
+
     pub fn set_pressed(&mut self, next_pressed: bool) {
         if self.pressed == next_pressed {
             return;

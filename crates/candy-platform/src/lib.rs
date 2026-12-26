@@ -78,6 +78,14 @@ pub trait PlatformServices: Send + Sync {
     fn store_credential(&self, target: &str, username: &str, secret: &str) -> Result<()>;
     fn load_credential(&self, target: &str) -> Result<Option<(String, String)>>;
     fn set_cursor_visible(&self, visible: bool);
+    fn extract_media_thumbnail_bgra(
+        &self,
+        _path: &std::path::Path,
+        _width: u32,
+        _height: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
 }
 
 pub fn create_platform_services() -> Arc<dyn PlatformServices> {

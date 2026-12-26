@@ -34,7 +34,8 @@ use candy_engine::backend::PlaybackEngine;
 use candy_engine::mediainfo::inspect_mediainfo_report;
 use candy_engine::smart_policy::{DisplayCapabilities, build_smart_policy};
 use candy_network::updater::UpdateStage;
-use gpui::ScrollHandle;
+use gpui::{RenderImage, ScrollHandle};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,11 +53,12 @@ pub struct UiScrollHandles {
     pub tools: ScrollHandle,
     pub specs_mi: ScrollHandle,
     pub quick_search: ScrollHandle,
+    pub lyrics: ScrollHandle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivePopover {
-    Speed, Video, Audio, Subtitle, Tools, Playlist, Settings, QuickSearch, ContactSheet, OpenSplitMenu,
+    Speed, Video, Audio, Subtitle, Tools, Playlist, Settings, QuickSearch, ContactSheet, OpenSplitMenu, OpenUrl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,9 +75,11 @@ pub enum PlaylistTab {
 
 #[derive(Debug, Clone)]
 pub struct StatusHudToast {
+    pub seq: u32,
     pub message: String,
     pub meter_ratio: Option<f32>,
     pub is_warning: bool,
+    pub fade_out_at: Instant,
     pub expires_at: Instant,
 }
 
@@ -103,10 +107,15 @@ pub struct AppController {
     pub playlist_sort: PlaylistSortMode,
     pub playlist_tab: PlaylistTab,
     pub playlist_search_open: bool,
+    pub playlist_loop_menu_open: bool,
+    pub playlist_thumbs: HashMap<String, Option<Arc<RenderImage>>>,
+    pub thumb_loading: HashSet<String>,
     pub loop_mode: LoopMode,
     pub after_play_action: AfterPlayAction,
     pub show_remaining_time: bool,
     pub is_fullscreen: bool,
+    pub fullscreen_transition_seq: u32,
+    pub pending_window_drag: Option<(f32, f32)>,
     pub chrome_visible: bool,
     pub pointer_inside_window: bool,
     pub last_pointer_pos: (f32, f32),
@@ -142,6 +151,7 @@ pub struct AppController {
     pub hotkey_conflict_notice: Option<String>,
     pub quick_search_query: String,
     pub quick_search_hits: Vec<QuickSearchHit>,
+    pub open_url_input: String,
     pub contact_sheet_grid: u8,
     pub contact_sheet_header: bool,
     pub mini_lyrics_dock_open: bool,
@@ -150,6 +160,10 @@ pub struct AppController {
     pub current_cover: CoverSource,
     pub current_lyrics: Option<LyricDocument>,
     pub status_hud: Option<StatusHudToast>,
+    pub hud_seq: u32,
+    pub closing_hold_speed_until: Option<Instant>,
+    pub last_hold_speed: f64,
+    pub factory_reset_confirm_until: Option<Instant>,
     pub format_osd_until: Option<Instant>,
     pub undo_banner: Option<UndoBanner>,
     pub loading_latch: MinDisplayLatch,
@@ -194,10 +208,15 @@ impl AppController {
             playlist_sort: PlaylistSortMode::NaturalNameAsc,
             playlist_tab: PlaylistTab::Queue,
             playlist_search_open: false,
+            playlist_loop_menu_open: false,
+            playlist_thumbs: HashMap::new(),
+            thumb_loading: HashSet::new(),
             loop_mode: LoopMode::Sequential,
             after_play_action: AfterPlayAction::None,
             show_remaining_time: false,
             is_fullscreen: false,
+            fullscreen_transition_seq: 0,
+            pending_window_drag: None,
             chrome_visible: true,
             pointer_inside_window: true,
             last_pointer_pos: (0.0, 0.0),
@@ -233,6 +252,7 @@ impl AppController {
             hotkey_conflict_notice: None,
             quick_search_query: String::new(),
             quick_search_hits: Vec::new(),
+            open_url_input: String::new(),
             contact_sheet_grid: 4,
             contact_sheet_header: true,
             mini_lyrics_dock_open: true,
@@ -241,6 +261,10 @@ impl AppController {
             current_cover: CoverSource::VinylVectorFallback,
             current_lyrics: None,
             status_hud: None,
+            hud_seq: 0,
+            closing_hold_speed_until: None,
+            last_hold_speed: 2.0,
+            factory_reset_confirm_until: None,
             format_osd_until: None,
             undo_banner: None,
             loading_latch: MinDisplayLatch::default(),
@@ -265,16 +289,21 @@ impl AppController {
     }
 
     pub fn show_hud(&mut self, msg: impl Into<String>, meter: Option<f32>, warn: bool) {
+        self.hud_seq = self.hud_seq.wrapping_add(1);
+        let fade_out_at = Instant::now() + Duration::from_millis(1250);
         self.status_hud = Some(StatusHudToast {
+            seq: self.hud_seq,
             message: msg.into(),
             meter_ratio: meter,
             is_warning: warn,
-            expires_at: Instant::now() + Duration::from_millis(1350),
+            fade_out_at,
+            expires_at: fade_out_at + Duration::from_millis(180),
         });
     }
 
     pub fn toggle_popover(&mut self, target: ActivePopover) {
         self.context_menu_pos = None;
+        self.playlist_loop_menu_open = false;
         let prev = self.active_popover;
         let next = (prev != Some(target)).then_some(target);
         self.popover_sibling_switch = match (prev, next) {
@@ -305,6 +334,50 @@ impl AppController {
         } else {
             false
         }
+    }
+
+    pub fn open_url(&mut self, raw_url: &str) {
+        let url = raw_url.trim();
+        if !url.contains("://") {
+            self.show_hud("请输入包含协议头的有效网址（如 https://）", None, true);
+            return;
+        }
+        self.persist_current_media_progress();
+        apply_media_switch_reset(&mut self.snapshot, MediaKind::Video, &self.settings);
+        self.snapshot.origin = candy_core::state::MediaOrigin::Stream;
+        self.loading_latch.set_active(true);
+
+        self.apply_engine_smart_policy();
+        let _ = self.engine.set_volume(self.snapshot.volume_percent);
+        let _ = self.engine.set_speed(self.snapshot.speed);
+        let target = PathBuf::from(url);
+        let _ = self.engine.load_media(&target, 0.0);
+
+        let display_name = url
+            .rsplit('/')
+            .find(|seg| !seg.is_empty())
+            .unwrap_or(url)
+            .split('?')
+            .next()
+            .unwrap_or(url)
+            .to_string();
+        self.snapshot.filename = if display_name.is_empty() {
+            url.to_string()
+        } else {
+            display_name
+        };
+        self.snapshot.media_path = Some(target);
+        self.snapshot.media_kind = MediaKind::Video;
+        self.snapshot.is_playing = true;
+        self.video_source_size = (0, 0);
+        self.window_scale_preset = None;
+        self.fit_video_pending = self.settings.general.open_window_behavior
+            != candy_core::config::settings::OpenWindowBehavior::KeepWindow;
+        self.cached_mediainfo_text = format!("Stream URL: {url}");
+        self.loading_latch.set_active(false);
+        self.format_osd_until = Some(Instant::now() + Duration::from_millis(4600));
+        self.platform.set_keep_screen_awake(true);
+        self.show_hud("正在连接流媒体…", None, false);
     }
 
     pub fn open_path(&mut self, path: PathBuf, play_now: bool) {

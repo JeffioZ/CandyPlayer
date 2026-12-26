@@ -2,10 +2,12 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::{icon_button, primary_button};
-use crate::components::motion::animate_drawer_slide_state;
+use crate::components::motion::{
+    animate_card_drop, animate_drawer_slide_state, animate_pane_reveal,
+};
 use crate::components::pill_group::pill_group;
 use crate::components::scrollbar::with_vertical_scrollbar;
-use crate::components::svg_icon::IconKind;
+use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::{ActivePopover, PlaylistTab};
 use crate::playlist::chapters_tab::render_chapters_tab;
 use crate::playlist::compact_row::render_compact_row;
@@ -14,9 +16,19 @@ use crate::playlist::recent_groups::render_recent_groups;
 use crate::playlist::thumb_row::render_thumb_row;
 use candy_core::state::LoopMode;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
-    px,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    Styled, div, px, rgba,
 };
+
+fn loop_mode_meta(mode: LoopMode) -> (IconKind, &'static str) {
+    match mode {
+        LoopMode::Sequential => (IconKind::ListOrdered, "顺序连播"),
+        LoopMode::LoopPlaylist => (IconKind::Repeat, "列表循环"),
+        LoopMode::LoopSingle => (IconKind::RepeatOne, "单集循环"),
+        LoopMode::Shuffle => (IconKind::Shuffle, "随机播放"),
+        LoopMode::PauseAfterCurrent => (IconKind::PauseCircle, "播完暂停"),
+    }
+}
 
 pub fn render_playlist_drawer(
     shell: &PlayerShell,
@@ -78,7 +90,6 @@ pub fn render_playlist_drawer(
                 let mut list = div()
                     .id("playlist-queue-scroll")
                     .size_full()
-                    .pr(px(8.0))
                     .flex()
                     .flex_col()
                     .gap(px(4.0));
@@ -95,8 +106,12 @@ pub fn render_playlist_drawer(
                 } else {
                     for (idx, item) in filtered.into_iter().enumerate() {
                         let is_cur = item.path == active_path;
+                        let thumb = ctrl
+                            .playlist_thumbs
+                            .get(&item.path)
+                            .and_then(|opt| opt.clone());
                         let row = if ctrl.settings.general.playlist_thumbnail_view {
-                            render_thumb_row(idx, item, is_cur, tokens, cx)
+                            render_thumb_row(idx, item, is_cur, thumb, tokens, cx)
                         } else {
                             render_compact_row(idx, item, is_cur, tokens, cx)
                         };
@@ -126,6 +141,93 @@ pub fn render_playlist_drawer(
         PlaylistTab::Chapters => render_chapters_tab(shell, cx),
     };
 
+    let (cur_loop_icon, _) = loop_mode_meta(ctrl.loop_mode);
+
+    let loop_popover = ctrl.playlist_loop_menu_open.then(|| {
+        let modes = [
+            LoopMode::Sequential,
+            LoopMode::LoopPlaylist,
+            LoopMode::LoopSingle,
+            LoopMode::Shuffle,
+            LoopMode::PauseAfterCurrent,
+        ];
+        let mut menu = div()
+            .id("pl-loop-mode-popover")
+            .absolute()
+            .right(px(12.0))
+            .w(px(158.0))
+            .p(px(5.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(tokens.border_glass)
+            .bg(tokens.l3_modal)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        for (idx, mode) in modes.into_iter().enumerate() {
+            let (icon, label) = loop_mode_meta(mode);
+            let active = ctrl.loop_mode == mode;
+            let fg = if active {
+                tokens.accent_primary_hover
+            } else {
+                tokens.fg_primary
+            };
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("pl-loop-opt-{idx}")))
+                    .w_full()
+                    .h(px(30.0))
+                    .px(px(9.0))
+                    .rounded(px(8.0))
+                    .bg(if active {
+                        tokens.selected_row_bg
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| {
+                        if active {
+                            s
+                        } else {
+                            s.bg(tokens.control_hover)
+                        }
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ctrl.loop_mode = mode;
+                            this.ctrl.playlist_loop_menu_open = false;
+                            this.ctrl.show_hud(format!("播放顺序 · {label}"), None, false);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .font_weight(if active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(fg)
+                            .child(render_icon(icon, 13.5, fg))
+                            .child(label),
+                    )
+                    .children(active.then(|| render_icon(IconKind::Check, 13.0, tokens.accent_primary))),
+            );
+        }
+        animate_card_drop("pl-loop-pop-anim", 44.0, menu)
+    });
+
     Some(animate_drawer_slide_state(
         if is_closing { "playlist-drawer-exit" } else { "playlist-drawer-slide" },
         16.0,
@@ -143,7 +245,16 @@ pub fn render_playlist_drawer(
             .border_1()
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.ctrl.playlist_loop_menu_open {
+                        this.ctrl.playlist_loop_menu_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -159,6 +270,7 @@ pub fn render_playlist_drawer(
                         tokens,
                         cx.listener(|this, &tab, _, cx| {
                             this.ctrl.playlist_tab = tab;
+                            this.ctrl.playlist_loop_menu_open = false;
                             cx.notify();
                         }),
                     ))
@@ -180,6 +292,7 @@ pub fn render_playlist_drawer(
                                 ctrl.settings.general.playlist_thumbnail_view,
                                 false,
                                 cx.listener(|this, _, _, cx| {
+                                    this.ctrl.playlist_loop_menu_open = false;
                                     this.ctrl.settings.general.playlist_thumbnail_view =
                                         !this.ctrl.settings.general.playlist_thumbnail_view;
                                     let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
@@ -188,22 +301,16 @@ pub fn render_playlist_drawer(
                             ))
                             .child(icon_button(
                                 "pl-loop-toggle",
-                                IconKind::Repeat,
+                                cur_loop_icon,
                                 26.0,
                                 14.0,
                                 tokens,
-                                ctrl.loop_mode != LoopMode::Sequential,
+                                ctrl.playlist_loop_menu_open || ctrl.loop_mode != LoopMode::Sequential,
                                 false,
                                 cx.listener(|this, _, _, cx| {
-                                    let (next, msg) = match this.ctrl.loop_mode {
-                                        LoopMode::Sequential => (LoopMode::LoopPlaylist, "列表循环"),
-                                        LoopMode::LoopPlaylist => (LoopMode::LoopSingle, "单集循环"),
-                                        LoopMode::LoopSingle => (LoopMode::Shuffle, "随机播放"),
-                                        LoopMode::Shuffle => (LoopMode::PauseAfterCurrent, "播完暂停"),
-                                        LoopMode::PauseAfterCurrent => (LoopMode::Sequential, "顺序连播"),
-                                    };
-                                    this.ctrl.loop_mode = next;
-                                    this.ctrl.show_hud(format!("播放顺序 · {msg}"), None, false);
+                                    cx.stop_propagation();
+                                    this.ctrl.playlist_loop_menu_open =
+                                        !this.ctrl.playlist_loop_menu_open;
                                     cx.notify();
                                 }),
                             ))
@@ -216,12 +323,20 @@ pub fn render_playlist_drawer(
                                 false,
                                 false,
                                 cx.listener(|this, _, _, cx| {
+                                    this.ctrl.playlist_loop_menu_open = false;
                                     this.ctrl.close_active_popover();
                                     cx.notify();
                                 }),
                             )),
                     ),
             )
-            .child(content),
+            .child(animate_pane_reveal(
+                SharedString::from(format!(
+                    "pl-tab-{}-{}",
+                    ctrl.playlist_tab as usize, ctrl.settings.general.playlist_thumbnail_view as usize
+                )),
+                div().flex_1().min_h(px(0.0)).flex().flex_col().child(content),
+            ))
+            .children(loop_popover),
     ))
 }

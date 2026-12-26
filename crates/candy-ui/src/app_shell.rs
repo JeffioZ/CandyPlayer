@@ -9,13 +9,14 @@ use crate::chrome::{
     control_bar::render_control_bar, empty_stage::render_empty_stage, titlebar::render_titlebar,
 };
 use crate::components::motion::soft_chrome_spring;
-use crate::controller::{ActivePopover, AppController};
+use crate::controller::{ActivePopover, AppController, PlaylistTab};
 use crate::overlays::{
     audio_popover::render_audio_popover, canvas_loader::render_canvas_loader,
     contact_sheet::render_contact_sheet_modal, context_menu::render_context_menu,
     drop_zones::render_drop_zones,
     error_card::{render_error_recovery_card, render_undo_toast},
-    format_osd::render_format_osd, quick_search::render_quick_search_modal,
+    format_osd::render_format_osd, open_url_modal::render_open_url_modal,
+    quick_search::render_quick_search_modal,
     speed_popover::render_speed_popover, sub_popover::render_sub_popover,
     tab_specs::render_specs_card,
     toast_hud::{render_hold_speed_pill, render_status_hud},
@@ -23,12 +24,15 @@ use crate::overlays::{
 };
 use crate::playlist::drawer::render_playlist_drawer;
 use crate::settings::modal::render_settings_modal;
-use candy_core::config::settings::compute_auto_video_client_px;
+use candy_core::config::settings::{
+    MouseClickAction, MouseWheelAction, compute_auto_video_client_px,
+};
 use candy_core::state::MediaKind;
 use gpui::{
-    AnimationExt as _, Context, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px, rgba,
+    Animation, AnimationExt as _, Context, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, ease_out_quint, px, rgba,
 };
 use std::time::{Duration, Instant};
 
@@ -148,12 +152,28 @@ impl PlayerShell {
         }
 
         let now = Instant::now();
-        if self.ctrl.status_hud.as_ref().is_some_and(|t| now >= t.expires_at) {
-            self.ctrl.status_hud = None;
+        if let Some(t) = self.ctrl.status_hud.as_ref() {
+            if now >= t.expires_at {
+                self.ctrl.status_hud = None;
+                dirty = true;
+            } else if now >= t.fade_out_at {
+                dirty = true;
+            }
+        }
+        if let Some(u) = self.ctrl.format_osd_until {
+            if now >= u {
+                self.ctrl.format_osd_until = None;
+                dirty = true;
+            } else if u.saturating_duration_since(now) <= Duration::from_millis(260) {
+                dirty = true;
+            }
+        }
+        if self.ctrl.closing_hold_speed_until.is_some_and(|u| now >= u) {
+            self.ctrl.closing_hold_speed_until = None;
             dirty = true;
         }
-        if self.ctrl.format_osd_until.is_some_and(|u| now >= u) {
-            self.ctrl.format_osd_until = None;
+        if self.ctrl.factory_reset_confirm_until.is_some_and(|u| now >= u) {
+            self.ctrl.factory_reset_confirm_until = None;
             dirty = true;
         }
         if self.ctrl.undo_banner.as_ref().is_some_and(|u| now >= u.expires_at) {
@@ -253,6 +273,119 @@ impl PlayerShell {
             cx.notify();
         }
     }
+
+    /// Lazily load and disk-cache playlist thumbnails in bounded batches when the thumbnail drawer is open.
+    fn ensure_playlist_thumbnails(&mut self, cx: &mut Context<Self>) {
+        if self.ctrl.active_popover != Some(ActivePopover::Playlist)
+            || self.ctrl.playlist_tab != PlaylistTab::Queue
+            || !self.ctrl.settings.general.playlist_thumbnail_view
+        {
+            return;
+        }
+        if self.ctrl.thumb_loading.len() >= 4 {
+            return;
+        }
+        let budget = 4 - self.ctrl.thumb_loading.len();
+        let pending: Vec<(String, MediaKind)> = self
+            .ctrl
+            .playlist_items
+            .iter()
+            .filter(|it| {
+                !self.ctrl.playlist_thumbs.contains_key(&it.path)
+                    && !self.ctrl.thumb_loading.contains(&it.path)
+            })
+            .take(budget)
+            .map(|it| (it.path.clone(), it.media_kind))
+            .collect();
+
+        for (path_str, kind) in pending {
+            self.ctrl.thumb_loading.insert(path_str.clone());
+            let cache = self.ctrl.cache.clone();
+            let platform = std::sync::Arc::clone(&self.ctrl.platform);
+            cx.spawn(async move |weak, cx| {
+                let path_for_bg = path_str.clone();
+                let maybe_img = cx
+                    .background_executor()
+                    .spawn(async move {
+                        load_or_extract_playlist_thumb(&path_for_bg, kind, &cache, platform.as_ref())
+                    })
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.ctrl.thumb_loading.remove(&path_str);
+                    this.ctrl.playlist_thumbs.insert(path_str, maybe_img);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+fn load_or_extract_playlist_thumb(
+    path_str: &str,
+    kind: MediaKind,
+    cache: &candy_core::cache::lru_cache::DiskLruCache,
+    platform: &dyn candy_platform::PlatformServices,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    use candy_core::audio_meta::cover::{CoverSource, resolve_album_cover};
+    use image::{Frame, ImageBuffer, RgbaImage};
+    use smallvec::SmallVec;
+    use std::path::Path;
+
+    let path = Path::new(path_str);
+    if !path.is_file() {
+        return None;
+    }
+
+    let key = candy_core::cache::lru_cache::DiskLruCache::make_key("pl_thumb", path, "160x90.png");
+    if let Some(png_bytes) = cache.get(&key)
+        && let Ok(dyn_img) = image::load_from_memory(&png_bytes)
+    {
+        return rgba_to_render_image(dyn_img.to_rgba8());
+    }
+
+    if kind == MediaKind::Audio {
+        match resolve_album_cover(path, Some(cache)) {
+            CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => {
+                if let Ok(bytes) = std::fs::read(&p)
+                    && let Ok(dyn_img) = image::load_from_memory(&bytes)
+                {
+                    let thumb = dyn_img.thumbnail(160, 160).to_rgba8();
+                    return rgba_to_render_image(thumb);
+                }
+            }
+            CoverSource::VinylVectorFallback => {}
+        }
+    }
+
+    let (w, h, bgra) = platform.extract_media_thumbnail_bgra(path, 160, 90)?;
+    // Persist PNG copy into DiskLruCache (swap BGRA -> RGBA for PNG encoder)
+    let mut rgba_bytes = bgra.clone();
+    for px in rgba_bytes.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    if let Some(rgba_img) = RgbaImage::from_raw(w, h, rgba_bytes) {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        if rgba_img.write_to(&mut cursor, image::ImageFormat::Png).is_ok() {
+            let _ = cache.put(&key, &cursor.into_inner());
+        }
+    }
+
+    let buf = ImageBuffer::from_raw(w, h, bgra)?;
+    Some(std::sync::Arc::new(gpui::RenderImage::new(
+        SmallVec::from_const([Frame::new(buf)]),
+    )))
+}
+
+fn rgba_to_render_image(mut rgba_img: image::RgbaImage) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    use image::Frame;
+    use smallvec::SmallVec;
+    for px in rgba_img.as_mut().as_chunks_mut::<4>().0 {
+        gpui::swap_rgba_pa_to_bgra(px);
+    }
+    Some(std::sync::Arc::new(gpui::RenderImage::new(
+        SmallVec::from_const([Frame::new(rgba_img)]),
+    )))
 }
 
 impl Focusable for PlayerShell {
@@ -312,6 +445,26 @@ impl Render for PlayerShell {
                 .bg(rgba(0x00000000))
                 .opacity(close_opacity)
                 .on_key_down(cx.listener(Self::handle_key_down))
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                    if let Some((sx, sy)) = this.ctrl.pending_window_drag {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            let nx = f32::from(ev.position.x);
+                            let ny = f32::from(ev.position.y);
+                            if (nx - sx).hypot(ny - sy) >= 4.0 {
+                                this.ctrl.pending_window_drag = None;
+                                this.begin_native_drag();
+                            }
+                        } else {
+                            this.ctrl.pending_window_drag = None;
+                        }
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, _| {
+                        this.ctrl.pending_window_drag = None;
+                    }),
+                )
                 .child(render_mini_audio_bar(self, cx))
                 .into_any_element();
         }
@@ -330,6 +483,16 @@ impl Render for PlayerShell {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let nx = f32::from(ev.position.x);
                 let ny = f32::from(ev.position.y);
+                if let Some((sx, sy)) = this.ctrl.pending_window_drag {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        if (nx - sx).hypot(ny - sy) >= 4.0 {
+                            this.ctrl.pending_window_drag = None;
+                            this.begin_native_drag();
+                        }
+                    } else {
+                        this.ctrl.pending_window_drag = None;
+                    }
+                }
                 let (lx, ly) = this.ctrl.last_pointer_pos;
                 let woke = {
                     #[cfg(target_os = "windows")]
@@ -351,6 +514,12 @@ impl Render for PlayerShell {
                     }
                 }
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.ctrl.pending_window_drag = None;
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -399,16 +568,60 @@ impl Render for PlayerShell {
                                 return;
                             }
                             if ev.click_count == 2 {
-                                this.toggle_host_fullscreen(win);
+                                this.ctrl.pending_window_drag = None;
+                                let act = this.ctrl.settings.playback.mouse_left_double_click;
+                                this.execute_mouse_action(act, win);
                                 cx.notify();
-                            } else if this.ctrl.settings.playback.click_canvas_to_pause {
-                                this.ctrl.toggle_play_pause();
-                                cx.notify();
-                            } else if !this.ctrl.is_fullscreen {
-                                this.begin_native_drag();
+                            } else {
+                                let act = if this.ctrl.settings.playback.click_canvas_to_pause {
+                                    MouseClickAction::TogglePlayPause
+                                } else {
+                                    this.ctrl.settings.playback.mouse_left_click
+                                };
+                                if act == MouseClickAction::DragWindow {
+                                    if !this.ctrl.is_fullscreen {
+                                        this.ctrl.pending_window_drag =
+                                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                                    }
+                                } else {
+                                    this.execute_mouse_action(act, win);
+                                    cx.notify();
+                                }
                             }
                         }),
-                    ),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|this, _, win, cx| {
+                            let act = this.ctrl.settings.playback.mouse_middle_click;
+                            this.execute_mouse_action(act, win);
+                            cx.notify();
+                        }),
+                    )
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                        let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
+                        if dy.abs() < 0.5 {
+                            return;
+                        }
+                        match this.ctrl.settings.playback.mouse_wheel {
+                            MouseWheelAction::Volume => {
+                                let delta = if dy > 0.0 { 5 } else { -5 };
+                                this.ctrl.adjust_volume(delta, dy > 0.0);
+                                cx.notify();
+                            }
+                            MouseWheelAction::Seek => {
+                                let step = if dy > 0.0 { 5.0 } else { -5.0 };
+                                let _ = this.ctrl.engine.seek_relative(step);
+                                this.ctrl.show_hud(
+                                    if step > 0.0 { "快进 +5s" } else { "快退 -5s" },
+                                    None,
+                                    false,
+                                );
+                                cx.notify();
+                            }
+                            MouseWheelAction::None => {}
+                        }
+                    })),
             );
         }
 
@@ -462,6 +675,8 @@ impl Render for PlayerShell {
             ),
         );
 
+        self.ensure_playlist_thumbnails(cx);
+
         for overlay in [
             render_format_osd(self),
             render_hold_speed_pill(self),
@@ -478,6 +693,7 @@ impl Render for PlayerShell {
             render_playlist_drawer(self, cx),
             render_drop_zones(self),
             render_quick_search_modal(self, cx),
+            render_open_url_modal(self, cx),
             render_contact_sheet_modal(self, cx),
             render_settings_modal(self, cx),
             render_context_menu(self, win_w, win_h, cx),
@@ -486,6 +702,18 @@ impl Render for PlayerShell {
         .flatten()
         {
             root = root.child(overlay);
+        }
+
+        // Subtle 180ms settle fade when toggling fullscreen so the mode switch feels composed rather than harsh.
+        let fs_seq = self.ctrl.fullscreen_transition_seq;
+        if fs_seq > 0 {
+            return root
+                .with_animation(
+                    SharedString::from(format!("fullscreen-settle-{fs_seq}")),
+                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                    move |el, t| el.opacity((0.86 + 0.14 * t) * close_opacity),
+                )
+                .into_any_element();
         }
 
         root.into_any_element()

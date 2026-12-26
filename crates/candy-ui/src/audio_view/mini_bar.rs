@@ -142,7 +142,13 @@ pub fn render_mini_audio_bar(
         CoverSource::VinylVectorFallback => render_vinyl_cover(30.0).into_any_element(),
     };
 
-    let mut progress_hits = div().absolute().left_0().right_0().bottom_0().h(px(7.0)).flex();
+    let mut progress_hits = div()
+        .absolute()
+        .left(px(14.0))
+        .right(px(14.0))
+        .bottom_0()
+        .h(px(8.0))
+        .flex();
     for i in 0..=24 {
         let r = i as f32 / 24.0;
         let seg_id = SharedString::from(format!("mini-prog-seg-{i}"));
@@ -187,10 +193,12 @@ pub fn render_mini_audio_bar(
             MouseButton::Left,
             cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                 if ev.click_count == 2 {
+                    this.ctrl.pending_window_drag = None;
                     this.ctrl.snapshot.mini_audio_mode = false;
                     cx.notify();
                 } else {
-                    this.begin_native_drag();
+                    this.ctrl.pending_window_drag =
+                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                 }
             }),
         )
@@ -416,15 +424,18 @@ pub fn render_mini_audio_bar(
         .child(
             div()
                 .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(3.0))
+                .left(px(14.0))
+                .right(px(14.0))
+                .bottom(px(2.0))
+                .h(px(2.5))
+                .rounded(px(999.0))
+                .overflow_hidden()
                 .bg(rgba(0xffffff1a))
                 .child(
                     div()
                         .h_full()
                         .w(gpui::relative(progress))
+                        .rounded(px(999.0))
                         .bg(tokens.accent_primary),
                 ),
         )

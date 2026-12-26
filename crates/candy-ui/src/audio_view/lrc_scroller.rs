@@ -3,9 +3,10 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
+use crate::components::scrollbar::with_vertical_scrollbar;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    Styled, div, px,
 };
 
 pub fn render_lrc_scroller(
@@ -50,9 +51,7 @@ pub fn render_lrc_scroller(
 
     let mut scroll = div()
         .id("lyrics-scroller")
-        .flex_1()
-        .h_full()
-        .overflow_y_scroll()
+        .size_full()
         .py(px(28.0))
         .flex()
         .flex_col()
@@ -127,5 +126,16 @@ pub fn render_lrc_scroller(
         scroll = scroll.child(row);
     }
 
-    scroll.into_any_element()
+    div()
+        .flex_1()
+        .h_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .child(with_vertical_scrollbar(
+            "lyrics-scrollbar",
+            scroll,
+            &ctrl.scrolls.lyrics,
+            cx,
+        ))
+        .into_any_element()
 }

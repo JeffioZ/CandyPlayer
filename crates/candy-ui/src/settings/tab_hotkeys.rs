@@ -5,6 +5,7 @@ use crate::components::button::secondary_button;
 use crate::components::pill_group::pill_group;
 use crate::settings::{settings_group, settings_row};
 use candy_core::config::keymaps::KeymapPreset;
+use candy_core::config::settings::{MouseClickAction, MouseWheelAction};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, div, px, rgba,
@@ -15,14 +16,112 @@ pub fn render_tab_hotkeys(
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
     let ctrl = &shell.ctrl;
+    let i18n = &ctrl.i18n;
     let tokens = ctrl.tokens();
     let preset = ctrl.settings.keymap_preset;
+    let p = &ctrl.settings.playback;
     let resolved = ctrl.keymaps.resolve_all(preset);
 
+    let effective_left = if p.click_canvas_to_pause {
+        MouseClickAction::TogglePlayPause
+    } else {
+        p.mouse_left_click
+    };
+
+    let mouse_group = settings_group(
+        i18n.tr("set_grp_mouse"),
+        vec![
+            settings_row(
+                i18n.tr("set_mouse_left"),
+                false,
+                pill_group(
+                    "set-mouse-left",
+                    &[
+                        (MouseClickAction::DragWindow, "拖动窗口"),
+                        (MouseClickAction::TogglePlayPause, "暂停/播放"),
+                        (MouseClickAction::None, "无动作"),
+                    ],
+                    effective_left,
+                    tokens,
+                    cx.listener(|this, &act, _, cx| {
+                        this.ctrl.settings.playback.mouse_left_click = act;
+                        this.ctrl.settings.playback.click_canvas_to_pause =
+                            act == MouseClickAction::TogglePlayPause;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row(
+                i18n.tr("set_mouse_dbl"),
+                false,
+                pill_group(
+                    "set-mouse-dbl",
+                    &[
+                        (MouseClickAction::ToggleFullscreen, "全屏切换"),
+                        (MouseClickAction::TogglePlayPause, "暂停/播放"),
+                        (MouseClickAction::None, "无动作"),
+                    ],
+                    p.mouse_left_double_click,
+                    tokens,
+                    cx.listener(|this, &act, _, cx| {
+                        this.ctrl.settings.playback.mouse_left_double_click = act;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row(
+                i18n.tr("set_mouse_mid"),
+                false,
+                pill_group(
+                    "set-mouse-mid",
+                    &[
+                        (MouseClickAction::TogglePlayPause, "暂停/播放"),
+                        (MouseClickAction::ToggleFullscreen, "全屏切换"),
+                        (MouseClickAction::ToggleMute, "静音"),
+                        (MouseClickAction::None, "无动作"),
+                    ],
+                    p.mouse_middle_click,
+                    tokens,
+                    cx.listener(|this, &act, _, cx| {
+                        this.ctrl.settings.playback.mouse_middle_click = act;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row(
+                i18n.tr("set_mouse_wheel"),
+                false,
+                pill_group(
+                    "set-mouse-wheel",
+                    &[
+                        (MouseWheelAction::Volume, "调节音量"),
+                        (MouseWheelAction::Seek, "快进/快退"),
+                        (MouseWheelAction::None, "无动作"),
+                    ],
+                    p.mouse_wheel,
+                    tokens,
+                    cx.listener(|this, &act, _, cx| {
+                        this.ctrl.settings.playback.mouse_wheel = act;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+        ],
+        tokens,
+    );
+
     let preset_group = settings_group(
-        "热键方案（三套方案功能集合与顺序 100% 同构）",
+        i18n.tr("set_grp_keymap"),
         vec![settings_row(
-            "基础习惯方案",
+            i18n.tr("set_keymap_base"),
             false,
             div()
                 .flex()
@@ -46,7 +145,7 @@ pub fn render_tab_hotkeys(
                 ))
                 .child(secondary_button(
                     "set-keymap-reset",
-                    "恢复默认",
+                    i18n.tr("set_keymap_reset"),
                     tokens,
                     false,
                     false,
@@ -55,7 +154,7 @@ pub fn render_tab_hotkeys(
                         this.ctrl.recording_hotkey_action = None;
                         this.ctrl.hotkey_conflict_notice = None;
                         let _ = this.ctrl.keymaps.save_atomic(&this.ctrl.paths.keymaps_toml);
-                        this.ctrl.show_hud("热键已恢复默认方案", None, false);
+                        this.ctrl.show_hud("快捷键已恢复默认", None, false);
                         cx.notify();
                     }),
                 ))
@@ -118,7 +217,7 @@ pub fn render_tab_hotkeys(
         action_rows.push(settings_row(spec.label_zh, false, rec_btn, tokens));
     }
 
-    let mut col = div().w_full().flex().flex_col().child(preset_group);
+    let mut col = div().w_full().flex().flex_col().child(mouse_group).child(preset_group);
     if let Some(conflict) = &ctrl.hotkey_conflict_notice {
         col = col.child(
             div()
@@ -133,6 +232,6 @@ pub fn render_tab_hotkeys(
                 .child(conflict.clone()),
         );
     }
-    col.child(settings_group("点击键位可录制自定义快捷键", action_rows, tokens))
+    col.child(settings_group(i18n.tr("set_grp_keymap_list"), action_rows, tokens))
         .into_any_element()
 }
