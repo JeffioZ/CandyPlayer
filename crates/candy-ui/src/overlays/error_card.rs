@@ -1,7 +1,9 @@
 //! Non-blocking L2 Error Recovery Card (`重新定位 / 跳下一项 / 从列表移除`) & Left-Bottom `4.5s` Undo Toast (`Ctrl+Z`).
 
 use crate::app_shell::PlayerShell;
-use crate::components::button::{icon_button, primary_button, secondary_button};
+use crate::components::button::{
+    icon_button, primary_button, secondary_button, secondary_danger_button,
+};
 use crate::components::motion::elevated_popover_shadow;
 use crate::components::svg_icon::IconKind;
 use gpui::{
@@ -28,7 +30,9 @@ pub fn render_error_recovery_card(
             .child(
                 div()
                     .w(px(368.0))
-                    .p(px(16.0))
+                    .px(px(16.0))
+                    .pt(px(12.0))
+                    .pb(px(16.0))
                     .rounded(px(14.0))
                     .border_1()
                     .border_color(tokens.border_glass)
@@ -105,11 +109,10 @@ pub fn render_error_recovery_card(
                                     cx.notify();
                                 }),
                             ))
-                            .child(secondary_button(
+                            .child(secondary_danger_button(
                                 "err-remove-btn",
                                 "移除",
                                 tokens,
-                                true,
                                 false,
                                 cx.listener(move |this, _, _, cx| {
                                     let _ = this.ctrl.playlist_repo.remove_with_undo(&raw_path_str);

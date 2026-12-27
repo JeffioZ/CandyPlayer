@@ -6,9 +6,9 @@
 //! - Zero idle CPU/GPU cost: all GPUI `Animation` and settled `SpringAnimation` elements drop to `0fps` at rest.
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, Div, ElementId, IntoElement,
-    ParentElement, SpringAnimation, SpringConfig, Stateful, Styled, div, ease_out_quint, hsla,
-    point, px,
+    Animation, AnimationExt as _, AnyElement, BoxShadow, Div, ElementId, InteractiveElement,
+    IntoElement, ParentElement, ScrollEvent, SpringAnimation, SpringConfig, Stateful, Styled, div,
+    ease_out_quint, hsla, point, px,
 };
 use std::time::Duration;
 
@@ -71,7 +71,9 @@ pub fn present_anchored_bottom_popover(
     is_closing: bool,
     el: Stateful<Div>,
 ) -> AnyElement {
-    let card = el.shadow(elevated_popover_shadow());
+    let card = el
+        .shadow(elevated_popover_shadow())
+        .on_scroll(|_: &ScrollEvent, _, cx| cx.stop_propagation());
     let animated = if is_closing {
         card.with_animation(
             anim_id,
@@ -142,6 +144,7 @@ pub fn animate_drawer_slide_state(
 ) -> AnyElement {
     let ms = if is_closing { 145 } else { 220 };
     el.shadow(elevated_popover_shadow())
+        .on_scroll(|_: &ScrollEvent, _, cx| cx.stop_propagation())
         .with_animation(
             anim_id,
             Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()),
@@ -173,6 +176,7 @@ pub fn animate_card_drop_state(
 ) -> AnyElement {
     let ms = if is_closing { 135 } else { 180 };
     el.shadow(elevated_popover_shadow())
+        .on_scroll(|_: &ScrollEvent, _, cx| cx.stop_propagation())
         .with_animation(
             anim_id,
             Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()),

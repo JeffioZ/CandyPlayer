@@ -47,6 +47,7 @@ pub fn with_vertical_scrollbar(
         .overflow_y_scroll()
         .track_scroll(handle)
         .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
+            cx.stop_propagation();
             cx.notify();
         }));
 
@@ -78,12 +79,19 @@ pub fn render_scrollbar_gutter(
         return None;
     }
     let bounds = handle.bounds();
-    let viewport_h = f32::from(bounds.size.height).max(120.0);
+    let raw_viewport_h = f32::from(bounds.size.height);
+    if raw_viewport_h <= 1.0 {
+        return None;
+    }
+    let viewport_h = raw_viewport_h.max(40.0);
     let total_h = (viewport_h + max_y).max(viewport_h + 1.0);
     let thumb_ratio = (viewport_h / total_h).clamp(0.12, 0.92);
     let scrolled_y = (-f32::from(handle.offset().y)).clamp(0.0, max_y);
     let scroll_ratio = (scrolled_y / max_y).clamp(0.0, 1.0);
-    let top_spacer_ratio = (scroll_ratio * (1.0 - thumb_ratio)).clamp(0.0, 0.88);
+    // Compute explicit pixel heights so max_h-only scroll containers never collapse relative % to min_h(24px).
+    let track_h = (viewport_h - 8.0).max(24.0);
+    let thumb_h = (track_h * thumb_ratio).clamp(24.0, track_h);
+    let top_spacer_px = ((track_h - thumb_h) * scroll_ratio).clamp(0.0, (track_h - thumb_h).max(0.0));
 
     let id: ElementId = gutter_id.into();
     let key = SharedString::from(format!("sb-{id:?}"));
@@ -91,14 +99,14 @@ pub fn render_scrollbar_gutter(
 
     let is_hovered = ctrl.hovered_scrollbar.as_ref() == Some(&key);
     let is_active = ctrl.active_scrollbar.as_ref() == Some(&key);
-    let is_hdr_dimmed = ctrl.tokens().is_hdr_dimmed;
+    let tokens = ctrl.tokens();
 
     let target = if is_active || is_hovered { 1.0f32 } else { 0.0f32 };
-    let (idle_color, hover_color, active_color) = if is_hdr_dimmed {
-        (rgba(0x9cb4e038), rgba(0xb4caf285), rgba(0x5e8be0c4))
-    } else {
-        (rgba(0xc7daff42), rgba(0xd4e4ff9e), rgba(0x6fa0ffdb))
-    };
+    let (idle_color, hover_color, active_color) = (
+        tokens.scrollbar_idle,
+        tokens.scrollbar_hover,
+        tokens.scrollbar_active,
+    );
     let target_color = if is_active { active_color } else { hover_color };
 
     let handle_for_down = handle.clone();
@@ -113,7 +121,7 @@ pub fn render_scrollbar_gutter(
             .id(id)
             .flex_shrink_0()
             .w(px(12.0))
-            .h_full()
+            .h(px(viewport_h))
             .py(px(4.0))
             .pr(px(3.0))
             .flex()
@@ -169,11 +177,10 @@ pub fn render_scrollbar_gutter(
                     cx.notify();
                 }
             }))
-            .child(div().w_full().h(gpui::relative(top_spacer_ratio)))
+            .child(div().w_full().h(px(top_spacer_px)))
             .child(
                 div()
-                    .h(gpui::relative(thumb_ratio))
-                    .min_h(px(24.0))
+                    .h(px(thumb_h))
                     .rounded(px(999.0))
                     .with_spring(anim_id, snappy_spring(target), move |el, v| {
                         let t = v.clamp(0.0, 1.0);

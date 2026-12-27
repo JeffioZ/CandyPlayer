@@ -23,12 +23,12 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
     DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DwmSetWindowAttribute,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateSolidBrush, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow,
+    ClientToScreen, CreateRectRgn, CreateSolidBrush, DeleteObject, GetMonitorInfoW,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE,
     LR_SHARED, LoadImageW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW,
     SM_CMONITORS, SM_CXBORDER, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYBORDER, SW_HIDE,
-    SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SW_RESTORE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowLongPtrW,
     SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_ENTERSIZEMOVE,
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCLBUTTONDOWN,
@@ -132,6 +132,8 @@ impl DualLayerHdrHost {
                 ui_hwnd, None, 0, 0, 0, 0,
                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
+            // Pre-size hidden `video_hwnd` to `ui_hwnd`'s exact client bounds so mpv never initializes a tiny 480x270 swapchain.
+            sync_video_underlay_to_ui(ui_hwnd);
         }
 
         Ok(Self { video_hwnd: video_hwnd.0 as isize, ui_hwnd: ui_hwnd_raw })
@@ -203,14 +205,26 @@ impl DualLayerHdrHost {
         sync_video_underlay_to_ui(ui);
     }
 
-    /// Transform `ui_hwnd` between the full player window and the frameless floating Mini Music Bar (`496px` wide),
-    /// hiding the main window border completely so ONLY the translucent mini capsules appear on desktop!
-    pub fn sync_mini_audio_window(&self, mini_active: bool, logical_w: f32, logical_h: f32) {
+    /// Transform `ui_hwnd` between the full player window and the frameless floating Mini Music Bar (`416x286` fixed canvas).
+    /// Keeping the OS window at a constant `416x286` while in Mini Mode and updating ONLY the Win32 `SetWindowRgn` clip
+    /// eliminates DXGI swapchain `ResizeBuffers` teardown completely -> ZERO flicker when toggling lyrics or playlist docks,
+    /// while keeping closed dock slots 100% click-through to desktop windows behind them!
+    pub fn sync_mini_audio_window(
+        &self,
+        mini_active: bool,
+        lyrics_open: bool,
+        playlist_open: bool,
+    ) {
         let ui = HWND(self.ui_hwnd as *mut c_void);
         let was_mini = AUDIO_MIN_SIZE_MODE.swap(mini_active, Ordering::AcqRel);
 
         unsafe {
             if mini_active {
+                let dpi = GetDpiForWindow(ui).max(96) as f32;
+                let scale = dpi / 96.0;
+                let total_w = (416.0 * scale).round() as i32;
+                let total_h = (286.0 * scale).round() as i32;
+
                 if !was_mini {
                     if IsZoomed(ui).as_bool() {
                         let _ = ShowWindow(ui, SW_RESTORE);
@@ -253,27 +267,43 @@ impl DualLayerHdrHost {
                         0,
                         SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                     );
+
+                    if GetWindowRect(ui, &mut wr).is_ok() {
+                        let cx = (wr.left + wr.right) / 2;
+                        let work = query_work_area_at(cx, wr.top.max(0));
+                        let left = (cx - total_w / 2)
+                            .clamp(work.left + 8, (work.right - total_w - 8).max(work.left));
+                        let top = (wr.top + ((wr.bottom - wr.top) - total_h) / 2)
+                            .clamp(work.top + 8, (work.bottom - total_h - 8).max(work.top));
+                        window_anim::schedule_outer_rect_resize(
+                            self.ui_hwnd,
+                            left,
+                            top,
+                            total_w,
+                            total_h,
+                            0,
+                        );
+                    }
                 }
 
-                let dpi = GetDpiForWindow(ui).max(96) as f32;
-                let scale = dpi / 96.0;
-                let total_w = (logical_w * scale).round() as i32;
-                let total_h = (logical_h * scale).round() as i32;
-                let mut wr = RECT::default();
-                if GetWindowRect(ui, &mut wr).is_ok() {
-                    let cx = (wr.left + wr.right) / 2;
-                    let work = query_work_area_at(cx, wr.top.max(0));
-                    let left = (cx - total_w / 2)
-                        .clamp(work.left + 8, (work.right - total_w - 8).max(work.left));
-                    let top = if !was_mini {
-                        (wr.top + ((wr.bottom - wr.top) - total_h) / 2)
-                            .clamp(work.top + 8, (work.bottom - total_h - 8).max(work.top))
-                    } else {
-                        wr.top.clamp(work.top + 4, (work.bottom - total_h - 4).max(work.top))
-                    };
-                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, left, top, total_w, total_h, 0);
+                // Clip Win32 hit/paint region to ONLY active capsules (no `WM_SIZE`, no DXGI swapchain resize, 0 flicker!).
+                let top_y = if lyrics_open {
+                    0
+                } else {
+                    (50.0 * scale).floor() as i32
+                };
+                let bot_y = if playlist_open {
+                    total_h
+                } else {
+                    (108.0 * scale).ceil() as i32
+                };
+                let rgn = CreateRectRgn(0, top_y, total_w, bot_y);
+                if SetWindowRgn(ui, Some(rgn), true) == 0 {
+                    let _ = DeleteObject(rgn.into());
                 }
             } else if was_mini {
+                // Restore full window region before returning to main player window.
+                let _ = SetWindowRgn(ui, None, true);
                 let saved_style = SAVED_MAIN_STYLE.load(Ordering::Relaxed);
                 if saved_style != 0 {
                     let _ = SetWindowLongW(ui, GWL_STYLE, saved_style as i32);
@@ -460,7 +490,7 @@ fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
     let want_visible = VIDEO_LAYER_VISIBLE.load(Ordering::Relaxed);
 
     unsafe {
-        if !want_visible || IsIconic(ui_hwnd).as_bool() || !IsWindowVisible(ui_hwnd).as_bool() {
+        if IsIconic(ui_hwnd).as_bool() || !IsWindowVisible(ui_hwnd).as_bool() {
             if IsWindowVisible(video_hwnd).as_bool() {
                 let _ = ShowWindow(video_hwnd, SW_HIDE);
             }
@@ -476,13 +506,28 @@ fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
         let mut top_left = POINT { x: 0, y: 0 };
         let _ = ClientToScreen(ui_hwnd, &mut top_left);
 
+        if !want_visible {
+            // Keep hidden `video_hwnd` pre-sized to exact client dimensions so first video frame opens full-size with zero top-left flash.
+            let _ = SetWindowPos(
+                video_hwnd,
+                None,
+                top_left.x,
+                top_left.y,
+                cw,
+                ch,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW,
+            );
+            return;
+        }
+
         // `Some(ui_hwnd)` places `video_hwnd` IMMEDIATELY BELOW `ui_hwnd` in Win32 Z-order!
         let _ = SetWindowPos(video_hwnd, Some(ui_hwnd), top_left.x, top_left.y, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
 
-/// Subtle 1px Mineral Cobalt slate border (`BGR: 0x0028_201A` / RGB `#1A2028`) for crisp hardware-antialiased Win11 rounded corners.
-pub const WINDOW_SUBTLE_BORDER_COLOR: u32 = 0x0028_201A;
+/// Subtle 1px Mineral Cobalt slate hairline (`BGR: 0x0038_2D26` / RGB `#262D38`) paired with Win11 native DWM shadow
+/// so dark video edges stay cleanly separated from dark desktop wallpapers without looking thick.
+pub const WINDOW_SUBTLE_BORDER_COLOR: u32 = 0x0038_2D26;
 
 /// Apply Win11 dark immersive border, rounded corners (`10px`), and optional DWM transient acrylic blur.
 pub fn apply_dark_rounded_chrome(hwnd_raw: isize, enable_transient_backdrop_blur: bool) {
@@ -587,21 +632,48 @@ unsafe extern "system" fn ui_master_subclass_proc(
     if msg == WM_MOVING && lparam.0 != 0 && EDGE_SNAP_ENABLED.load(Ordering::Relaxed) {
         let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
         let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
-        let cx = (rc.left + rc.right) / 2;
-        let cy = (rc.top + rc.bottom) / 2;
+        // Measure Win11 invisible DWM resize/shadow frame insets so magnetic snap aligns the TRUE visible video edge!
+        let (inset_l, inset_t, inset_r, inset_b) = unsafe {
+            let mut wr = RECT::default();
+            let mut ext = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_ok()
+                && DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    (&mut ext as *mut RECT).cast(),
+                    size_of::<RECT>() as u32,
+                )
+                .is_ok()
+            {
+                (
+                    (ext.left - wr.left).max(0),
+                    (ext.top - wr.top).max(0),
+                    (wr.right - ext.right).max(0),
+                    (wr.bottom - ext.bottom).max(0),
+                )
+            } else {
+                (0, 0, 0, 0)
+            }
+        };
+        let vis_l = rc.left + inset_l;
+        let vis_t = rc.top + inset_t;
+        let vis_r = rc.right - inset_r;
+        let vis_b = rc.bottom - inset_b;
+        let cx = (vis_l + vis_r) / 2;
+        let cy = (vis_t + vis_b) / 2;
         let work = query_work_area_at(cx, cy);
         let scale = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
-        let prev_x = LAST_MOVING_X.swap(rc.left, Ordering::Relaxed);
-        let prev_y = LAST_MOVING_Y.swap(rc.top, Ordering::Relaxed);
-        let dx = if prev_x == i32::MIN { 0 } else { rc.left - prev_x };
-        let dy = if prev_y == i32::MIN { 0 } else { rc.top - prev_y };
+        let prev_x = LAST_MOVING_X.swap(vis_l, Ordering::Relaxed);
+        let prev_y = LAST_MOVING_Y.swap(vis_t, Ordering::Relaxed);
+        let dx = if prev_x == i32::MIN { 0 } else { vis_l - prev_x };
+        let dy = if prev_y == i32::MIN { 0 } else { vis_t - prev_y };
         let has_adjacent_monitor = unsafe { GetSystemMetrics(SM_CMONITORS) > 1 };
         let snapped = compute_magnetic_snap(
             RectPx {
-                left: rc.left,
-                top: rc.top,
-                right: rc.right,
-                bottom: rc.bottom,
+                left: vis_l,
+                top: vis_t,
+                right: vis_r,
+                bottom: vis_b,
             },
             work,
             scale,
@@ -610,10 +682,10 @@ unsafe extern "system" fn ui_master_subclass_proc(
             has_adjacent_monitor,
             alt_down,
         );
-        rc.left = snapped.left;
-        rc.top = snapped.top;
-        rc.right = snapped.right;
-        rc.bottom = snapped.bottom;
+        rc.left = snapped.left - inset_l;
+        rc.top = snapped.top - inset_t;
+        rc.right = snapped.right + inset_r;
+        rc.bottom = snapped.bottom + inset_b;
     }
 
     let orig_raw = ORIG_UI_WNDPROC.load(Ordering::SeqCst);

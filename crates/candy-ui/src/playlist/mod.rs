@@ -6,7 +6,8 @@ pub mod menus;
 pub mod recent_groups;
 pub mod thumb_row;
 
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px, rgb, rgba};
+use crate::theme::tokens::ThemeTokens;
+use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
 /// Native GPUI drag-and-drop payload for single or multi-selected playlist reordering.
 #[derive(Clone, Debug)]
@@ -18,6 +19,7 @@ pub struct DragPlaylistPayload {
 /// Floating Mineral Cobalt capsule rendered under the cursor while dragging playlist items.
 pub struct DragPlaylistGhost {
     pub label: String,
+    pub tokens: ThemeTokens,
 }
 
 impl Render for DragPlaylistGhost {
@@ -28,14 +30,14 @@ impl Render for DragPlaylistGhost {
             .py(px(6.0))
             .rounded(px(9.0))
             .border_1()
-            .border_color(rgba(0x6fa0ff70))
-            .bg(rgba(0x1a1e26f2))
+            .border_color(self.tokens.focus_ring)
+            .bg(self.tokens.l3_modal)
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
             .text_size(px(12.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(rgb(0xeef1f6))
+            .text_color(self.tokens.fg_primary)
             .child(self.label.clone())
     }
 }

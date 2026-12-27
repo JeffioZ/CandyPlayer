@@ -5,7 +5,7 @@ use crate::components::button::secondary_button;
 use crate::components::motion::{
     animate_pane_reveal, compute_control_popover_left, present_anchored_bottom_popover,
 };
-use crate::components::pill_group::pill_group;
+use crate::components::pill_group::pill_tabs_full;
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::controller::ActivePopover;
 use crate::overlays::sub_tune_pane::{
@@ -150,11 +150,15 @@ pub fn render_sub_popover(
                             .rounded(px(5.0))
                             .border_1()
                             .border_color(if is_ext {
-                                rgba(0xf0b44c47)
+                                tokens.accent_hdr_border
                             } else {
                                 tokens.border_subtle
                             })
-                            .bg(tokens.control_fill)
+                            .bg(if is_ext {
+                                tokens.accent_hdr_bg
+                            } else {
+                                tokens.control_fill
+                            })
                             .text_size(px(10.0))
                             .text_color(if is_ext {
                                 tokens.accent_hdr
@@ -238,13 +242,15 @@ pub fn render_sub_popover(
     Some(present_anchored_bottom_popover(
         anim_id,
         left_px,
-        102.0,
+        88.0,
         ctrl.popover_sibling_switch,
         is_closing,
         div()
             .id("sub-popover")
             .w(px(372.0))
-            .p(px(14.0))
+            .px(px(14.0))
+            .pt(px(12.0))
+            .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
@@ -253,7 +259,7 @@ pub fn render_sub_popover(
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(pill_group(
+            .child(pill_tabs_full(
                 "sub-pop-tabs",
                 &[(false, "字幕"), (true, "字幕调节")],
                 tune_tab,

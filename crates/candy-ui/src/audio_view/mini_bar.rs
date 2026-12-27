@@ -10,13 +10,14 @@ use crate::controller::format_timecode;
 use candy_core::audio_meta::cover::CoverSource;
 use candy_core::state::LoopMode;
 use gpui::{
-    AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, ParentElement, Pixels, SharedString, Styled, StyledImage as _,
-    canvas, div, img, px, rgba,
+    Animation, AnimationExt as _, AnyElement, Bounds, Context, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, SharedString,
+    Styled, StyledImage as _, canvas, div, ease_out_quint, img, px, rgba,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Compute exact logical window `(width, height)` required for the currently active Mini Audio capsules.
 pub fn desired_mini_window_logical_size(lyrics_open: bool, playlist_open: bool) -> (f32, f32) {
@@ -63,65 +64,105 @@ pub fn render_mini_audio_bar(
         .flex()
         .flex_col()
         .items_center()
-        .justify_center()
+        .justify_start()
         .gap(px(6.0));
 
-    if ctrl.mini_lyrics_dock_open {
+    let now = std::time::Instant::now();
+    let lyrics_closing = !ctrl.mini_lyrics_dock_open
+        && ctrl.mini_lyrics_closing_until.is_some_and(|u| now < u);
+    let playlist_closing = !ctrl.mini_playlist_dock_open
+        && ctrl.mini_playlist_closing_until.is_some_and(|u| now < u);
+
+    if ctrl.mini_lyrics_dock_open || lyrics_closing {
         let has_real_lyrics = ctrl
             .current_lyrics
             .as_ref()
             .is_some_and(|d| !d.lines.is_empty());
+        let lrc_anim_id = SharedString::from(format!(
+            "mini-lyrics-dock-{}-{}",
+            if lyrics_closing { "out" } else { "in" },
+            ctrl.mini_lyrics_seq
+        ));
+        // Wrap in a fixed 44px relative slot so the inner slide animation never shifts `main_bar` below it!
         rig = rig.child(
             div()
-                .id("mini-lyrics-dock")
                 .w_full()
                 .h(px(44.0))
-                .px(px(14.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(tokens.border_glass)
-                .bg(tokens.l2_popover)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(1.0))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| {
-                        this.begin_native_drag();
-                    }),
-                )
+                .flex_shrink_0()
+                .relative()
                 .child(
                     div()
-                        .max_w_full()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.0))
-                        .font_weight(if has_real_lyrics {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
-                            gpui::FontWeight::NORMAL
-                        })
-                        .text_color(if has_real_lyrics {
-                            tokens.fg_primary
-                        } else {
-                            tokens.fg_muted
-                        })
-                        .child(curr_lyric),
-                )
-                .children((!next_lyric.is_empty()).then(|| {
-                    div()
-                        .max_w_full()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(10.5))
-                        .text_color(tokens.fg_muted)
-                        .child(next_lyric)
-                })),
+                        .id("mini-lyrics-dock")
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .h(px(44.0))
+                        .px(px(14.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(tokens.border_glass)
+                        .bg(tokens.l2_popover)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(1.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                this.begin_native_drag();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .max_w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.0))
+                                .font_weight(if has_real_lyrics {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .text_color(if has_real_lyrics {
+                                    tokens.fg_primary
+                                } else {
+                                    tokens.fg_muted
+                                })
+                                .child(curr_lyric),
+                        )
+                        .children((!next_lyric.is_empty()).then(|| {
+                            div()
+                                .max_w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(10.5))
+                                .text_color(tokens.fg_muted)
+                                .child(next_lyric)
+                        }))
+                        .with_animation(
+                            lrc_anim_id,
+                            Animation::new(Duration::from_millis(if lyrics_closing {
+                                145
+                            } else {
+                                165
+                            }))
+                            .with_easing(ease_out_quint()),
+                            move |el, t| {
+                                if lyrics_closing {
+                                    el.opacity((1.0 - t).max(0.0)).top(px(5.0 * t))
+                                } else {
+                                    el.opacity(t).top(px(5.0 * (1.0 - t)))
+                                }
+                            },
+                        ),
+                ),
         );
+    } else {
+        // Reserve fixed 44px upper slot (clipped click-through via Win32 SetWindowRgn) so `main_bar` stays pinned at y=52px.
+        rig = rig.child(div().w_full().h(px(44.0)).flex_shrink_0());
     }
 
     let dur = ctrl.snapshot.duration_sec;
@@ -223,7 +264,7 @@ pub fn render_mini_audio_bar(
                 .h(px(2.0))
                 .rounded(px(999.0))
                 .overflow_hidden()
-                .bg(rgba(0xffffff1a))
+                .bg(tokens.slider_track)
                 .child(
                     div()
                         .h_full()
@@ -404,7 +445,14 @@ pub fn render_mini_audio_bar(
                     ctrl.mini_lyrics_dock_open,
                     false,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.mini_lyrics_dock_open = !this.ctrl.mini_lyrics_dock_open;
+                        let next = !this.ctrl.mini_lyrics_dock_open;
+                        this.ctrl.mini_lyrics_dock_open = next;
+                        this.ctrl.mini_lyrics_seq = this.ctrl.mini_lyrics_seq.wrapping_add(1);
+                        this.ctrl.mini_lyrics_closing_until = if next {
+                            None
+                        } else {
+                            Some(std::time::Instant::now() + Duration::from_millis(145))
+                        };
                         cx.notify();
                     }),
                 ))
@@ -417,7 +465,14 @@ pub fn render_mini_audio_bar(
                     ctrl.mini_playlist_dock_open,
                     false,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.mini_playlist_dock_open = !this.ctrl.mini_playlist_dock_open;
+                        let next = !this.ctrl.mini_playlist_dock_open;
+                        this.ctrl.mini_playlist_dock_open = next;
+                        this.ctrl.mini_playlist_seq = this.ctrl.mini_playlist_seq.wrapping_add(1);
+                        this.ctrl.mini_playlist_closing_until = if next {
+                            None
+                        } else {
+                            Some(std::time::Instant::now() + Duration::from_millis(145))
+                        };
                         cx.notify();
                     }),
                 ))
@@ -439,7 +494,7 @@ pub fn render_mini_audio_bar(
 
     rig = rig.child(main_bar);
 
-    if ctrl.mini_playlist_dock_open {
+    if ctrl.mini_playlist_dock_open || playlist_closing {
         let active_path = ctrl
             .snapshot
             .media_path
@@ -454,7 +509,12 @@ pub fn render_mini_audio_bar(
             .flex_col()
             .gap(px(2.0));
 
-        for (i, item) in ctrl.playlist_items.iter().enumerate() {
+        for (i, item) in ctrl
+            .playlist_items
+            .iter()
+            .filter(|it| it.media_kind == candy_core::state::MediaKind::Audio)
+            .enumerate()
+        {
             let p = PathBuf::from(&item.path);
             let is_cur = item.path == active_path;
             let row_bg = if is_cur {
@@ -584,7 +644,27 @@ pub fn render_mini_audio_bar(
                             }),
                         )),
                 )
-                .child(div().flex_1().min_h(px(0.0)).child(scroll_list)),
+                .child(div().flex_1().min_h(px(0.0)).child(scroll_list))
+                .with_animation(
+                    SharedString::from(format!(
+                        "mini-playlist-dock-{}-{}",
+                        if playlist_closing { "out" } else { "in" },
+                        ctrl.mini_playlist_seq
+                    )),
+                    Animation::new(Duration::from_millis(if playlist_closing {
+                        145
+                    } else {
+                        180
+                    }))
+                    .with_easing(ease_out_quint()),
+                    move |el, t| {
+                        if playlist_closing {
+                            el.opacity((1.0 - t).max(0.0)).mt(px(-6.0 * t))
+                        } else {
+                            el.opacity(t).mt(px(-6.0 * (1.0 - t)))
+                        }
+                    },
+                ),
         );
     }
 

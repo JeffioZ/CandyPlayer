@@ -3,7 +3,7 @@
 
 use crate::audio_view::{
     album_stage::render_audio_album_stage,
-    mini_bar::{desired_mini_window_logical_size, render_mini_audio_bar},
+    mini_bar::render_mini_audio_bar,
 };
 use crate::child_window::{
     CHILD_CLOSE_ANIM_MS, ChildModalWindow, ChildWindowKind, build_child_window_options,
@@ -66,6 +66,10 @@ pub struct PlayerShell {
     pub child_windows: HashMap<ChildWindowKind, AnyWindowHandle>,
     pub opening_child_windows: HashSet<ChildWindowKind>,
     pub last_main_bounds: Option<Bounds<Pixels>>,
+    pub last_viewport_size: (f32, f32),
+    pub video_layer_shown_at: Option<Instant>,
+    pub video_frame_ready_at: Option<Instant>,
+    pub video_layer_hide_deadline: Option<Instant>,
     pub main_hwnd: Option<isize>,
 }
 
@@ -90,6 +94,10 @@ impl PlayerShell {
             child_windows: HashMap::new(),
             opening_child_windows: HashSet::new(),
             last_main_bounds: None,
+            last_viewport_size: (0.0, 0.0),
+            video_layer_shown_at: None,
+            video_frame_ready_at: None,
+            video_layer_hide_deadline: None,
             main_hwnd,
         };
         if initial_pin {
@@ -116,10 +124,7 @@ impl PlayerShell {
 
         // Restore OS cursor & close hover-only popups; Empty Welcome Stage keeps chrome resident (no startup flash-and-vanish!)
         self.ctrl.platform.set_cursor_visible(true);
-        self.ctrl.volume_hover_open = false;
-        self.ctrl.hovered_tooltip = None;
-        self.ctrl.timeline_hovered = false;
-        self.ctrl.timeline_hover_ratio = None;
+        self.clear_hover_transients();
         if self.ctrl.settings.general.stealth_mode && self.ctrl.active_popover.is_none() {
             self.ctrl.stealth_hidden = true;
         }
@@ -133,6 +138,13 @@ impl PlayerShell {
             self.ctrl.chrome_visible = false;
         }
         true
+    }
+
+    pub fn clear_hover_transients(&mut self) {
+        self.ctrl.hovered_tooltip = None;
+        self.ctrl.volume_hover_open = false;
+        self.ctrl.timeline_hovered = false;
+        self.ctrl.timeline_hover_ratio = None;
     }
 
     pub fn on_child_window_closed_by_os(&mut self, kind: ChildWindowKind) {
@@ -370,11 +382,57 @@ impl PlayerShell {
             && self.ctrl.last_pointer_activity.elapsed() >= Duration::from_millis(3600)
         {
             self.ctrl.chrome_visible = false;
+            self.ctrl.hovered_tooltip = None;
             self.ctrl.platform.set_cursor_visible(false);
             dirty = true;
         }
 
         let now = Instant::now();
+        if let Some(shown_at) = self.video_layer_shown_at
+            && shown_at.elapsed() < Duration::from_millis(1250)
+            && self
+                .video_frame_ready_at
+                .is_none_or(|t| t.elapsed() < Duration::from_millis(80))
+        {
+            dirty = true;
+        }
+        if let Some(deadline) = self.video_layer_hide_deadline {
+            if now >= deadline {
+                self.video_layer_hide_deadline = None;
+                #[cfg(target_os = "windows")]
+                if let Some(host) = self.hdr_host {
+                    host.set_video_layer_active(false);
+                }
+                dirty = true;
+            } else {
+                dirty = true;
+            }
+        }
+        if let Some(u) = self.ctrl.mini_lyrics_closing_until {
+            if now >= u {
+                self.ctrl.mini_lyrics_closing_until = None;
+            }
+            dirty = true;
+        }
+        if let Some(u) = self.ctrl.mini_playlist_closing_until {
+            if now >= u {
+                self.ctrl.mini_playlist_closing_until = None;
+            }
+            dirty = true;
+        }
+        if self.ctrl.timeline_hovered
+            && self.ctrl.settings.playback.scrub_thumbnails
+            && self.ctrl.snapshot.media_kind == MediaKind::Video
+            && !self.ctrl.snapshot.audio_only_mode
+            && self.ctrl.snapshot.duration_sec > 1.0
+            && self.ctrl.scrub_thumb.is_none()
+            && self.ctrl.scrub_thumb_pending_bucket.is_none()
+            && let Some(ratio) = self.ctrl.timeline_hover_ratio
+        {
+            let hover_sec = f64::from(ratio) * self.ctrl.snapshot.duration_sec;
+            let bucket = ((hover_sec / 2.0).floor() as u32) * 2;
+            self.request_scrub_thumbnail_async(bucket, cx);
+        }
         if let Some(t) = self.ctrl.status_hud.as_ref() {
             if now >= t.expires_at {
                 self.ctrl.status_hud = None;
@@ -557,24 +615,35 @@ impl PlayerShell {
         }
         self.ctrl.scrub_thumb_pending_bucket = Some(bucket_sec);
         let key_clone = key.clone();
+        let src_check = src.clone();
+        let cache = self.ctrl.cache.clone();
         cx.spawn(async move |weak, cx| {
             let img = cx
                 .background_executor()
-                .spawn(async move { extract_scrub_frame_render_image(&src, bucket_sec) })
+                .spawn(async move { extract_scrub_frame_render_image(&src, bucket_sec, &cache) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.ctrl.scrub_thumb_pending_bucket == Some(bucket_sec) {
                     this.ctrl.scrub_thumb_pending_bucket = None;
                 }
                 if let Some(frame) = img {
-                    if this.ctrl.scrub_thumb_cache.len() >= 24 {
-                        this.ctrl.scrub_thumb_cache.clear();
+                    if this.ctrl.scrub_thumb_cache.len() >= 180 {
+                        let cur_file = key_clone.0.clone();
+                        this.ctrl
+                            .scrub_thumb_cache
+                            .retain(|(path, _), _| path == &cur_file);
+                        if this.ctrl.scrub_thumb_cache.len() >= 180 {
+                            this.ctrl.scrub_thumb_cache.clear();
+                        }
                     }
                     this.ctrl
                         .scrub_thumb_cache
                         .insert(key_clone, std::sync::Arc::clone(&frame));
-                    this.ctrl.scrub_thumb = Some((bucket_sec, frame));
-                    cx.notify();
+                    // Only apply to live preview if the user is still on the same video file.
+                    if this.ctrl.snapshot.media_path.as_ref() == Some(&src_check) {
+                        this.ctrl.scrub_thumb = Some((bucket_sec, frame));
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -698,7 +767,19 @@ fn rgba_to_render_image(mut rgba_img: image::RgbaImage) -> Option<std::sync::Arc
 fn extract_scrub_frame_render_image(
     src: &std::path::Path,
     bucket_sec: u32,
+    cache: &candy_core::cache::lru_cache::DiskLruCache,
 ) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let key = candy_core::cache::lru_cache::DiskLruCache::make_key(
+        "scrub",
+        src,
+        &format!("{bucket_sec}s.jpg"),
+    );
+    if let Some(bytes) = cache.get(&key)
+        && let Ok(dyn_img) = image::load_from_memory(&bytes)
+    {
+        return rgba_to_render_image(dyn_img.to_rgba8());
+    }
+
     let tmp = std::env::temp_dir().join(format!(
         "candy_scrub_{}_{bucket_sec}.jpg",
         std::process::id()
@@ -733,9 +814,12 @@ fn extract_scrub_frame_render_image(
         let _ = std::fs::remove_file(&tmp);
         return None;
     }
-    let out = image::open(&tmp)
-        .ok()
-        .and_then(|dyn_img| rgba_to_render_image(dyn_img.to_rgba8()));
+    let out = std::fs::read(&tmp).ok().and_then(|bytes| {
+        let _ = cache.put(&key, &bytes);
+        image::load_from_memory(&bytes)
+            .ok()
+            .and_then(|dyn_img| rgba_to_render_image(dyn_img.to_rgba8()))
+    });
     let _ = std::fs::remove_file(&tmp);
     out
 }
@@ -770,37 +854,85 @@ impl Render for PlayerShell {
         let vp = window.viewport_size();
         let win_w = f32::from(vp.width).max(320.0);
         let win_h = f32::from(vp.height).max(200.0);
+        if (self.last_viewport_size.0 - win_w).abs() > 1.0
+            || (self.last_viewport_size.1 - win_h).abs() > 1.0
+        {
+            if self.last_viewport_size.0 > 0.0 {
+                self.clear_hover_transients();
+            }
+            self.last_viewport_size = (win_w, win_h);
+        }
         let tokens = self.ctrl.tokens();
         let kind = self.ctrl.snapshot.media_kind;
         let is_audio_stage = kind == MediaKind::Audio || self.ctrl.snapshot.audio_only_mode;
         let mini_active = self.ctrl.snapshot.mini_audio_mode && is_audio_stage;
-        let video_underlay_active = kind == MediaKind::Video
+        let want_video_underlay = kind == MediaKind::Video
             && !is_audio_stage
             && self.ctrl.engine.is_live_mpv()
             && !self.ctrl.boss_hidden
             && !self.ctrl.stealth_hidden;
 
-        let cur_mini_geom = (
-            mini_active,
-            self.ctrl.mini_lyrics_dock_open,
-            self.ctrl.mini_playlist_dock_open,
-        );
+        let now_mini = Instant::now();
+        let mini_lrc_vis = self.ctrl.mini_lyrics_dock_open
+            || self
+                .ctrl
+                .mini_lyrics_closing_until
+                .is_some_and(|u| now_mini < u);
+        let mini_pl_vis = self.ctrl.mini_playlist_dock_open
+            || self
+                .ctrl
+                .mini_playlist_closing_until
+                .is_some_and(|u| now_mini < u);
+        let cur_mini_geom = (mini_active, mini_lrc_vis, mini_pl_vis);
         if self.last_mini_geom != cur_mini_geom {
             self.last_mini_geom = cur_mini_geom;
             #[cfg(target_os = "windows")]
             if let Some(host) = self.hdr_host {
-                let (mw, mh) = desired_mini_window_logical_size(
-                    self.ctrl.mini_lyrics_dock_open,
-                    self.ctrl.mini_playlist_dock_open,
-                );
-                host.sync_mini_audio_window(mini_active, mw, mh);
+                host.sync_mini_audio_window(mini_active, mini_lrc_vis, mini_pl_vis);
             }
         }
 
-        #[cfg(target_os = "windows")]
-        if let Some(host) = self.hdr_host {
-            host.set_video_layer_active(video_underlay_active);
+        // Two-phase dual-layer handoff so `ui_hwnd` transparent + unpresented `video_hwnd` NEVER overlap:
+        // - Entering Video (from Stop/Empty/Audio) or switching Video: show `video_hwnd` FIRST while keeping
+        //   `ui_hwnd` opaque (`l0_stage`) until mpv reports live `video_source_size` (VO configured) + 60ms
+        //   for Frame 1 D3D11 Flip presentation (with a 1.2s safety fallback), eliminating random desktop bleed-through!
+        // - Leaving Video (to Audio/Empty): paint `ui_hwnd` opaque FIRST and defer hiding `video_hwnd` by 45ms.
+        if want_video_underlay {
+            self.video_layer_hide_deadline = None;
+            if self.video_layer_shown_at.is_none() {
+                self.video_layer_shown_at = Some(Instant::now());
+                self.video_frame_ready_at = None;
+                #[cfg(target_os = "windows")]
+                if let Some(host) = self.hdr_host {
+                    host.set_video_layer_active(true);
+                }
+            }
+            let has_live_video_dims =
+                self.ctrl.video_source_size.0 > 0 && self.ctrl.video_source_size.1 > 0;
+            if has_live_video_dims {
+                if self.video_frame_ready_at.is_none() {
+                    self.video_frame_ready_at = Some(Instant::now());
+                }
+            } else {
+                self.video_frame_ready_at = None;
+            }
+        } else if self.video_layer_shown_at.take().is_some() {
+            self.video_frame_ready_at = None;
+            self.video_layer_hide_deadline = Some(Instant::now() + Duration::from_millis(45));
         }
+
+        let video_underlay_active = want_video_underlay
+            && !self.ctrl.snapshot.is_loading
+            && self
+                .video_layer_shown_at
+                .is_some_and(|t| {
+                    let shown_ms = t.elapsed();
+                    (shown_ms >= Duration::from_millis(60)
+                        && self
+                            .video_frame_ready_at
+                            .is_some_and(|r| r.elapsed() >= Duration::from_millis(60)))
+                        || shown_ms >= Duration::from_millis(1200)
+                });
 
         #[cfg(target_os = "windows")]
         let close_opacity = window_anim::close_fade_progress().map_or(1.0, |p| (1.0 - p).clamp(0.0, 1.0));
@@ -1037,14 +1169,14 @@ impl Render for PlayerShell {
             ),
         );
 
-        // Right-edge Playlist Ear Handle (`‹` 22x56px glass tab from `proto/styles.css` `.pl-ear-btn`)
+        // Right-edge Playlist Ear Handle (`‹` balanced 20x50px translucent cinema tab)
         if self.ctrl.active_popover != Some(ActivePopover::Playlist) {
             let ear = div()
                 .id("playlist-edge-ear")
                 .absolute()
-                .top(px((win_h * 0.5 - 28.0).max(60.0)))
-                .w(px(22.0)).h(px(56.0)).rounded_l(px(10.0))
-                .border_1().border_r_0().border_color(tokens.border_glass).bg(tokens.l1_chrome)
+                .top(px((win_h * 0.5 - 25.0).max(52.0)))
+                .w(px(20.0)).h(px(50.0)).rounded_l(px(9.0))
+                .border_1().border_r_0().border_color(tokens.border_subtle).bg(tokens.l1_chrome)
                 .flex().items_center().justify_center()
                 .text_size(px(12.0)).text_color(tokens.fg_secondary).cursor_pointer()
                 .hover(|s| s.bg(tokens.l2_popover).text_color(tokens.fg_primary))
@@ -1055,7 +1187,7 @@ impl Render for PlayerShell {
                 }))
                 .child("‹")
                 .with_spring("chrome-ear-spring", soft_chrome_spring(chrome_target), |el, v| {
-                    el.right(px(if v <= 0.015 { -40.0 } else { -8.0 * (1.0 - v) })).opacity(v)
+                    el.right(px(if v <= 0.015 { -40.0 } else { -8.0 * (1.0 - v) })).opacity(v * 0.85)
                 });
             root = root.child(ear);
         }
@@ -1146,7 +1278,8 @@ impl Render for PlayerShell {
         ));
 
         // Floating positioned & animated tooltip anchored directly to the hovered button's painted bounds
-        let allow_tip = self.ctrl.context_menu_pos.is_none()
+        let allow_tip = self.ctrl.chrome_visible
+            && self.ctrl.context_menu_pos.is_none()
             && self.ctrl.playlist_row_menu.is_none()
             && self.ctrl.timeline_menu.is_none()
             && (self.ctrl.active_popover.is_none()
@@ -1159,7 +1292,8 @@ impl Render for PlayerShell {
             );
             let char_count = tip.label.chars().count() as f32;
             let kbd_w = tip.shortcut.as_ref().map_or(0.0, |s| s.len() as f32 * 7.0 + 20.0);
-            let est_w = (char_count * 12.0 + kbd_w + 26.0).clamp(56.0, 260.0);
+            let max_est = if tip.shortcut.is_none() { 360.0 } else { 260.0 };
+            let est_w = (char_count * 12.0 + kbd_w + 26.0).clamp(56.0, max_est);
             let cx_pos = tip.anchor_x.unwrap_or(win_w * 0.5);
             let left_px = (cx_pos - est_w * 0.5).clamp(12.0, (win_w - est_w - 12.0).max(12.0));
             let top_px = match (tip.anchor_y, tip.below) {

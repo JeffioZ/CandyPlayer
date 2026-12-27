@@ -14,13 +14,35 @@ pub fn pill_group<T: Copy + PartialEq + 'static>(
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    pill_group_optional(group_id, options, Some(selected), tokens, on_select)
+    pill_group_inner(group_id, options, Some(selected), false, tokens, on_select)
+}
+
+/// Full-width equal-split segmented tab bar (`flex_1` items filling 100% of popover header width).
+pub fn pill_tabs_full<T: Copy + PartialEq + 'static>(
+    group_id: &'static str,
+    options: &[(T, &'static str)],
+    selected: T,
+    tokens: ThemeTokens,
+    on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    pill_group_inner(group_id, options, Some(selected), true, tokens, on_select)
 }
 
 pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
     group_id: &'static str,
     options: &[(T, &'static str)],
     selected: Option<T>,
+    tokens: ThemeTokens,
+    on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    pill_group_inner(group_id, options, selected, false, tokens, on_select)
+}
+
+fn pill_group_inner<T: Copy + PartialEq + 'static>(
+    group_id: &'static str,
+    options: &[(T, &'static str)],
+    selected: Option<T>,
+    full_width: bool,
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -34,6 +56,9 @@ pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
         .flex()
         .items_center()
         .gap(px(2.0));
+    if full_width {
+        track = track.w_full();
+    }
 
     for (idx, (val, label)) in options.iter().copied().enumerate() {
         let is_sel = selected == Some(val);
@@ -55,9 +80,9 @@ pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
         let handler = Rc::clone(&cb);
         let item_id: ElementId = SharedString::from(format!("{group_id}-{idx}")).into();
 
-        let item = div()
+        let mut item = div()
             .id(item_id)
-            .h(px(24.0))
+            .h(px(if full_width { 26.0 } else { 24.0 }))
             .px(px(10.0))
             .rounded(px(6.5))
             .bg(bg)
@@ -79,6 +104,9 @@ pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
                 handler(&val, win, cx);
             })
             .child(label);
+        if full_width {
+            item = item.flex_1();
+        }
 
         track = track.child(item);
     }

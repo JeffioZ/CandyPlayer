@@ -8,7 +8,7 @@ use candy_core::config::keymaps::KeymapPreset;
 use candy_core::config::settings::{MouseClickAction, MouseWheelAction};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px, rgba,
+    Styled, div, px,
 };
 
 pub fn render_tab_hotkeys(
@@ -189,7 +189,7 @@ pub fn render_tab_hotkeys(
                 tokens.border_control
             })
             .bg(if is_recording {
-                rgba(0xf0b44c29)
+                tokens.accent_hdr_bg
             } else {
                 tokens.control_fill
             })
@@ -226,7 +226,7 @@ pub fn render_tab_hotkeys(
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(tokens.accent_hdr)
-                .bg(rgba(0xf0b44c1f))
+                .bg(tokens.accent_hdr_bg)
                 .text_size(px(12.0))
                 .text_color(tokens.accent_hdr)
                 .child(conflict.clone()),

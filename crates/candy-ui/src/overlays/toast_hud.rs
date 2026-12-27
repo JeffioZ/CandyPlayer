@@ -28,7 +28,7 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
     let target_top_y = if shell.ctrl.specs_card_open && format_osd_active {
         118.0
     } else if shell.ctrl.chrome_visible {
-        54.0
+        48.0
     } else {
         18.0
     };
@@ -158,7 +158,7 @@ pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
     Some(
         div()
             .absolute()
-            .top(px(58.0))
+            .top(px(48.0))
             .left_0()
             .right_0()
             .flex()

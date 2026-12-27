@@ -51,7 +51,7 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
 
     let mut plaque = div()
         .absolute()
-        .top(px(58.0))
+        .top(px(48.0))
         .right(px(22.0))
         .h(px(48.0))
         .px(px(14.0))

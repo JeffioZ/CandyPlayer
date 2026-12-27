@@ -1,6 +1,6 @@
 //! Unified multi-state buttons aligned 1:1 with `DESIGN.md` Section 二 & CandyKit `pin_toggle_icon_btn`.
 
-use crate::components::svg_icon::{IconKind, render_icon};
+use crate::components::svg_icon::{IconKind, render_icon_hoverable};
 use crate::theme::tokens::{FONT_SM, RADIUS_SM, ThemeTokens};
 use gpui::{
     AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -83,6 +83,42 @@ pub fn secondary_button(
     el.into_any_element()
 }
 
+/// Secondary destructive button (e.g. "移除" in error recovery card — uses `accent_danger` text).
+pub fn secondary_danger_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    tokens: ThemeTokens,
+    disabled: bool,
+    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let mut el = div()
+        .id(id)
+        .h(px(30.0))
+        .px(px(12.0))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(tokens.border_control)
+        .bg(tokens.control_fill)
+        .text_color(tokens.accent_danger)
+        .text_size(px(FONT_SM))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(label.into());
+
+    if disabled {
+        el = el.opacity(0.38);
+    } else {
+        el = el
+            .cursor_pointer()
+            .hover(|s| s.bg(tokens.control_hover))
+            .active(|s| s.bg(tokens.control_pressed))
+            .on_mouse_down(MouseButton::Left, on_click);
+    }
+    el.into_any_element()
+}
+
 /// Fixed-slot (`32x32` or custom) pure icon button with active highlight support.
 #[allow(clippy::too_many_arguments)]
 pub fn icon_button(
@@ -95,6 +131,8 @@ pub fn icon_button(
     disabled: bool,
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let elem_id: ElementId = id.into();
+    let group_name = SharedString::from(format!("ibtn-{elem_id:?}"));
     let bg = if is_active {
         tokens.pin_active_bg
     } else {
@@ -103,11 +141,13 @@ pub fn icon_button(
     let fg = if is_active {
         tokens.accent_primary_hover
     } else {
-        tokens.fg_primary
+        tokens.fg_icon
     };
+    let hover_fg = (!disabled && !is_active).then_some(tokens.fg_icon_hover);
 
     let mut el = div()
-        .id(id)
+        .id(elem_id)
+        .group(group_name.clone())
         .w(px(box_px))
         .h(px(box_px))
         .rounded(px(8.0))
@@ -115,7 +155,7 @@ pub fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .child(render_icon(icon, icon_px, fg));
+        .child(render_icon_hoverable(icon, icon_px, fg, hover_fg, group_name));
 
     if disabled {
         el = el.opacity(0.32);
@@ -136,6 +176,8 @@ pub fn pin_toggle_icon_btn(
     tokens: ThemeTokens,
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let elem_id: ElementId = id.into();
+    let group_name = SharedString::from(format!("pbtn-{elem_id:?}"));
     let icon = if pinned { IconKind::PinOff } else { IconKind::Pin };
     let bg = if pinned {
         tokens.pin_active_bg
@@ -145,11 +187,13 @@ pub fn pin_toggle_icon_btn(
     let fg = if pinned {
         tokens.pin_active_fg
     } else {
-        tokens.fg_secondary
+        tokens.fg_icon
     };
+    let hover_fg = (!pinned).then_some(tokens.fg_icon_hover);
 
     div()
-        .id(id)
+        .id(elem_id)
+        .group(group_name.clone())
         .w(px(30.0))
         .h(px(30.0))
         .rounded(px(8.0))
@@ -159,7 +203,8 @@ pub fn pin_toggle_icon_btn(
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(tokens.icon_hover))
+        .active(|s| s.bg(tokens.control_hover))
         .on_mouse_down(MouseButton::Left, on_click)
-        .child(render_icon(icon, 15.0, fg))
+        .child(render_icon_hoverable(icon, 15.0, fg, hover_fg, group_name))
         .into_any_element()
 }

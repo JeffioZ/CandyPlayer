@@ -2,11 +2,11 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::motion::animate_popover_rise;
-use crate::components::svg_icon::{IconKind, render_icon};
+use crate::components::svg_icon::{IconKind, render_icon_hoverable};
 use gpui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, canvas, div,
-    px, rgba,
+    px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -54,8 +54,17 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
             cx.notify();
         }));
 
+    let icon_color = if muted {
+        tokens.fg_muted
+    } else if is_boost {
+        tokens.accent_hdr
+    } else {
+        tokens.fg_icon
+    };
+    let hover_color = (!muted && !is_boost).then_some(tokens.fg_icon_hover);
     let mut trigger = div()
         .id("volume-mute-btn")
+        .group("volume-mute-btn")
         .w(px(32.0))
         .h(px(32.0))
         .rounded(px(8.0))
@@ -64,6 +73,7 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(tokens.icon_hover))
+        .active(|s| s.bg(tokens.control_hover))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -78,16 +88,12 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
             this.ctrl.adjust_volume(step, true);
             cx.notify();
         }))
-        .child(render_icon(
+        .child(render_icon_hoverable(
             icon,
             16.0,
-            if muted {
-                tokens.accent_danger
-            } else if is_boost {
-                tokens.accent_hdr
-            } else {
-                tokens.fg_primary
-            },
+            icon_color,
+            hover_color,
+            "volume-mute-btn",
         ));
 
     if is_boost {
@@ -211,7 +217,7 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
                             .w(px(6.0))
                             .h_full()
                             .rounded(px(999.0))
-                            .bg(rgba(0xc7daff2e))
+                            .bg(tokens.slider_track)
                             .flex()
                             .flex_col()
                             .justify_end()

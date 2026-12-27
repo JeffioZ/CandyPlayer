@@ -122,13 +122,22 @@ pub fn render_playlist_drawer(
                     } else {
                         42.0f32
                     };
-                    let scroll_top =
+                    let raw_scroll_top =
                         (-f32::from(ctrl.scrolls.playlist_queue.offset().y)).max(0.0);
                     let viewport_h =
-                        f32::from(ctrl.scrolls.playlist_queue.bounds().size.height).max(480.0);
+                        f32::from(ctrl.scrolls.playlist_queue.bounds().size.height).max(320.0);
+                    let total_content_h = (total_filtered as f32) * row_stride;
+                    let max_scroll = (total_content_h - viewport_h).max(0.0);
+                    let scroll_top = raw_scroll_top.clamp(0.0, max_scroll);
+                    if raw_scroll_top > max_scroll + 1.0 {
+                        ctrl.scrolls
+                            .playlist_queue
+                            .set_offset(gpui::point(px(0.0), px(-scroll_top)));
+                    }
                     let overscan = 5usize;
-                    let start_idx =
-                        ((scroll_top / row_stride).floor() as usize).saturating_sub(overscan);
+                    let start_idx = ((scroll_top / row_stride).floor() as usize)
+                        .saturating_sub(overscan)
+                        .min(total_filtered);
                     let visible_count =
                         (viewport_h / row_stride).ceil() as usize + overscan * 2 + 2;
                     let end_idx = (start_idx + visible_count).min(total_filtered);
@@ -664,8 +673,8 @@ pub fn render_playlist_drawer(
             .id("playlist-drawer")
             .absolute()
             .right(px(16.0))
-            .top(px(56.0))
-            .bottom(px(104.0))
+            .top(px(48.0))
+            .bottom(px(90.0))
             .w(px(338.0))
             .min_h(px(360.0))
             .p(px(12.0))
@@ -714,6 +723,10 @@ pub fn render_playlist_drawer(
                         cx.listener(|this, &tab, _, cx| {
                             this.ctrl.playlist_tab = tab;
                             this.ctrl.playlist_loop_menu_open = false;
+                            this.ctrl
+                                .scrolls
+                                .playlist_queue
+                                .set_offset(gpui::point(px(0.0), px(0.0)));
                             if tab == PlaylistTab::Recent {
                                 this.ctrl.refresh_recent_groups_if_dirty();
                             }

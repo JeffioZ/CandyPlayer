@@ -1,7 +1,8 @@
 //! Embedded vector SVGs: Candy V3-B Brand Mark, Lucide 1.5px stroke icons, Format Certification badges, and Vinyl fallback.
 
 use gpui::{
-    ImageSource, IntoElement, Pixels, RenderImage, Rgba, Styled, img, px, svg, swap_rgba_pa_to_bgra,
+    ImageSource, InteractiveElement, IntoElement, Pixels, RenderImage, Rgba, SharedString, Styled,
+    img, px, svg, swap_rgba_pa_to_bgra,
 };
 use image::{Frame, ImageBuffer};
 use smallvec::SmallVec;
@@ -148,6 +149,26 @@ pub fn render_icon(kind: IconKind, size_px: f32, color: Rgba) -> impl IntoElemen
         .data(kind.svg_bytes())
         .size(Pixels::from(size_px))
         .text_color(color)
+}
+
+/// Renders an SVG icon with explicit resting color and group-hover highlight color.
+/// (In GPUI, `svg()` reads `style.text.color` directly rather than inheriting parent `div` text color.)
+pub fn render_icon_hoverable(
+    kind: IconKind,
+    size_px: f32,
+    color: Rgba,
+    hover_color: Option<Rgba>,
+    group_name: impl Into<SharedString>,
+) -> impl IntoElement {
+    let el = svg()
+        .data(kind.svg_bytes())
+        .size(Pixels::from(size_px))
+        .text_color(color);
+    if let Some(hc) = hover_color {
+        el.group_hover(group_name, move |s| s.text_color(hc))
+    } else {
+        el
+    }
 }
 
 pub fn render_brand_logo(size_px: f32) -> impl IntoElement {

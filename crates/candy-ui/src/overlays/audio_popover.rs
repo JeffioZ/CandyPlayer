@@ -5,7 +5,7 @@ use crate::components::button::secondary_button;
 use crate::components::motion::{
     animate_pane_reveal, compute_control_popover_left, present_anchored_bottom_popover,
 };
-use crate::components::pill_group::pill_group;
+use crate::components::pill_group::{pill_group, pill_tabs_full};
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::components::switch::toggle_switch;
 use crate::controller::ActivePopover;
@@ -120,12 +120,12 @@ pub fn render_audio_popover(
                                 .rounded(px(5.0))
                                 .border_1()
                                 .border_color(if is_ext {
-                                    rgba(0xf0b44c47)
+                                    tokens.accent_hdr_border
                                 } else {
                                     tokens.border_subtle
                                 })
                                 .bg(if is_ext {
-                                    rgba(0xf0b44c18)
+                                    tokens.accent_hdr_bg
                                 } else {
                                     tokens.control_fill
                                 })
@@ -266,7 +266,7 @@ pub fn render_audio_popover(
                                 .h(px(22.0))
                                 .rounded(px(5.0))
                                 .bg(if delay != 0 {
-                                    rgba(0xf0b44c1a)
+                                    tokens.accent_hdr_bg
                                 } else {
                                     rgba(0x00000000)
                                 })
@@ -379,13 +379,15 @@ pub fn render_audio_popover(
     Some(present_anchored_bottom_popover(
         anim_id,
         left_px,
-        102.0,
+        88.0,
         ctrl.popover_sibling_switch,
         is_closing,
         div()
             .id("audio-popover")
             .w(px(372.0))
-            .p(px(14.0))
+            .px(px(14.0))
+            .pt(px(12.0))
+            .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
@@ -394,7 +396,7 @@ pub fn render_audio_popover(
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(pill_group(
+            .child(pill_tabs_full(
                 "audio-pop-tabs",
                 &[(false, "音轨"), (true, "声音调节")],
                 tune_tab,
@@ -425,7 +427,7 @@ fn adj_row(
         .w_full()
         .py(px(4.0))
         .border_b_1()
-        .border_color(rgba(0xffffff0e))
+        .border_color(tokens.row_divider)
         .flex()
         .items_center()
         .justify_between()

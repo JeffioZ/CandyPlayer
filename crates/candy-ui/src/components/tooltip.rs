@@ -8,19 +8,36 @@ pub fn tooltip_pill(
     shortcut: Option<SharedString>,
     tokens: ThemeTokens,
 ) -> AnyElement {
+    let label_str: SharedString = label.into();
+    let is_long_text = shortcut.is_none() && label_str.chars().count() > 24;
     let mut row = div()
-        .px(px(10.0))
-        .py(px(5.0))
+        .px(px(9.0))
         .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(tokens.border_modal)
         .bg(tokens.l3_modal)
         .flex()
         .items_center()
-        .gap(px(7.0))
-        .text_size(px(FONT_SM))
-        .text_color(tokens.fg_primary)
-        .child(label.into());
+        .gap(px(6.0));
+
+    if is_long_text {
+        row = row.max_w(px(360.0)).py(px(5.0)).child(
+            div()
+                .text_size(px(FONT_SM))
+                .line_height(px(16.0))
+                .text_color(tokens.fg_primary)
+                .child(label_str),
+        );
+    } else {
+        row = row.h(px(26.0)).child(
+            div()
+                .text_size(px(FONT_SM))
+                .line_height(px(14.0))
+                .pb(px(0.5))
+                .text_color(tokens.fg_primary)
+                .child(label_str),
+        );
+    }
 
     if let Some(kbd) = shortcut {
         row = row.child(kbd_badge(kbd, tokens));
@@ -30,8 +47,8 @@ pub fn tooltip_pill(
 
 pub fn kbd_badge(text: impl Into<SharedString>, tokens: ThemeTokens) -> AnyElement {
     div()
-        .h(px(18.0))
-        .min_w(px(18.0))
+        .h(px(17.0))
+        .min_w(px(17.0))
         .px(px(5.0))
         .rounded(px(4.0))
         .border_1()
@@ -40,10 +57,13 @@ pub fn kbd_badge(text: impl Into<SharedString>, tokens: ThemeTokens) -> AnyEleme
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(FONT_MICRO))
-        .line_height(px(11.0))
-        .text_color(tokens.fg_muted)
-        .child(text.into())
+        .child(
+            div()
+                .text_size(px(FONT_MICRO))
+                .line_height(px(12.0))
+                .text_color(tokens.fg_muted)
+                .child(text.into()),
+        )
         .into_any_element()
 }
 

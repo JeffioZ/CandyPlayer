@@ -55,7 +55,7 @@ pub struct InteractiveBoundsCache {
 pub struct ActiveTooltip {
     pub label: String,
     pub shortcut: Option<String>,
-    pub anchor_id: &'static str,
+    pub anchor_id: gpui::SharedString,
     pub anchor_x: Option<f32>,
     pub anchor_y: Option<f32>,
     pub below: bool,
@@ -199,6 +199,10 @@ pub struct AppController {
     pub open_child_windows: HashSet<ChildWindowKind>,
     pub pending_focus_child: Option<ChildWindowKind>,
     pub closing_specs_until: Option<Instant>,
+    pub mini_lyrics_closing_until: Option<Instant>,
+    pub mini_playlist_closing_until: Option<Instant>,
+    pub mini_lyrics_seq: u32,
+    pub mini_playlist_seq: u32,
     pub popover_sibling_switch: bool,
     pub popover_seq: u32,
     pub window_scale_preset: Option<u8>,
@@ -289,7 +293,15 @@ impl AppController {
     ) -> Self {
         let i18n = I18nDict::load(settings.general.language);
         let playlist_repo = PlaylistRepo::new(db.clone());
-        let playlist_items = playlist_repo.list_all().unwrap_or_default();
+        let mut playlist_items = playlist_repo.list_all().unwrap_or_default();
+        let before_len = playlist_items.len();
+        playlist_items.retain(|item| {
+            !(item.origin == candy_core::state::MediaOrigin::Local
+                && std::path::Path::new(&item.path).is_dir())
+        });
+        if playlist_items.len() != before_len {
+            let _ = playlist_repo.replace_all(&playlist_items);
+        }
         let snapshot = PlaybackSnapshot {
             volume_percent: u16::from(settings.playback.volume_percent),
             ..Default::default()
@@ -350,6 +362,10 @@ impl AppController {
             open_child_windows: HashSet::new(),
             pending_focus_child: None,
             closing_specs_until: None,
+            mini_lyrics_closing_until: None,
+            mini_playlist_closing_until: None,
+            mini_lyrics_seq: 0,
+            mini_playlist_seq: 0,
             popover_sibling_switch: false,
             popover_seq: 0,
             window_scale_preset: None,
@@ -455,8 +471,17 @@ impl AppController {
         meter: Option<f32>,
         warn: bool,
     ) {
-        self.hud_seq = self.hud_seq.wrapping_add(1);
-        let fade_out_at = Instant::now() + Duration::from_millis(1250);
+        let now = Instant::now();
+        // Reuse the active animation seq while the HUD is already on screen so rapid
+        // volume/seek/speed updates never re-trigger the 0->1 opacity fade-in and flicker.
+        let keep_seq = self
+            .status_hud
+            .as_ref()
+            .is_some_and(|existing| now < existing.fade_out_at);
+        if !keep_seq {
+            self.hud_seq = self.hud_seq.wrapping_add(1);
+        }
+        let fade_out_at = now + Duration::from_millis(1250);
         self.status_hud = Some(StatusHudToast {
             seq: self.hud_seq,
             kind,

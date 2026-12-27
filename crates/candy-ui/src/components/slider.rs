@@ -3,7 +3,7 @@
 use crate::theme::tokens::{FONT_SM, FONT_XS, ThemeTokens};
 use gpui::{
     AnyElement, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, SharedString, Styled, Window, canvas, div, px, rgba,
+    MouseMoveEvent, ParentElement, Pixels, SharedString, Styled, Window, canvas, div, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -80,7 +80,7 @@ pub fn clickable_slider_bar(
                 .w_full()
                 .h(px(4.0))
                 .rounded(px(999.0))
-                .bg(rgba(0xc7daff2e))
+                .bg(tokens.slider_track)
                 .overflow_hidden()
                 .child(
                     div()
@@ -159,9 +159,9 @@ pub fn tune_slider_row_with_reset(
 
     if amber_highlight && let Some(reset_cb) = on_reset {
         readout = readout
-            .bg(rgba(0xf0b44c1a))
+            .bg(tokens.accent_hdr_bg)
             .cursor_pointer()
-            .hover(|s| s.bg(rgba(0xf0b44c33)))
+            .hover(|s| s.bg(tokens.accent_hdr_bg_hover))
             .on_mouse_down(MouseButton::Left, move |ev, win, cx| {
                 cx.stop_propagation();
                 reset_cb(ev, win, cx);

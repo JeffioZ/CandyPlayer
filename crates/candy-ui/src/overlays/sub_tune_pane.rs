@@ -39,13 +39,15 @@ pub fn render_audio_lyrics_popover(
     present_anchored_bottom_popover(
         anim_id,
         left_px,
-        102.0,
+        88.0,
         ctrl.popover_sibling_switch,
         is_closing,
         div()
             .id("lyrics-popover")
             .w(px(336.0))
-            .p(px(14.0))
+            .px(px(14.0))
+            .pt(px(11.0))
+            .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
@@ -56,10 +58,11 @@ pub fn render_audio_lyrics_popover(
             .gap(px(8.0))
             .child(
                 div()
-                    .pb(px(8.0))
+                    .pb(px(9.0))
                     .border_b_1()
                     .border_color(tokens.border_subtle)
                     .text_size(px(13.0))
+                    .line_height(px(18.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(tokens.fg_primary)
                     .child("歌词"),
@@ -267,8 +270,8 @@ pub fn render_sub_style_tune_tab(
                 .p(px(7.0))
                 .rounded(px(7.0))
                 .border_1()
-                .border_color(rgba(0xf0b44c47))
-                .bg(rgba(0xf0b44c1a))
+                .border_color(tokens.accent_hdr_border)
+                .bg(tokens.accent_hdr_bg)
                 .text_size(px(11.0))
                 .text_color(tokens.fg_secondary)
                 .child(notice),
@@ -505,7 +508,7 @@ pub fn sub_row(
 ) -> AnyElement {
     let col = if dim_label { tokens.fg_muted } else { tokens.fg_secondary };
     div()
-        .w_full().py(px(4.0)).border_b_1().border_color(rgba(0xffffff0e))
+        .w_full().py(px(4.0)).border_b_1().border_color(tokens.row_divider)
         .flex().items_center().justify_between()
         .child(div().text_size(px(12.0)).text_color(col).child(label))
         .child(control)

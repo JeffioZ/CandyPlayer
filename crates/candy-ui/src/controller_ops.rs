@@ -162,6 +162,9 @@ impl AppController {
     pub fn enqueue_grouped_paths(&mut self, items: &[(PathBuf, String)]) {
         let now = unix_now();
         for (p, group) in items {
+            if p.is_dir() {
+                continue;
+            }
             let p_str = p.to_string_lossy().into_owned();
             if self.playlist_items.iter().any(|i| i.path == p_str) {
                 continue;
@@ -203,6 +206,9 @@ impl AppController {
     pub fn enqueue_paths(&mut self, paths: &[PathBuf], folder_group: &str) {
         let now = unix_now();
         for p in paths {
+            if p.is_dir() {
+                continue;
+            }
             let p_str = p.to_string_lossy().into_owned();
             if self.playlist_items.iter().any(|i| i.path == p_str) {
                 continue;
@@ -241,8 +247,17 @@ impl AppController {
         let _ = self.playlist_repo.replace_all(&self.playlist_items);
     }
 
+    fn active_playback_queue(&self) -> Vec<&PlaylistItem> {
+        let mut filtered = self.playlist_filter.filter_items(&self.playlist_items);
+        // Mini Music Mode stays strictly inside audio tracks and never kicks the user out to video mode.
+        if self.snapshot.mini_audio_mode {
+            filtered.retain(|it| it.media_kind == MediaKind::Audio);
+        }
+        filtered
+    }
+
     pub fn step_playlist(&mut self, delta: isize) {
-        let filtered = self.playlist_filter.filter_items(&self.playlist_items);
+        let filtered = self.active_playback_queue();
         if filtered.is_empty() {
             return;
         }
@@ -270,7 +285,7 @@ impl AppController {
     }
 
     fn handle_media_eof(&mut self) {
-        let filtered = self.playlist_filter.filter_items(&self.playlist_items);
+        let filtered = self.active_playback_queue();
         let cur_path = self
             .snapshot
             .media_path

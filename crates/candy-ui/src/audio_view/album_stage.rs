@@ -5,12 +5,12 @@ use crate::app_shell::PlayerShell;
 use crate::audio_view::lrc_scroller::render_lrc_scroller;
 use crate::components::button::secondary_button;
 use crate::components::media_cover::{CoverArtKind, render_default_cover};
-use crate::components::svg_icon::{IconKind, render_icon};
+use crate::components::svg_icon::{IconKind, render_icon_hoverable};
 use candy_core::audio_meta::cover::CoverSource;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, BoxShadow, Context, InteractiveElement, IntoElement,
     MouseButton, ObjectFit, ParentElement, Styled, StyledImage as _, div, ease_out_quint, hsla,
-    img, point, px, rgba,
+    img, point, px,
 };
 use std::time::Duration;
 
@@ -118,7 +118,7 @@ pub fn render_audio_album_stage(
                     .w(px(5.0))
                     .h(px(5.0))
                     .rounded(px(999.0))
-                    .bg(rgba(0x4ade80b8)),
+                    .bg(tokens.accent_ok),
             )
             .child(
                 div()
@@ -137,6 +137,7 @@ pub fn render_audio_album_stage(
         .children((!has_lyrics).then(|| {
             div()
                 .id("audio-load-lrc-ghost")
+                .group("audio-load-lrc-ghost")
                 .h(px(26.0))
                 .px(px(10.0))
                 .rounded(px(7.0))
@@ -154,7 +155,13 @@ pub fn render_audio_album_stage(
                         this.load_external_lyrics_async(cx);
                     }),
                 )
-                .child(render_icon(IconKind::LyricsNote, 13.0, tokens.fg_muted))
+                .child(render_icon_hoverable(
+                    IconKind::LyricsNote,
+                    13.0,
+                    tokens.fg_muted,
+                    Some(tokens.fg_primary),
+                    "audio-load-lrc-ghost",
+                ))
                 .child("加载歌词")
         }))
         .children(ctrl.snapshot.audio_only_mode.then(|| {

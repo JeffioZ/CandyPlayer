@@ -23,6 +23,8 @@ pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
         ("sub-ass-override", "no"),
         ("secondary-sub-pos", "8"),
         ("audio-pitch-correction", "yes"),
+        // CandyPlayer renders its own GPUI album art stage; prevent mpv from painting embedded covers into video_hwnd.
+        ("audio-display", "no"),
         ("volume-max", "500"),
         // Tag screenshots with accurate ICC/cICP colorspace metadata so HDR/Dolby Vision captures never look washed out.
         ("screenshot-tag-colorspace", "yes"),

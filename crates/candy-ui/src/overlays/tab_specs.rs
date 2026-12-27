@@ -10,7 +10,7 @@ use crate::components::svg_icon::IconKind;
 use candy_core::state::MediaKind;
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Styled, div, px, rgba,
+    ParentElement, Styled, div, px,
 };
 
 pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> Option<AnyElement> {
@@ -44,7 +44,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                     .w_full()
                     .h(px(30.0))
                     .border_b_1()
-                    .border_color(rgba(0xffffff0a))
+                    .border_color(tokens.row_divider)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -341,10 +341,12 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
         div()
             .id("tab-specs-card")
             .absolute()
-            .top(px(56.0))
+            .top(px(48.0))
             .left(px(18.0))
             .w(px(396.0))
-            .p(px(14.0))
+            .px(px(14.0))
+            .pt(px(10.0))
+            .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
@@ -437,7 +439,7 @@ fn spec_row(
                 .child(v.to_string()),
         );
     if has_divider {
-        row = row.border_b_1().border_color(rgba(0xffffff0a));
+        row = row.border_b_1().border_color(tokens.row_divider);
     }
     row.into_any_element()
 }

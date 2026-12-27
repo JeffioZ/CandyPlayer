@@ -19,7 +19,7 @@ pub fn toggle_switch(
     let track_bg = if checked {
         tokens.accent_primary
     } else {
-        rgba(0xffffff24)
+        tokens.switch_track
     };
     let thumb_color = if checked {
         tokens.fg_inverse
@@ -63,7 +63,7 @@ pub fn toggle_switch(
                 if checked {
                     s.bg(tokens.accent_primary_hover)
                 } else {
-                    s.bg(rgba(0xffffff33))
+                    s.bg(tokens.switch_track_hover)
                 }
             })
             .on_mouse_down(MouseButton::Left, on_toggle);

@@ -6,8 +6,8 @@ use crate::components::button::{icon_button, pin_toggle_icon_btn};
 use crate::components::svg_icon::IconKind;
 use candy_core::state::{MediaKind, PinMode};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
-    px, rgba,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div, linear_color_stop, linear_gradient, px, rgba,
 };
 
 pub fn render_titlebar(
@@ -124,7 +124,7 @@ pub fn render_titlebar(
                     .bg(if this_is_hdr(&ctrl.snapshot) {
                         tokens.accent_hdr
                     } else {
-                        rgba(0x4ade80b8)
+                        tokens.accent_ok
                     })
             }))
             .child(
@@ -219,7 +219,7 @@ pub fn render_titlebar(
                 30.0,
                 14.5,
                 tokens,
-                false,
+                ctrl.is_child_window_open(crate::child_window::ChildWindowKind::Settings),
                 false,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
@@ -297,6 +297,7 @@ pub fn render_titlebar(
                 true,
                 div()
                     .id("win-close-btn")
+                    .group("win-close-btn")
                     .w(px(30.0))
                     .h(px(30.0))
                     .rounded(px(8.0))
@@ -304,7 +305,8 @@ pub fn render_titlebar(
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(tokens.accent_danger))
+                    .hover(|s| s.bg(tokens.danger_surface))
+                    .active(|s| s.bg(tokens.danger_surface_active))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -312,10 +314,12 @@ pub fn render_titlebar(
                             this.begin_graceful_window_close(cx);
                         }),
                     )
-                    .child(crate::components::svg_icon::render_icon(
+                    .child(crate::components::svg_icon::render_icon_hoverable(
                         IconKind::Close,
                         12.0,
-                        tokens.fg_primary,
+                        tokens.fg_icon,
+                        Some(tokens.fg_icon_hover),
+                        "win-close-btn",
                     ))
                     .into_any_element(),
                 cx,
@@ -355,22 +359,32 @@ pub fn render_titlebar(
                 .child(title_text),
         );
 
-    div()
+    let bar = div()
         .id("player-titlebar")
         .w_full()
-        .h(px(48.0))
-        .px(px(14.0))
-        .bg(if is_empty {
-            rgba(0x00000000)
-        } else {
-            tokens.l1_chrome
-        })
+        .h(px(40.0))
+        .px(px(12.0))
         .flex()
         .items_center()
         .justify_between()
         .child(drag_region)
-        .child(right)
-        .into_any_element()
+        .child(right);
+
+    if is_empty {
+        bar.bg(rgba(0x00000000)).into_any_element()
+    } else {
+        // Cinema-grade borderless top gradient scrim: melts smoothly into the video frame with zero hard seam.
+        div()
+            .w_full()
+            .pb(px(14.0))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgba(0x090b0fc2), 0.0),
+                linear_color_stop(rgba(0x090b0f00), 1.0),
+            ))
+            .child(bar)
+            .into_any_element()
+    }
 }
 
 fn this_is_hdr(snap: &candy_core::state::PlaybackSnapshot) -> bool {

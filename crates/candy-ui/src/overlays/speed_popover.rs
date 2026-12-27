@@ -87,13 +87,15 @@ pub fn render_speed_popover(
     Some(present_anchored_bottom_popover(
         anim_id,
         left_px,
-        102.0,
+        88.0,
         shell.ctrl.popover_sibling_switch,
         is_closing,
         div()
             .id("speed-popover")
             .w(px(304.0))
-            .p(px(14.0))
+            .px(px(14.0))
+            .pt(px(10.0))
+            .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
@@ -105,15 +107,16 @@ pub fn render_speed_popover(
             .gap(px(10.0))
             .child(
                 div()
-                    .pb(px(6.0))
+                    .pb(px(8.0))
                     .border_b_1()
                     .border_color(tokens.border_subtle)
                     .flex()
-                    .items_baseline()
+                    .items_center()
                     .justify_between()
                     .child(
                         div()
                             .text_size(px(13.0))
+                            .line_height(px(18.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(tokens.fg_primary)
                             .child("倍速"),
@@ -122,9 +125,10 @@ pub fn render_speed_popover(
                         div()
                             .id("speed-readout-reset")
                             .px(px(6.0))
-                            .py(px(2.0))
+                            .py(px(1.0))
                             .rounded(px(6.0))
-                            .text_size(px(21.0))
+                            .text_size(px(20.0))
+                            .line_height(px(22.0))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(if (cur - 1.0).abs() > 0.02 {
                                 tokens.accent_hdr

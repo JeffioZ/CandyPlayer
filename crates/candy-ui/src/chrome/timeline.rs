@@ -3,7 +3,7 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::motion::{elevated_popover_shadow, snappy_spring};
-use crate::controller::format_timecode;
+use crate::controller::{ActivePopover, format_timecode};
 use candy_core::state::MediaKind;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Bounds, Context, ImageSource, InteractiveElement,
@@ -239,7 +239,7 @@ pub fn render_timeline_row(
     // Floating hover scrub preview (160x90 video frame thumbnail when enabled + timecode & chapter pill)
     if expanded
         && dur > 0.1
-        && ctrl.active_popover.is_none()
+        && (ctrl.active_popover.is_none() || ctrl.active_popover == Some(ActivePopover::Playlist))
         && ctrl.timeline_menu.is_none()
         && let Some(hr) = ctrl.timeline_hover_ratio
     {
@@ -263,58 +263,89 @@ pub fn render_timeline_row(
             None
         };
         let has_thumb = thumb_img.is_some();
-        let ml_offset = if has_thumb { -80.0 } else { -42.0 };
-        let clamp_range = if has_thumb { (0.14, 0.86) } else { (0.08, 0.88) };
+        let ml_offset = if has_thumb { -86.0 } else { -36.0 };
+        let clamp_range = if has_thumb { (0.14, 0.86) } else { (0.06, 0.92) };
 
-        let mut preview_col = div()
-            .absolute()
-            .bottom(px(24.0))
-            .left(gpui::relative(hr.clamp(clamp_range.0, clamp_range.1)))
-            .ml(px(ml_offset))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(5.0));
-
-        if let Some(frame) = thumb_img {
-            preview_col = preview_col.child(
-                div()
-                    .w(px(160.0))
-                    .h(px(90.0))
-                    .rounded(px(9.0))
-                    .border_1()
-                    .border_color(tokens.border_glass)
-                    .bg(tokens.l0_stage)
-                    .shadow(elevated_popover_shadow())
-                    .overflow_hidden()
-                    .child(
-                        img(ImageSource::Render(frame))
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    ),
-            );
-        }
-
-        preview_col = preview_col.child(
+        let preview_el = if let Some(frame) = thumb_img {
+            // Unified cinema preview card: crisp rounded 16:9 frame (rounded directly on `img` so corners never bleed)
+            // + integrated timecode/chapter footer docked cleanly inside the same glass card.
             div()
+                .absolute()
+                .bottom(px(32.0))
+                .left(gpui::relative(hr.clamp(clamp_range.0, clamp_range.1)))
+                .ml(px(ml_offset))
+                .w(px(172.0))
+                .p(px(3.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(tokens.border_glass)
+                .bg(tokens.l2_popover)
+                .shadow(elevated_popover_shadow())
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .w(px(164.0))
+                        .h(px(92.0))
+                        .rounded(px(7.0))
+                        .bg(tokens.l0_stage)
+                        .overflow_hidden()
+                        .child(
+                            img(ImageSource::Render(frame))
+                                .size_full()
+                                .rounded(px(7.0))
+                                .object_fit(ObjectFit::Cover),
+                        ),
+                )
+                .child(
+                    div()
+                        .max_w(px(160.0))
+                        .px(px(6.0))
+                        .pb(px(2.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.0))
+                        .line_height(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(tokens.fg_primary)
+                        .child(label),
+                )
+        } else {
+            // Compact pure-timecode pill for Audio mode or when scrub thumbnails are disabled.
+            div()
+                .absolute()
+                .bottom(px(32.0))
+                .left(gpui::relative(hr.clamp(clamp_range.0, clamp_range.1)))
+                .ml(px(ml_offset))
+                .h(px(24.0))
                 .max_w(px(220.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded(px(8.0))
+                .px(px(9.0))
+                .rounded(px(7.0))
                 .border_1()
                 .border_color(tokens.border_glass)
                 .bg(tokens.l3_modal)
                 .shadow(elevated_popover_shadow())
-                .text_size(px(11.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(tokens.fg_primary)
-                .child(label),
-        );
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w(px(202.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.0))
+                        .line_height(px(13.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(tokens.fg_primary)
+                        .child(label),
+                )
+        };
 
-        rail = rail.child(preview_col.with_animation(
+        rail = rail.child(preview_el.with_animation(
             "timeline-scrub-preview-in",
             Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
             |el, t| el.opacity(t).mb(px(-4.0 * (1.0 - t))),

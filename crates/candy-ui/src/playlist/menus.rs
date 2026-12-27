@@ -158,6 +158,10 @@ pub fn render_playlist_toolbar(
             tokens,
             cx.listener(|this, &tf, _, cx| {
                 this.ctrl.playlist_filter.media_type = tf;
+                this.ctrl
+                    .scrolls
+                    .playlist_queue
+                    .set_offset(gpui::point(px(0.0), px(0.0)));
                 cx.notify();
             }),
         ))

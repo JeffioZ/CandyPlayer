@@ -73,8 +73,12 @@ impl PlayerShell {
         if let Some(host) = self.hdr_host { host.set_always_on_top(self.ctrl.is_pinned()); }
     }
 
-    pub fn minimize_host(&self, window: &mut Window) { window.minimize_window(); }
+    pub fn minimize_host(&mut self, window: &mut Window) {
+        self.clear_hover_transients();
+        window.minimize_window();
+    }
     pub fn maximize_host(&mut self, window: &mut Window) {
+        self.clear_hover_transients();
         if self.ctrl.is_fullscreen {
             self.toggle_host_fullscreen(window);
             return;
@@ -87,6 +91,7 @@ impl PlayerShell {
         window.zoom_window();
     }
     pub fn toggle_host_fullscreen(&mut self, window: &mut Window) {
+        self.clear_hover_transients();
         self.ctrl.pending_window_drag = None;
         self.ctrl.is_fullscreen = !self.ctrl.is_fullscreen;
         self.ctrl.fullscreen_transition_seq = self.ctrl.fullscreen_transition_seq.wrapping_add(1);

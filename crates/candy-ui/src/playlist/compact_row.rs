@@ -32,7 +32,15 @@ pub fn render_compact_row(
     let row_id = SharedString::from(format!("pl-compact-row-{idx}"));
     let highlighted = is_active || is_selected;
 
-    div()
+    let title_w: usize = item
+        .title
+        .chars()
+        .map(|c| if c.is_ascii() { 1 } else { 2 })
+        .sum();
+    let overflow_tip = (title_w > 30).then(|| item.title.clone());
+    let tip_anchor = SharedString::from(format!("pl-compact-tip-{idx}"));
+
+    let mut row = div()
         .id(row_id)
         .w_full()
         .h(px(38.0))
@@ -62,10 +70,48 @@ pub fn render_compact_row(
             } else {
                 s.bg(tokens.control_fill)
             }
-        })
-        .on_drag(drag_payload, |payload, _, _, cx| {
+        });
+
+    if let Some(full_tip) = overflow_tip {
+        let anchor_id = tip_anchor.clone();
+        row = row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered {
+                let (px_x, px_y) = this.ctrl.last_pointer_pos;
+                let is_same = this
+                    .ctrl
+                    .hovered_tooltip
+                    .as_ref()
+                    .is_some_and(|t| t.anchor_id == anchor_id);
+                if !is_same {
+                    this.ctrl.tooltip_seq = this.ctrl.tooltip_seq.wrapping_add(1);
+                }
+                this.ctrl.hovered_tooltip = Some(crate::controller::ActiveTooltip {
+                    label: full_tip.clone(),
+                    shortcut: None,
+                    anchor_id: anchor_id.clone(),
+                    anchor_x: Some(px_x),
+                    anchor_y: Some(px_y - 14.0),
+                    below: false,
+                    seq: this.ctrl.tooltip_seq,
+                });
+                cx.notify();
+            } else if this
+                .ctrl
+                .hovered_tooltip
+                .as_ref()
+                .is_some_and(|t| t.anchor_id == anchor_id)
+            {
+                this.ctrl.hovered_tooltip = None;
+                cx.notify();
+            }
+        }));
+    }
+
+    row
+        .on_drag(drag_payload, move |payload, _, _, cx| {
             cx.new(|_| DragPlaylistGhost {
                 label: payload.label.clone(),
+                tokens,
             })
         })
         .drag_over::<DragPlaylistPayload>(move |s, _, _, _| {
@@ -77,6 +123,7 @@ pub fn render_compact_row(
             cx.notify();
         }))
         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+            this.ctrl.hovered_tooltip = None;
             this.ctrl.playlist_row_menu = None;
             let mods = ev.modifiers();
             let mod_select = mods.control || mods.platform || mods.shift;

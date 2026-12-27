@@ -382,13 +382,15 @@ pub fn render_video_popover(
     Some(present_anchored_bottom_popover(
         anim_id,
         left_px,
-        102.0,
+        88.0,
         ctrl.popover_sibling_switch,
         is_closing,
         div()
             .id("video-popover")
             .w(px(372.0))
-            .p(px(14.0))
+            .px(px(14.0))
+            .pt(px(11.0))
+            .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
@@ -399,10 +401,11 @@ pub fn render_video_popover(
             .gap(px(8.0))
             .child(
                 div()
-                    .pb(px(8.0))
+                    .pb(px(9.0))
                     .border_b_1()
                     .border_color(tokens.border_subtle)
                     .text_size(px(13.0))
+                    .line_height(px(18.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(tokens.fg_primary)
                     .child("画面调校"),
@@ -436,12 +439,12 @@ fn transform_btn(
         .rounded(px(6.0))
         .border_1()
         .border_color(if active {
-            rgba(0xf0b44c5c)
+            tokens.accent_hdr_border
         } else {
             rgba(0x00000000)
         })
         .bg(if active {
-            rgba(0xf0b44c29)
+            tokens.accent_hdr_bg
         } else {
             rgba(0x00000000)
         })
@@ -472,7 +475,7 @@ fn labeled_row(
         .w_full()
         .py(px(3.0))
         .border_b_1()
-        .border_color(rgba(0xffffff0e))
+        .border_color(tokens.row_divider)
         .flex()
         .items_center()
         .justify_between()

@@ -6,9 +6,9 @@ use crate::chrome::timeline::render_timeline_row;
 use crate::chrome::volume::render_volume_slot;
 use crate::components::button::icon_button;
 use crate::components::motion::elevated_popover_shadow;
-use crate::components::svg_icon::{IconKind, render_icon};
+use crate::components::svg_icon::{IconKind, render_icon, render_icon_hoverable};
 use crate::controller::{ActivePopover, ActiveTooltip};
-use crate::theme::tokens::{FONT_XS, RADIUS_MODAL, RADIUS_SM};
+use crate::theme::tokens::{FONT_XS, RADIUS_SM};
 use candy_core::state::MediaKind;
 use gpui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -32,6 +32,12 @@ pub fn with_tip(
     div()
         .id(gpui::SharedString::from(format!("tip-wrap-{id}")))
         .relative()
+        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+            if this.ctrl.hovered_tooltip.is_some() {
+                this.ctrl.hovered_tooltip = None;
+                cx.notify();
+            }
+        }))
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             if *hovered {
                 let (ax, ay) = if let Some(b) = read.get() {
@@ -49,14 +55,14 @@ pub fn with_tip(
                     .ctrl
                     .hovered_tooltip
                     .as_ref()
-                    .is_some_and(|t| t.anchor_id == id);
+                    .is_some_and(|t| t.anchor_id.as_ref() == id);
                 if !is_same {
                     this.ctrl.tooltip_seq = this.ctrl.tooltip_seq.wrapping_add(1);
                 }
                 this.ctrl.hovered_tooltip = Some(ActiveTooltip {
                     label: label.clone(),
                     shortcut: sc.clone(),
-                    anchor_id: id,
+                    anchor_id: gpui::SharedString::from(id),
                     anchor_x: ax,
                     anchor_y: ay,
                     below,
@@ -66,7 +72,7 @@ pub fn with_tip(
                 .ctrl
                 .hovered_tooltip
                 .as_ref()
-                .is_some_and(|t| t.anchor_id == id)
+                .is_some_and(|t| t.anchor_id.as_ref() == id)
             {
                 this.ctrl.hovered_tooltip = None;
             }
@@ -107,8 +113,8 @@ pub fn render_control_bar(
 
     let primary_play = div()
         .id("ctrl-play-anchor")
-        .w(px(36.0))
-        .h(px(36.0))
+        .w(px(34.0))
+        .h(px(34.0))
         .mx(px(2.0))
         .rounded(px(999.0))
         .bg(tokens.accent_primary)
@@ -132,7 +138,7 @@ pub fn render_control_bar(
                 cx.notify();
             }),
         )
-        .child(render_icon(play_icon, 16.0, tokens.fg_inverse));
+        .child(render_icon(play_icon, 15.0, tokens.fg_inverse));
 
     let tip_prev = ctrl.i18n.tr("tip_prev").to_string();
     let tip_next = ctrl.i18n.tr("tip_next").to_string();
@@ -253,12 +259,15 @@ pub fn render_control_bar(
         "{:.1}x",
         ctrl.snapshot.hold_speed.unwrap_or(ctrl.snapshot.speed)
     );
+    let speed_active = active_pop == Some(ActivePopover::Speed);
+    let speed_modified = !speed_disabled && (ctrl.snapshot.speed - 1.0).abs() > 0.01;
+    let speed_highlighted = speed_active || speed_modified;
     let mut speed_btn = div()
         .id("ctrl-speed-btn")
         .h(px(32.0))
         .px(px(9.0))
         .rounded(px(8.0))
-        .bg(if active_pop == Some(ActivePopover::Speed) {
+        .bg(if speed_active {
             tokens.pin_active_bg
         } else {
             rgba(0x00000000)
@@ -268,10 +277,10 @@ pub fn render_control_bar(
         .justify_center()
         .text_size(px(12.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(if !speed_disabled && (ctrl.snapshot.speed - 1.0).abs() > 0.01 {
+        .text_color(if speed_highlighted {
             tokens.accent_primary_hover
         } else {
-            tokens.fg_secondary
+            tokens.fg_icon
         })
         .child(speed_label);
 
@@ -280,7 +289,14 @@ pub fn render_control_bar(
     } else {
         speed_btn = speed_btn
             .cursor_pointer()
-            .hover(|s| s.bg(tokens.icon_hover).text_color(tokens.fg_primary))
+            .hover(move |s| {
+                if speed_highlighted {
+                    s.bg(tokens.icon_hover)
+                } else {
+                    s.bg(tokens.icon_hover).text_color(tokens.fg_icon_hover)
+                }
+            })
+            .active(|s| s.bg(tokens.control_hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -470,7 +486,7 @@ pub fn render_control_bar(
     div()
         .w_full()
         .px(px(18.0))
-        .pb(px(16.0))
+        .pb(px(12.0))
         .flex()
         .justify_center()
         .child(
@@ -478,22 +494,22 @@ pub fn render_control_bar(
                 .id("bottom-control-capsule")
                 .w_full()
                 .max_w(px(800.0))
-                .px(px(14.0))
-                .py(px(8.0))
-                .rounded(px(RADIUS_MODAL))
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(14.0))
                 .border_1()
-                .border_color(tokens.border_glass)
+                .border_color(tokens.border_subtle)
                 .bg(tokens.l1_chrome)
                 .shadow(elevated_popover_shadow())
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(render_timeline_row(shell, win_width, cx))
                 .child(
                     div()
                         .w_full()
-                        .h(px(38.0))
+                        .h(px(34.0))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -525,10 +541,12 @@ fn tagged_icon_btn(
     let fg = if is_active {
         tokens.accent_primary_hover
     } else {
-        tokens.fg_primary
+        tokens.fg_icon
     };
+    let hover_fg = (!disabled && !is_active).then_some(tokens.fg_icon_hover);
     let mut el = div()
         .id(id)
+        .group(id)
         .h(px(32.0))
         .px(px(8.0))
         .rounded(px(RADIUS_SM))
@@ -540,14 +558,18 @@ fn tagged_icon_btn(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .child(render_icon(icon, 16.0, fg));
+        .child(render_icon_hoverable(icon, 16.0, fg, hover_fg, id));
 
     if let Some(tag) = short_tag {
         el = el.child(
             div()
                 .text_size(px(FONT_XS))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(tokens.fg_secondary)
+                .text_color(if is_active {
+                    tokens.accent_primary_hover
+                } else {
+                    tokens.fg_secondary
+                })
                 .child(tag),
         );
     }
@@ -558,6 +580,7 @@ fn tagged_icon_btn(
         el = el
             .cursor_pointer()
             .hover(|s| s.bg(tokens.icon_hover))
+            .active(|s| s.bg(tokens.control_hover))
             .on_mouse_down(MouseButton::Left, on_click);
     }
     el.into_any_element()

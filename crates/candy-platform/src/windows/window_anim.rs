@@ -304,6 +304,11 @@ pub(crate) fn begin_close_timer_if_needed(ui: HWND, video_hwnd_raw: isize) {
     cancel_geom_anim(ui);
 
     unsafe {
+        // Hide `ui` FIRST and `video_hwnd` immediately after in the same turn so DWM drops both atomically
+        // without ever showing a hollow border frame after the video layer disappears.
+        if IsWindowVisible(ui).as_bool() {
+            let _ = ShowWindow(ui, SW_HIDE);
+        }
         if video_hwnd_raw != 0 {
             let vh = HWND(video_hwnd_raw as *mut c_void);
             if IsWindowVisible(vh).as_bool() {

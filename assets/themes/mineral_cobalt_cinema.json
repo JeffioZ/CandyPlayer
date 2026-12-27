@@ -4,9 +4,9 @@
   "family": "Candy V3-B",
   "surfaces": {
     "l0_stage": "#090B0F",
-    "l1_chrome": "rgba(23, 26, 32, 0.82)",
+    "l1_chrome": "rgba(18, 21, 27, 0.78)",
     "l2_popover": "rgba(32, 36, 45, 0.93)",
-    "l3_modal": "rgba(26, 30, 38, 0.96)",
+    "l3_modal": "rgba(34, 39, 49, 0.96)",
     "l4_scrim": "rgba(4, 6, 10, 0.56)",
     "l_osd_badge": "rgba(10, 12, 16, 0.84)",
     "control_fill": "rgba(255, 255, 255, 0.07)",
@@ -24,8 +24,10 @@
   },
   "sdr": {
     "fg_primary": "#EEF1F6",
+    "fg_icon": "rgba(243, 245, 248, 0.85)",
+    "fg_icon_hover": "#FFFFFF",
     "fg_secondary": "#A4AEBF",
-    "fg_muted": "#8993A6",
+    "fg_muted": "#96A1B5",
     "fg_inverse": "#0B152E",
     "accent_primary": "#6FA0FF",
     "accent_primary_hover": "#9EBEFF",
@@ -33,14 +35,18 @@
     "accent_hdr": "#F0B44C",
     "accent_ok": "#4DD19D",
     "accent_danger": "#F57680",
+    "danger_surface": "#C42B1C",
+    "danger_surface_active": "#A82417",
     "subtitle_main": "#F8FAFC",
     "subtitle_sub": "rgba(235, 240, 247, 0.86)",
     "osd_badge_main": "#FFFFFF"
   },
   "hdr_dimmed_120nit": {
     "fg_primary": "#D0D6DF",
-    "fg_secondary": "#9CA5B4",
-    "fg_muted": "#8590A3",
+    "fg_icon": "rgba(208, 214, 223, 0.85)",
+    "fg_icon_hover": "#DBE1EA",
+    "fg_secondary": "#A2ABB9",
+    "fg_muted": "#929DB0",
     "fg_inverse": "#0B152E",
     "accent_primary": "#6894E8",
     "accent_primary_hover": "#88AEF2",
@@ -48,16 +54,18 @@
     "accent_hdr": "#D9AC5E",
     "accent_ok": "#4BC493",
     "accent_danger": "#E0747A",
+    "danger_surface": "#A8291E",
+    "danger_surface_active": "#902218",
     "subtitle_main": "#D4DAE2",
     "subtitle_sub": "rgba(212, 218, 226, 0.82)",
     "osd_badge_main": "#DCE2EA"
   },
   "radii": {
+    "xs": 6.0,
     "sm": 8.0,
-    "md": 12.0,
+    "md": 10.0,
     "popover": 14.0,
-    "lg": 16.0,
-    "modal": 18.0,
+    "modal": 16.0,
     "pill": 999.0
   }
 }

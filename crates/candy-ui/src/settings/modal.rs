@@ -145,7 +145,7 @@ pub fn render_settings_window_content(
                     .px(px(6.0))
                     .py(px(1.5))
                     .rounded(px(999.0))
-                    .bg(rgba(0x4dd19d1a))
+                    .bg(tokens.accent_ok_bg)
                     .text_size(px(10.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(tokens.accent_ok)
