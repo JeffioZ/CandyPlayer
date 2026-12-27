@@ -1,9 +1,9 @@
-//! Versioned SQLite schema migrations (`history_items`, `media_state`, `playlist_items`, `media_fts`).
+//! Versioned SQLite schema migrations (`history_items`, `media_state`, `playlist_items`, `media_fts`, `remote_bookmarks`).
 
 use anyhow::Result;
 use rusqlite::Connection;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
     let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
@@ -70,6 +70,25 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
                 origin_label,
                 tokenize = 'unicode61'
             );
+            "#,
+        )?;
+        conn.pragma_update(None, "user_version", 1)?;
+    }
+
+    if version < 2 {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS remote_bookmarks (
+                id          TEXT PRIMARY KEY,
+                label       TEXT NOT NULL,
+                protocol    TEXT NOT NULL,
+                endpoint    TEXT NOT NULL,
+                username    TEXT,
+                created_at  INTEGER NOT NULL DEFAULT 0,
+                last_used   INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_remote_bookmarks_last_used
+                ON remote_bookmarks(last_used DESC);
             "#,
         )?;
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;

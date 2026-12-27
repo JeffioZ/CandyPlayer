@@ -1,4 +1,17 @@
+use candy_platform::video_host::{FallbackVideoHost, VideoHost};
 use candy_platform::{RectPx, create_platform_services};
+
+#[test]
+fn fallback_video_host_contract() {
+    let host = FallbackVideoHost;
+    assert_eq!(host.video_wid(), None);
+    assert_eq!(host.ui_window_raw(), None);
+    assert!(host.is_cursor_inside_window());
+    assert!(!host.is_iconic());
+    assert!(!host.is_maximized());
+    host.set_video_layer_active(true);
+    host.set_fullscreen_chrome(true);
+}
 
 #[test]
 fn platform_services_enumerate_monitors_and_filtered_fonts() {

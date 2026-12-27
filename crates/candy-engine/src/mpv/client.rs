@@ -1,6 +1,6 @@
 //! Thread-safe `MpvPlaybackEngine` lifecycle, `--wid` attachment, and automatic `MockPlaybackEngine` fallback.
 
-use crate::backend::{EngineTelemetry, MockPlaybackEngine, PlaybackEngine};
+use crate::backend::{EngineTelemetry, MockPlaybackEngine, PlaybackEngine, RemoteStreamOptions};
 use crate::bluray::resolve_media_open_target;
 use crate::mpv::event_pump::drain_events_and_read_telemetry;
 use crate::mpv::ffi::{
@@ -152,12 +152,52 @@ impl PlaybackEngine for MpvPlaybackEngine {
         let _ = self.set_property_str("sub-fonts-dir", &fonts_dir);
 
         let target = resolve_media_open_target(path);
+        let _ = self.set_property_str("http-header-fields", "");
         if start_sec > 0.5 {
             let _ = self.set_property_str("start", &format!("+{start_sec:.2}"));
         } else {
             let _ = self.set_property_str("start", "none");
         }
         self.run_cmd(&["loadfile", &target, "replace"])?;
+        self.set_paused(false)
+    }
+
+    fn load_remote_uri(
+        &self,
+        uri: &str,
+        start_sec: f64,
+        options: &RemoteStreamOptions,
+    ) -> Result<()> {
+        let _ = self.set_property_str("sub-fonts-dir", "");
+        let _ = self.set_property_str("cache", "yes");
+        let _ = self.set_property_str(
+            "demuxer-max-bytes",
+            &options.demuxer_max_bytes.to_string(),
+        );
+        let _ = self.set_property_str(
+            "demuxer-max-back-bytes",
+            &options.demuxer_max_back_bytes.to_string(),
+        );
+        let _ = self.set_property_str("cache-secs", &options.cache_secs.to_string());
+
+        if options.headers.is_empty() {
+            let _ = self.set_property_str("http-header-fields", "");
+        } else {
+            let joined = options
+                .headers
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let _ = self.set_property_str("http-header-fields", &joined);
+        }
+
+        if start_sec > 0.5 {
+            let _ = self.set_property_str("start", &format!("+{start_sec:.2}"));
+        } else {
+            let _ = self.set_property_str("start", "none");
+        }
+        self.run_cmd(&["loadfile", uri, "replace"])?;
         self.set_paused(false)
     }
 

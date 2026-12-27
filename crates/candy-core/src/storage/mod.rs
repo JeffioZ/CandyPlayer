@@ -1,3 +1,4 @@
+pub mod bookmark_repo;
 pub mod db;
 pub mod history_repo;
 pub mod migrations;

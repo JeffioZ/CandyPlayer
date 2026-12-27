@@ -15,4 +15,5 @@ updater = []
 [dependencies]
 anyhow.workspace = true
 candy-core.workspace = true
+quick-xml.workspace = true
 serde.workspace = true

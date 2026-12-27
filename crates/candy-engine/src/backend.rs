@@ -34,11 +34,37 @@ pub struct EngineTelemetry {
     pub hardware_fallback_notice: Option<String>,
 }
 
+/// Streaming buffer and HTTP header options applied when opening a remote/NAS URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteStreamOptions {
+    pub headers: Vec<(String, String)>,
+    pub demuxer_max_bytes: usize,
+    pub demuxer_max_back_bytes: usize,
+    pub cache_secs: u32,
+}
+
+impl Default for RemoteStreamOptions {
+    fn default() -> Self {
+        Self {
+            headers: Vec::new(),
+            demuxer_max_bytes: 256 * 1024 * 1024,
+            demuxer_max_back_bytes: 64 * 1024 * 1024,
+            cache_secs: 30,
+        }
+    }
+}
+
 pub trait PlaybackEngine: Send + Sync {
     fn backend_name(&self) -> &'static str;
     fn is_live_mpv(&self) -> bool;
     fn attach_window_handle(&self, raw_wid: i64) -> Result<()>;
     fn load_media(&self, path: &Path, start_sec: f64) -> Result<()>;
+    fn load_remote_uri(
+        &self,
+        uri: &str,
+        start_sec: f64,
+        options: &RemoteStreamOptions,
+    ) -> Result<()>;
     fn set_paused(&self, paused: bool) -> Result<()>;
     fn stop(&self) -> Result<()>;
     fn seek_absolute(&self, sec: f64) -> Result<()>;
@@ -126,6 +152,15 @@ impl PlaybackEngine for MockPlaybackEngine {
         s.position_sec = start_sec.clamp(0.0, s.duration_sec);
         s.paused = false;
         Ok(())
+    }
+
+    fn load_remote_uri(
+        &self,
+        uri: &str,
+        start_sec: f64,
+        _options: &RemoteStreamOptions,
+    ) -> Result<()> {
+        self.load_media(Path::new(uri), start_sec)
     }
 
     fn set_paused(&self, paused: bool) -> Result<()> {

@@ -1,6 +1,6 @@
 # CandyPlayer
 
-CandyPlayer 是一款基于 Rust、GPUI 与 `libmpv`（`libplacebo` / `gpu-next`）构建的桌面本地音视频播放器，当前已完成 Windows 平台首期架构与核心功能实现，并为 macOS 与局域网协议预留了统一抽象接口。
+CandyPlayer 是一款基于 Rust、GPUI 与 `libmpv`（`libplacebo` / `gpu-next`）构建的桌面本地音视频播放器。Windows 端已完成首期架构与核心功能，跨端平台抽象、macOS 底层服务与局域网协议底层也已就绪，局域网浏览界面与 macOS 真机交互将在后续阶段接入。
 
 ## 架构概览
 
@@ -77,7 +77,10 @@ CandyPlayer 启动时自动检测可执行文件同级目录是否存在 `data/`
 
 ## 当前实现范围说明
 
-- **已完成（Phase 1）**：Windows 双窗口 10-bit HDR 宿主与磁吸交互、`libmpv-2.dll` 硬件解码与音频增益链路、SQLite WAL + FTS5 媒体库与断点记忆、94 种音视频/原盘/列表格式分类与 Windows `HKCU` 文件关联、字幕编码自愈与多格式歌词引擎、完整 GPUI 界面组件与四语/三套快捷键预设。
-- **接口已就绪，待后续阶段接入（Phase 2 / Phase 3）**：
-  - `candy-network` 已定义 `MediaSourceProvider`、4K 256MB 预读窗口计算与四阶段更新状态机，具体 SMB / NFS / WebDAV / DLNA 网络协议读写实现待后续接入。
-  - `candy-platform::macos` 已保留与 Windows 对齐的 `PlatformServices` 编译桩，CAMetalLayer EDR 宿主与 MediaPlayer 框架桥接将在 macOS 阶段实装。
+- **已完成（Phase 1 · Windows 客户端）**：Windows 双窗口 10-bit HDR 宿主与贴边磁吸、`libmpv-2.dll` 硬件解码与音频增益链路、SQLite WAL + FTS5 媒体库与断点记忆、94 种音视频/原盘/列表格式分类与 Windows `HKCU` 文件关联、字幕编码自愈与多格式歌词引擎、完整 GPUI 界面组件与四语/三套快捷键预设。
+- **已完成（Phase 2 · 底层与跨端框架）**：
+  - `candy-platform`：抽离跨平台 `VideoHost` 接口，实装 macOS 显示器/GPU、系统字体、Keychain 凭据、防休眠/电量/`flock` 单实例锁与 `NSView` 窗口句柄绑定；补齐 Windows + macOS 双端 GitHub Actions CI（`clippy` 零警告门禁与工作区测试）。
+  - `candy-network` + `candy-engine` + `candy-core`：实装纯 Rust WebDAV（`PROPFIND` 与 Basic Auth）、SMB（Windows 原生 UNC / macOS `/Volumes` 映射）、DLNA/UPnP（SSDP 发现与 ContentDirectory 解析）、NFS 挂载点映射与统一 `MediaSourceRegistry`；引擎支持远端 URI 播放、256 MB 缓冲与 HTTP 请求头透传，SQLite 升级至 v2 增加 `remote_bookmarks` 持久化表（密码仅存系统凭据管理器/钥匙串）。
+- **待后续阶段接入（Phase 3 · 界面与真机打磨）**：
+  - 局域网 / NAS 书签管理与远端目录浏览 UI。
+  - macOS 端界面实机适配、窗口手势与 `.app` 发行打包验收。

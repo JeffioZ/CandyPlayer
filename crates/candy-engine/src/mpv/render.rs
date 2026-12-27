@@ -41,6 +41,7 @@ pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
 
     #[cfg(target_os = "macos")]
     {
+        opts.push(("gpu-api", "vulkan"));
         opts.push(("hwdec", "videotoolbox"));
     }
 

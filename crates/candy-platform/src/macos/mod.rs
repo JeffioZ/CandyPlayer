@@ -1,9 +1,22 @@
-//! macOS 12+ platform services (Metal / Apple EDR / Now Playing / CoreText / Keychain).
+//! macOS 13+ platform services (Metal / Apple EDR / Keychain / Caffeinate / CoreText).
+
+pub mod display;
+pub mod fonts;
+pub mod keychain;
+pub mod power;
+pub mod video_host;
 
 use crate::{BatteryStatus, GpuAdapterInfo, MonitorDescriptor, PlatformServices, RectPx};
 use anyhow::Result;
+use parking_lot::{Mutex, Once};
+use std::sync::Arc;
 
-pub struct MacPlatformServices;
+pub struct MacPlatformServices {
+    cached_fonts: Arc<Mutex<Vec<String>>>,
+    fonts_once: Once,
+    cached_display_info: Arc<Mutex<(Vec<GpuAdapterInfo>, Vec<MonitorDescriptor>)>>,
+    display_once: Once,
+}
 
 impl Default for MacPlatformServices {
     fn default() -> Self {
@@ -13,66 +26,105 @@ impl Default for MacPlatformServices {
 
 impl MacPlatformServices {
     pub fn new() -> Self {
-        Self
+        Self {
+            cached_fonts: Arc::new(Mutex::new(Vec::new())),
+            fonts_once: Once::new(),
+            cached_display_info: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
+            display_once: Once::new(),
+        }
+    }
+
+    fn ensure_display_info(&self) {
+        self.display_once.call_once(|| {
+            let info = display::enumerate_gpus_and_monitors();
+            *self.cached_display_info.lock() = info;
+        });
     }
 }
 
 impl PlatformServices for MacPlatformServices {
     fn enumerate_gpus(&self) -> Vec<GpuAdapterInfo> {
-        Vec::new()
+        self.ensure_display_info();
+        self.cached_display_info.lock().0.clone()
     }
 
     fn enumerate_monitors(&self) -> Vec<MonitorDescriptor> {
-        vec![MonitorDescriptor {
-            id: "main".into(),
-            name: "Built-in Retina Display".into(),
-            bounds: RectPx { left: 0, top: 0, right: 1728, bottom: 1117 },
-            work_area: RectPx { left: 0, top: 38, right: 1728, bottom: 1050 },
-            scale_factor: 2.0,
-            hdr_active: true,
-            max_luminance_nits: Some(1600),
-            is_primary: true,
-        }]
+        self.ensure_display_info();
+        let monitors = self.cached_display_info.lock().1.clone();
+        if monitors.is_empty() {
+            display::default_retina_monitors()
+        } else {
+            monitors
+        }
     }
 
-    fn monitor_work_area_at(&self, _screen_x: i32, _screen_y: i32) -> RectPx {
-        RectPx { left: 0, top: 38, right: 1728, bottom: 1050 }
+    fn monitor_work_area_at(&self, screen_x: i32, screen_y: i32) -> RectPx {
+        let monitors = self.enumerate_monitors();
+        monitors
+            .iter()
+            .find(|m| {
+                screen_x >= m.bounds.left
+                    && screen_x < m.bounds.right
+                    && screen_y >= m.bounds.top
+                    && screen_y < m.bounds.bottom
+            })
+            .or_else(|| monitors.first())
+            .map(|m| m.work_area)
+            .unwrap_or(RectPx {
+                left: 0,
+                top: 38,
+                right: 1728,
+                bottom: 1050,
+            })
     }
 
     fn read_battery_status(&self) -> BatteryStatus {
-        BatteryStatus::default()
+        power::read_battery_status()
     }
 
-    fn set_keep_screen_awake(&self, _prevent_display_sleep: bool) {}
+    fn set_keep_screen_awake(&self, prevent_display_sleep: bool) {
+        power::set_keep_screen_awake(prevent_display_sleep);
+    }
 
     fn enumerate_system_ui_fonts(&self) -> Vec<String> {
-        vec!["SF Pro Text".into(), "PingFang SC".into(), "Hiragino Sans".into()]
+        self.fonts_once.call_once(|| {
+            let list = fonts::enumerate_macos_ui_fonts();
+            *self.cached_fonts.lock() = list;
+        });
+        self.cached_fonts.lock().clone()
     }
 
     fn apply_file_associations(&self, extensions: &[String]) -> Result<usize> {
+        // macOS file associations are declared statically in `CandyPlayer.app/Contents/Info.plist`.
         Ok(extensions.len())
     }
 
     fn open_os_default_apps_settings(&self) -> Result<()> {
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.general")
+            .spawn()?;
         Ok(())
     }
 
     fn open_os_hdr_calibration_tool(&self) -> Result<()> {
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.Displays-Settings.extension")
+            .spawn()?;
         Ok(())
     }
 
-    fn store_credential(&self, _target: &str, _username: &str, _secret: &str) -> Result<()> {
-        Ok(())
+    fn store_credential(&self, target: &str, username: &str, secret: &str) -> Result<()> {
+        keychain::store_keychain_credential(target, username, secret)
     }
 
-    fn load_credential(&self, _target: &str) -> Result<Option<(String, String)>> {
-        Ok(None)
+    fn load_credential(&self, target: &str) -> Result<Option<(String, String)>> {
+        keychain::load_keychain_credential(target)
     }
 
     fn set_cursor_visible(&self, _visible: bool) {}
 
     fn reveal_in_file_manager(&self, path: &std::path::Path) -> Result<()> {
-        let _ = std::process::Command::new("open")
+        let _ = std::process::Command::new("/usr/bin/open")
             .arg("-R")
             .arg(path)
             .spawn()?;
@@ -83,28 +135,34 @@ impl PlatformServices for MacPlatformServices {
         if !dir.exists() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::process::Command::new("open").arg(dir).spawn()?;
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg(dir)
+            .spawn()?;
         Ok(())
     }
 
     fn execute_system_power_action(&self, action: crate::SystemPowerAction) -> Result<()> {
         match action {
             crate::SystemPowerAction::LockScreen => {
-                let _ = std::process::Command::new("pmset")
+                let _ = std::process::Command::new("/usr/bin/pmset")
                     .arg("displaysleepnow")
                     .spawn()?;
             }
             crate::SystemPowerAction::Sleep => {
-                let _ = std::process::Command::new("pmset")
+                let _ = std::process::Command::new("/usr/bin/pmset")
                     .arg("sleepnow")
                     .spawn()?;
             }
             crate::SystemPowerAction::Shutdown => {
-                let _ = std::process::Command::new("osascript")
+                let _ = std::process::Command::new("/usr/bin/osascript")
                     .args(["-e", "tell application \"System Events\" to shut down"])
                     .spawn()?;
             }
         }
         Ok(())
+    }
+
+    fn local_clock_hhmm(&self) -> String {
+        power::local_clock_hhmm()
     }
 }

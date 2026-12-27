@@ -481,6 +481,72 @@ impl DualLayerHdrHost {
     }
 }
 
+impl crate::video_host::VideoHost for DualLayerHdrHost {
+    fn video_wid(&self) -> Option<i64> {
+        Some(self.video_hwnd as i64)
+    }
+
+    fn ui_window_raw(&self) -> Option<isize> {
+        Some(self.ui_hwnd)
+    }
+
+    fn set_video_layer_active(&self, active: bool) {
+        DualLayerHdrHost::set_video_layer_active(self, active);
+    }
+
+    fn set_fullscreen_chrome(&self, fullscreen: bool) {
+        DualLayerHdrHost::set_fullscreen_chrome(self, fullscreen);
+    }
+
+    fn sync_mini_audio_window(&self, mini_active: bool, lyrics_open: bool, playlist_open: bool) {
+        DualLayerHdrHost::sync_mini_audio_window(self, mini_active, lyrics_open, playlist_open);
+    }
+
+    fn begin_synchronized_drag(&self) {
+        DualLayerHdrHost::begin_synchronized_drag(self);
+    }
+
+    fn set_always_on_top(&self, topmost: bool) {
+        DualLayerHdrHost::set_always_on_top(self, topmost);
+    }
+
+    fn is_cursor_inside_window(&self) -> bool {
+        DualLayerHdrHost::is_cursor_inside_window(self)
+    }
+
+    fn query_client_and_work_metrics(&self) -> Option<(i32, i32, i32, i32, f32)> {
+        DualLayerHdrHost::query_client_and_work_metrics(self)
+    }
+
+    fn is_zoomed_or_iconic(&self) -> bool {
+        DualLayerHdrHost::is_zoomed_or_iconic(self)
+    }
+
+    fn is_iconic(&self) -> bool {
+        DualLayerHdrHost::is_iconic(self)
+    }
+
+    fn is_maximized(&self) -> bool {
+        DualLayerHdrHost::is_maximized(self)
+    }
+
+    fn toggle_maximize(&self) {
+        DualLayerHdrHost::toggle_maximize(self);
+    }
+
+    fn query_window_origin(&self) -> Option<(i32, i32)> {
+        DualLayerHdrHost::query_window_origin(self)
+    }
+
+    fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool) {
+        DualLayerHdrHost::resize_client_centered(self, target_cw, target_ch, restore_if_zoomed);
+    }
+
+    fn request_graceful_close(&self) {
+        DualLayerHdrHost::request_graceful_close(self);
+    }
+}
+
 fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
     let vid_raw = SLAVE_VIDEO_HWND.load(Ordering::SeqCst);
     if vid_raw == 0 {

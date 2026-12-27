@@ -2,8 +2,11 @@
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod video_host;
 #[cfg(target_os = "windows")]
 pub mod windows;
+
+pub use video_host::VideoHost;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -118,6 +121,10 @@ pub fn acquire_single_instance_lock() -> bool {
     #[cfg(target_os = "windows")]
     {
         return windows::power::try_acquire_single_instance_mutex();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::power::try_acquire_single_instance_lock();
     }
     #[allow(unreachable_code)]
     true

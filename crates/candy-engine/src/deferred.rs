@@ -4,7 +4,7 @@
 //! delays first-frame window presentation by 1–2 seconds. `DeferredPlaybackEngine` lets the UI paint Frame 1
 //! immediately while initializing `libmpv` on a background thread and replaying any early CLI/drag-drop commands.
 
-use crate::backend::{EngineTelemetry, PlaybackEngine};
+use crate::backend::{EngineTelemetry, PlaybackEngine, RemoteStreamOptions};
 use crate::mpv::client::create_best_engine;
 use crate::smart_policy::EnginePolicyPlan;
 use anyhow::Result;
@@ -21,6 +21,7 @@ struct PendingCommands {
     muted: Option<bool>,
     speed: Option<f64>,
     media: Option<(PathBuf, f64)>,
+    remote_media: Option<(String, f64, RemoteStreamOptions)>,
     paused: Option<bool>,
     ext_subs: Vec<PathBuf>,
     ext_audios: Vec<PathBuf>,
@@ -49,6 +50,8 @@ impl PendingCommands {
         }
         if let Some((path, start_sec)) = &self.media {
             let _ = engine.load_media(path, *start_sec);
+        } else if let Some((uri, start_sec, opts)) = &self.remote_media {
+            let _ = engine.load_remote_uri(uri, *start_sec, opts);
         }
         for sub in &self.ext_subs {
             let _ = engine.add_external_subtitle(sub);
@@ -63,7 +66,7 @@ impl PendingCommands {
 }
 
 enum EngineSlot {
-    WarmingUp(PendingCommands),
+    WarmingUp(Box<PendingCommands>),
     Ready(Arc<dyn PlaybackEngine>),
 }
 
@@ -75,7 +78,7 @@ pub struct DeferredPlaybackEngine {
 impl DeferredPlaybackEngine {
     pub fn spawn(raw_wid: Option<i64>, engine_conf_path: Option<PathBuf>) -> Arc<Self> {
         let proxy = Arc::new(Self {
-            slot: Mutex::new(EngineSlot::WarmingUp(PendingCommands::default())),
+            slot: Mutex::new(EngineSlot::WarmingUp(Box::default())),
             eager_wake: Condvar::new(),
         });
         let weak_proxy = Arc::downgrade(&proxy);
@@ -87,7 +90,7 @@ impl DeferredPlaybackEngine {
                 // media was already requested via CLI / file association!
                 if let Some(strong) = weak_proxy.upgrade() {
                     let mut guard = strong.slot.lock();
-                    if matches!(&*guard, EngineSlot::WarmingUp(p) if p.media.is_none()) {
+                    if matches!(&*guard, EngineSlot::WarmingUp(p) if p.media.is_none() && p.remote_media.is_none()) {
                         let _ = strong
                             .eager_wake
                             .wait_for(&mut guard, Duration::from_millis(260));
@@ -159,6 +162,26 @@ impl PlaybackEngine for DeferredPlaybackEngine {
             |e| e.load_media(path, start_sec),
             |p| {
                 p.media = Some((path.to_path_buf(), start_sec));
+                p.remote_media = None;
+                p.paused = Some(false);
+                self.eager_wake.notify_all();
+            },
+        )
+    }
+
+    fn load_remote_uri(
+        &self,
+        uri: &str,
+        start_sec: f64,
+        options: &RemoteStreamOptions,
+    ) -> Result<()> {
+        let uri_owned = uri.to_string();
+        let opts_owned = options.clone();
+        self.dispatch_or_queue(
+            |e| e.load_remote_uri(uri, start_sec, options),
+            |p| {
+                p.media = None;
+                p.remote_media = Some((uri_owned, start_sec, opts_owned));
                 p.paused = Some(false);
                 self.eager_wake.notify_all();
             },
@@ -177,6 +200,7 @@ impl PlaybackEngine for DeferredPlaybackEngine {
             |e| e.stop(),
             |p| {
                 p.media = None;
+                p.remote_media = None;
                 p.paused = Some(true);
             },
         )
@@ -187,6 +211,9 @@ impl PlaybackEngine for DeferredPlaybackEngine {
             |e| e.seek_absolute(sec),
             |p| {
                 if let Some((_, start)) = &mut p.media {
+                    *start = sec.max(0.0);
+                }
+                if let Some((_, start, _)) = &mut p.remote_media {
                     *start = sec.max(0.0);
                 }
             },

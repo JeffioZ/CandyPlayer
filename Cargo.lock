@@ -577,6 +577,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "candy-core",
+ "quick-xml 0.43.0",
  "serde",
 ]
 
@@ -587,6 +588,7 @@ dependencies = [
  "anyhow",
  "parking_lot",
  "serde",
+ "serde_json",
  "windows 0.62.2",
 ]
 

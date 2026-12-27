@@ -206,7 +206,7 @@ impl PlayerShell {
                 cx.background_executor()
                     .timer(Duration::from_millis(CHILD_CLOSE_ANIM_MS + 15))
                     .await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = handle.update(cx, |_, win, _| win.remove_window());
                 });
             })

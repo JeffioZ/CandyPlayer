@@ -1,0 +1,118 @@
+//! Cross-platform video rendering host abstraction (Win32 Dual-Layer HDR / macOS NSView / Fallback).
+
+use anyhow::Result;
+use std::sync::Arc;
+
+/// Unified OS window/surface host interface for embedding `libmpv` underneath or inside the UI window.
+pub trait VideoHost: Send + Sync {
+    /// Native window handle (`HWND` on Windows, `NSView*` on macOS) passed to `libmpv --wid`.
+    fn video_wid(&self) -> Option<i64>;
+    /// Native top-level UI window handle (`HWND` on Windows, `NSView*` on macOS).
+    fn ui_window_raw(&self) -> Option<isize>;
+    /// Show or hide the underlying video rendering layer (hidden on Empty/Audio stages).
+    fn set_video_layer_active(&self, active: bool);
+    /// Toggle OS fullscreen window chrome (e.g., Win11 rounded corners/borders).
+    fn set_fullscreen_chrome(&self, fullscreen: bool);
+    /// Synchronize floating Mini Music Bar window geometry/clipping.
+    fn sync_mini_audio_window(&self, mini_active: bool, lyrics_open: bool, playlist_open: bool);
+    /// Start an OS-synchronized window drag operation.
+    fn begin_synchronized_drag(&self);
+    /// Pin or unpin the window above normal desktop windows.
+    fn set_always_on_top(&self, topmost: bool);
+    /// Check whether the OS cursor currently resides inside the player window.
+    fn is_cursor_inside_window(&self) -> bool;
+    /// Query `(client_w, client_h, work_max_w, work_max_h, dpi_scale)` for smart aspect-fit sizing.
+    fn query_client_and_work_metrics(&self) -> Option<(i32, i32, i32, i32, f32)>;
+    fn is_zoomed_or_iconic(&self) -> bool;
+    fn is_iconic(&self) -> bool;
+    fn is_maximized(&self) -> bool;
+    fn toggle_maximize(&self);
+    fn query_window_origin(&self) -> Option<(i32, i32)>;
+    fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool);
+    fn request_graceful_close(&self);
+}
+
+/// Bind a platform-native video host to the given raw UI window handle (`HWND` / `NSView*`).
+pub fn bind_video_host(ui_window_raw: isize, edge_snap: bool) -> Result<Arc<dyn VideoHost>> {
+    #[cfg(target_os = "windows")]
+    {
+        let host = crate::windows::video_host::DualLayerHdrHost::bind_overlay(
+            ui_window_raw,
+            edge_snap,
+        )?;
+        return Ok(Arc::new(host));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = edge_snap;
+        let host = crate::macos::video_host::MacVideoHost::bind_ns_view(ui_window_raw)?;
+        return Ok(Arc::new(host));
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (ui_window_raw, edge_snap);
+        Ok(Arc::new(FallbackVideoHost))
+    }
+}
+
+/// Update global edge-snapping preference for the active platform host.
+pub fn set_global_edge_snap(enabled: bool) {
+    #[cfg(target_os = "windows")]
+    crate::windows::video_host::DualLayerHdrHost::set_edge_snap(enabled);
+    #[cfg(not(target_os = "windows"))]
+    let _ = enabled;
+}
+
+/// Update global minimum-window-size mode for audio-only playback.
+pub fn set_global_audio_min_size_mode(is_audio_mode: bool) {
+    #[cfg(target_os = "windows")]
+    crate::windows::video_host::DualLayerHdrHost::set_audio_min_size_mode(is_audio_mode);
+    #[cfg(not(target_os = "windows"))]
+    let _ = is_audio_mode;
+}
+
+/// Temporarily suspend or restore always-on-top on a raw window handle (e.g. around native dialogs).
+pub fn set_topmost_raw(ui_window_raw: isize, topmost: bool) {
+    #[cfg(target_os = "windows")]
+    crate::windows::video_host::DualLayerHdrHost::set_topmost_raw(ui_window_raw, topmost);
+    #[cfg(not(target_os = "windows"))]
+    let _ = (ui_window_raw, topmost);
+}
+
+/// Headless/fallback no-op host for unsupported platforms and tests.
+pub struct FallbackVideoHost;
+
+impl VideoHost for FallbackVideoHost {
+    fn video_wid(&self) -> Option<i64> {
+        None
+    }
+    fn ui_window_raw(&self) -> Option<isize> {
+        None
+    }
+    fn set_video_layer_active(&self, _active: bool) {}
+    fn set_fullscreen_chrome(&self, _fullscreen: bool) {}
+    fn sync_mini_audio_window(&self, _mini: bool, _lyrics: bool, _playlist: bool) {}
+    fn begin_synchronized_drag(&self) {}
+    fn set_always_on_top(&self, _topmost: bool) {}
+    fn is_cursor_inside_window(&self) -> bool {
+        true
+    }
+    fn query_client_and_work_metrics(&self) -> Option<(i32, i32, i32, i32, f32)> {
+        None
+    }
+    fn is_zoomed_or_iconic(&self) -> bool {
+        false
+    }
+    fn is_iconic(&self) -> bool {
+        false
+    }
+    fn is_maximized(&self) -> bool {
+        false
+    }
+    fn toggle_maximize(&self) {}
+    fn query_window_origin(&self) -> Option<(i32, i32)> {
+        None
+    }
+    fn resize_client_centered(&self, _w: i32, _h: i32, _restore: bool) {}
+    fn request_graceful_close(&self) {}
+}

@@ -1,0 +1,134 @@
+//! macOS power management (`caffeinate` keep-awake, `pmset` battery telemetry, and single-instance lock).
+
+use crate::BatteryStatus;
+use parking_lot::Mutex;
+use std::fs::{File, OpenOptions};
+use std::os::unix::io::AsRawFd;
+use std::process::{Child, Command};
+use std::sync::OnceLock;
+
+static CAFFEINATE_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+static SINGLE_INSTANCE_LOCK: OnceLock<Mutex<Option<File>>> = OnceLock::new();
+
+// POSIX `flock` constants on macOS/BSD.
+const LOCK_EX: i32 = 2;
+const LOCK_NB: i32 = 4;
+
+unsafe extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+/// Acquire an exclusive non-blocking advisory lock in `$TMPDIR/candyplayer.instance.lock`.
+/// Returns `false` if another CandyPlayer process already holds the lock.
+pub fn try_acquire_single_instance_lock() -> bool {
+    let lock_path = std::env::temp_dir().join("candyplayer.instance.lock");
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+    else {
+        return true;
+    };
+
+    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+    if rc != 0 {
+        return false;
+    }
+
+    let slot = SINGLE_INSTANCE_LOCK.get_or_init(|| Mutex::new(None));
+    *slot.lock() = Some(file);
+    true
+}
+
+/// Toggle macOS display & idle sleep prevention using the built-in `/usr/bin/caffeinate` daemon
+/// bound to the current PID (`-w <pid>`), so sleep prevention is guaranteed to release on crash.
+pub fn set_keep_screen_awake(prevent_display_sleep: bool) {
+    let slot = CAFFEINATE_CHILD.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock();
+
+    if prevent_display_sleep {
+        if let Some(child) = guard.as_mut()
+            && matches!(child.try_wait(), Ok(None))
+        {
+            return;
+        }
+        let pid = std::process::id().to_string();
+        if let Ok(child) = Command::new("/usr/bin/caffeinate")
+            .args(["-d", "-i", "-w", &pid])
+            .spawn()
+        {
+            *guard = Some(child);
+        }
+    } else if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+pub fn read_battery_status() -> BatteryStatus {
+    let Ok(out) = Command::new("/usr/bin/pmset").args(["-g", "batt"]).output() else {
+        return BatteryStatus::default();
+    };
+    if !out.status.success() {
+        return BatteryStatus::default();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_pmset_batt(&text)
+}
+
+/// Pure-Rust parser for `pmset -g batt` output.
+pub fn parse_pmset_batt(text: &str) -> BatteryStatus {
+    let mut status = BatteryStatus::default();
+    for line in text.lines() {
+        if !line.contains("InternalBattery") {
+            continue;
+        }
+        status.has_battery = true;
+        let lower = line.to_ascii_lowercase();
+        status.is_charging = lower.contains("charging;")
+            || lower.contains("charged;")
+            || lower.contains("finishing charge")
+            || (lower.contains("ac power") && !lower.contains("discharging"));
+
+        if let Some(pct_pos) = line.find('%') {
+            let before = &line[..pct_pos];
+            let digits: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if let Ok(p) = digits.parse::<u8>() {
+                status.percent = p.min(100);
+                status.is_low_20_percent = !status.is_charging && status.percent <= 20;
+            }
+        }
+
+        // Parse remaining time like `4:32 remaining`
+        if let Some(rem_idx) = lower.find(" remaining") {
+            let prefix = &line[..rem_idx];
+            if let Some(token) = prefix.split_whitespace().last()
+                && let Some((h_s, m_s)) = token.split_once(':')
+                && let (Ok(h), Ok(m)) = (h_s.parse::<u32>(), m_s.parse::<u32>())
+            {
+                status.remaining_minutes = Some(h.saturating_mul(60).saturating_add(m));
+            }
+        }
+        break;
+    }
+    status
+}
+
+pub fn local_clock_hhmm() -> String {
+    let Ok(out) = Command::new("/bin/date").arg("+%H:%M").output() else {
+        return String::new();
+    };
+    if !out.status.success() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}

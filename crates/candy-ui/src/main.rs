@@ -117,7 +117,9 @@ fn main() {
             main_id_for_open.set(Some(window.window_handle().window_id()));
             #[cfg(target_os = "windows")]
             let main_hwnd = extract_win32_hwnd(window);
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(target_os = "macos")]
+            let main_hwnd = extract_macos_ns_view(window);
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             let main_hwnd: Option<isize> = None;
             #[cfg(target_os = "windows")]
             let hdr_host = main_hwnd.and_then(|ui| {
@@ -125,7 +127,13 @@ fn main() {
             });
             #[cfg(target_os = "windows")]
             let wid = hdr_host.map(|h| h.video_hwnd as i64);
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(target_os = "macos")]
+            let wid = main_hwnd.and_then(|view| {
+                candy_platform::video_host::bind_video_host(view, s.general.edge_snap)
+                    .ok()
+                    .and_then(|h| h.video_wid())
+            });
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             let wid: Option<i64> = None;
 
             let engine = DeferredPlaybackEngine::spawn(wid, Some(p.engine_conf.clone()));
@@ -154,6 +162,15 @@ fn extract_win32_hwnd(window: &gpui::Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn extract_macos_ns_view(window: &gpui::Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
         _ => None,
     }
 }

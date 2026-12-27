@@ -47,10 +47,20 @@ pub fn compute_head_fingerprint(path: &Path) -> (u64, u64) {
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut buf = [0u8; 65_536];
     let n = file.read(&mut buf).unwrap_or(0);
+    (size, fnv1a_64(&buf[..n]))
+}
+
+/// Deterministic FNV-1a fingerprint for remote/NAS media URIs where local 64KB disk reads are unavailable.
+pub fn compute_remote_fingerprint(uri: &str, size_bytes: Option<u64>) -> (u64, u64) {
+    let normalized = uri.trim();
+    (size_bytes.unwrap_or(0), fnv1a_64(normalized.as_bytes()))
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in &buf[..n] {
+    for &b in bytes {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    (size, hash)
+    hash
 }
