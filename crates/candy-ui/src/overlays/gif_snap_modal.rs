@@ -150,7 +150,7 @@ pub fn render_gif_snap_window_content(
                         tokens,
                         pill_group(
                             "gif-width-seg",
-                            &[(480u16, "480p"), (640, "640p"), (720, "720p")],
+                            &[(480u16, "480px"), (640, "640px"), (720, "720px")],
                             ctrl.gif_width,
                             tokens,
                             cx.listener(|this, &w, _, cx| {

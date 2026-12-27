@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 pub fn pill_group<T: Copy + PartialEq + 'static>(
     group_id: &'static str,
-    options: &[(T, &'static str)],
+    options: &[(T, &str)],
     selected: T,
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
@@ -21,7 +21,7 @@ pub fn pill_group<T: Copy + PartialEq + 'static>(
 /// Full-width equal-split segmented tab bar (`flex_1` items filling 100% of popover header width).
 pub fn pill_tabs_full<T: Copy + PartialEq + 'static>(
     group_id: &'static str,
-    options: &[(T, &'static str)],
+    options: &[(T, &str)],
     selected: T,
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
@@ -31,7 +31,7 @@ pub fn pill_tabs_full<T: Copy + PartialEq + 'static>(
 
 pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
     group_id: &'static str,
-    options: &[(T, &'static str)],
+    options: &[(T, &str)],
     selected: Option<T>,
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
@@ -41,7 +41,7 @@ pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
 
 fn pill_group_inner<T: Copy + PartialEq + 'static>(
     group_id: &'static str,
-    options: &[(T, &'static str)],
+    options: &[(T, &str)],
     selected: Option<T>,
     full_width: bool,
     tokens: ThemeTokens,
@@ -131,7 +131,7 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
             .on_mouse_down(MouseButton::Left, move |_ev, win, cx| {
                 handler(&val, win, cx);
             })
-            .child(label);
+            .child(label.to_string());
         if full_width {
             item = item.flex_1();
         }

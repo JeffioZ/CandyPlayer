@@ -38,8 +38,9 @@ pub fn is_non_black_frame(img: &RgbImage) -> bool {
 
 /// Generate evenly spaced candidate timestamps (`count = grid * grid`) avoiding exact 0% and 100% black bumpers.
 pub fn plan_contact_sheet_timestamps(duration_sec: f64, grid_dim: usize) -> Vec<f64> {
-    let total = grid_dim.clamp(3, 5) * grid_dim.clamp(3, 5);
-    if duration_sec <= 1.0 {
+    let dim = grid_dim.clamp(3, 5);
+    let total = dim * dim;
+    if !duration_sec.is_finite() || duration_sec <= 1.0 {
         return vec![0.0; total];
     }
     (0..total)
@@ -56,6 +57,7 @@ pub fn compose_contact_sheet(
     grid_dim: u32,
     include_header_band: bool,
 ) -> Result<RgbImage> {
+    const MAX_CANVAS_DIM: u32 = 16_384;
     if !(3..=5).contains(&grid_dim) {
         bail!("contact sheet grid must be 3, 4, or 5");
     }
@@ -67,8 +69,19 @@ pub fn compose_contact_sheet(
     let pad = 16u32;
     let header_h = if include_header_band { 72u32 } else { 0u32 };
 
-    let out_w = pad + grid_dim * (tile_w + pad);
-    let out_h = header_h + pad + grid_dim * (tile_h + pad);
+    let out_w = tile_w
+        .checked_add(pad)
+        .and_then(|v| v.checked_mul(grid_dim))
+        .and_then(|v| v.checked_add(pad))
+        .filter(|&v| v <= MAX_CANVAS_DIM)
+        .ok_or_else(|| anyhow::anyhow!("contact sheet output width exceeds safe limit"))?;
+    let out_h = tile_h
+        .checked_add(pad)
+        .and_then(|v| v.checked_mul(grid_dim))
+        .and_then(|v| v.checked_add(pad))
+        .and_then(|v| v.checked_add(header_h))
+        .filter(|&v| v <= MAX_CANVAS_DIM)
+        .ok_or_else(|| anyhow::anyhow!("contact sheet output height exceeds safe limit"))?;
     let mut canvas = RgbImage::from_pixel(out_w, out_h, Rgb([11, 14, 20]));
 
     if include_header_band {

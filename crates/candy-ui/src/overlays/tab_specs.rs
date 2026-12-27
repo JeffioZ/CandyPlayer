@@ -70,11 +70,22 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    let _ = this
+                                    if this.ctrl.snapshot.origin == candy_core::state::MediaOrigin::Stream {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            reveal_path.to_string_lossy().into_owned(),
+                                        ));
+                                        this.ctrl.show_hud("已复制流地址", None, false);
+                                    } else if this
                                         .ctrl
                                         .platform
-                                        .reveal_in_file_manager(&reveal_path);
-                                    this.ctrl.show_hud("已在文件夹中显示", None, false);
+                                        .reveal_in_file_manager(&reveal_path)
+                                        .is_ok()
+                                    {
+                                        this.ctrl.show_hud("已在文件夹中显示", None, false);
+                                    } else {
+                                        this.ctrl
+                                            .show_hud("无法打开文件所在目录", None, true);
+                                    }
                                     cx.notify();
                                 }),
                             )

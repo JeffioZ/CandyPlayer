@@ -672,6 +672,7 @@ impl PlayerShell {
             // when no child-window-relevant async job or timer expired.
             let child_relevant = child_dirty
                 || self.ctrl.gif_exporting
+                || self.ctrl.contact_sheet_exporting
                 || self.ctrl.factory_reset_confirm_until.is_some()
                 || self.ctrl.assoc_cat_closing_at.iter().any(|s| s.is_some());
             self.skip_child_window_observe = !child_relevant;
@@ -1062,6 +1063,7 @@ impl Render for PlayerShell {
                 .bg(rgba(0x00000000))
                 .opacity(close_opacity)
                 .on_key_down(cx.listener(Self::handle_key_down))
+                .on_key_up(cx.listener(Self::handle_key_up))
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                     if let Some(ref handle) = this.ctrl.active_scrollbar_handle {
                         if ev.pressed_button == Some(MouseButton::Left) {

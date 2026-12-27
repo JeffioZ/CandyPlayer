@@ -92,11 +92,16 @@ pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<()> {
         seq
     );
     let tmp_path = target.with_file_name(tmp_name);
-    {
+    let write_res = (|| -> Result<()> {
         let mut file = File::create(&tmp_path)
             .with_context(|| format!("failed to create temp file {}", tmp_path.display()))?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
     if let Err(err) = fs::rename(&tmp_path, target) {
         let _ = fs::remove_file(&tmp_path);

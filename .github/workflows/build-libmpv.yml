@@ -50,15 +50,26 @@ jobs:
     steps:
       - id: set
         shell: python3 {0}
+        env:
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_WINDOWS_ARCHES: ${{ inputs.windows_arches }}
+          INPUT_MACOS_X86_64: ${{ inputs.macos_include_x86_64 }}
         run: |
-          import datetime, json, os
-          platforms = "${{ inputs.platforms }}"
+          import datetime, json, os, re
+          platforms = os.environ.get("INPUT_PLATFORMS", "all").strip()
+          if platforms not in ("all", "windows", "macos"):
+              raise SystemExit(f"Unsupported platforms input: {platforms!r}")
           run_win = platforms in ("all", "windows")
           run_mac = platforms in ("all", "macos")
-          arches = [a.strip() for a in "${{ inputs.windows_arches }}".split(",") if a.strip()]
+          raw_arches = os.environ.get("INPUT_WINDOWS_ARCHES", "x86-64-v3")
+          arches = [a.strip() for a in raw_arches.split(",") if a.strip()]
+          arch_re = re.compile(r"^x86-64(-v[234])?$")
+          for a in arches:
+              if not arch_re.match(a):
+                  raise SystemExit(f"Invalid windows_arches entry: {a!r}")
           win_matrix = {"include": [{"gcc_arch": a} for a in arches]}
           mac_include = [{"arch": "arm64", "runner": "macos-latest"}]
-          if "${{ inputs.macos_include_x86_64 }}" == "true":
+          if os.environ.get("INPUT_MACOS_X86_64", "false").lower() == "true":
               mac_include.append({"arch": "x86_64", "runner": "macos-15-intel"})
           mac_matrix = {"include": mac_include}
           tag = "libmpv-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
@@ -117,7 +128,7 @@ jobs:
         run: |
           cmake -G Ninja \
             -DTARGET_ARCH=x86_64-w64-mingw32 \
-            -DGCC_ARCH=${{ matrix.gcc_arch }} \
+            -DGCC_ARCH="${{ matrix.gcc_arch }}" \
             -DCOMPILER_TOOLCHAIN=gcc \
             -DSINGLE_SOURCE_LOCATION="${{ runner.temp }}/src_packages" \
             -B build64 -S .
@@ -148,7 +159,7 @@ jobs:
 
       - name: Locate, strip, and package libmpv-2.dll
         run: |
-          mkdir -p dist/win-${{ matrix.gcc_arch }}
+          mkdir -p "dist/win-${{ matrix.gcc_arch }}"
           DLL_PATH="$(find mpv-winbuild/build64 -name 'libmpv-2.dll' | head -n 1)"
           if [[ -z "${DLL_PATH}" ]]; then
             echo "ERROR: libmpv-2.dll not found in build output" >&2
@@ -230,11 +241,13 @@ jobs:
             dist/CandyPlayer-libmpv-macos-${{ matrix.arch }}.tar.xz
 
   package-release:
-    needs: [plan, smoke-test-windows, build-and-test-macos]
+    needs: [plan, build-windows, smoke-test-windows, build-and-test-macos]
     if: |
       always() &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
       (needs.smoke-test-windows.result == 'success' || needs.smoke-test-windows.result == 'skipped') &&
-      (needs.build-and-test-macos.result == 'success' || needs.build-and-test-macos.result == 'skipped')
+      (needs.build-and-test-macos.result == 'success' || needs.build-and-test-macos.result == 'skipped') &&
+      (needs.smoke-test-windows.result == 'success' || needs.build-and-test-macos.result == 'success')
     runs-on: ubuntu-24.04
     steps:
       - name: Download all verified artifacts

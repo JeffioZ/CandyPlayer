@@ -168,6 +168,7 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
             }))
             .child(
                 div()
+                    .font_family(crate::theme::tokens::mono_font_family())
                     .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(if muted {

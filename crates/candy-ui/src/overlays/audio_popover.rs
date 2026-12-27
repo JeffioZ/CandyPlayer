@@ -415,7 +415,10 @@ pub fn render_audio_popover(
             .gap(px(10.0))
             .child(pill_tabs_full(
                 "audio-pop-tabs",
-                &[(false, "音轨"), (true, "声音调节")],
+                &[
+                    (false, ctrl.i18n.tr("audio_tracks")),
+                    (true, ctrl.i18n.tr("audio_tune")),
+                ],
                 tune_tab,
                 tokens,
                 cx.listener(|this, &tab, _, cx| {
@@ -444,20 +447,5 @@ fn adj_row(
     control: AnyElement,
     tokens: crate::theme::tokens::ThemeTokens,
 ) -> AnyElement {
-    div()
-        .w_full()
-        .py(px(4.0))
-        .border_b_1()
-        .border_color(tokens.row_divider)
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(tokens.fg_secondary)
-                .child(label),
-        )
-        .child(control)
-        .into_any_element()
+    crate::components::popover_row::popover_divider_row(label, false, control, tokens)
 }

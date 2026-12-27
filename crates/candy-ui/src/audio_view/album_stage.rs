@@ -16,7 +16,7 @@ use gpui::{
     StyledImage as _, div, ease_out_quint, hsla, img, point, px,
 };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub fn render_audio_album_stage(
     shell: &PlayerShell,
@@ -307,7 +307,8 @@ pub fn render_audio_album_stage(
                         "audio-backdrop-fade-{}",
                         ctrl.audio_backdrop_seq
                     )),
-                    Animation::new(Duration::from_millis(420)).with_easing(ease_out_quint()),
+                    Animation::new(crate::components::motion::motion_duration(420))
+                        .with_easing(ease_out_quint()),
                     |el, t| el.opacity(t),
                 ),
         )
@@ -375,7 +376,8 @@ pub fn render_audio_album_stage(
         )
         .with_animation(
             "audio-stage-reveal",
-            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+            Animation::new(crate::components::motion::motion_duration(220))
+                .with_easing(ease_out_quint()),
             |el, t| el.opacity(t),
         )
         .into_any_element()

@@ -244,6 +244,7 @@ pub struct AppController {
     pub context_menu_pos: Option<(f32, f32)>,
     pub drag_hover_active: bool,
     pub settings_tab: SettingsTab,
+    pub video_popover_color_tab: bool,
     pub audio_popover_tune_tab: bool,
     pub sub_popover_tune_tab: bool,
     pub recording_hotkey_action: Option<ShortcutAction>,
@@ -259,6 +260,7 @@ pub struct AppController {
     pub gif_width: u16,
     pub gif_fps: u8,
     pub gif_exporting: bool,
+    pub contact_sheet_exporting: bool,
     pub contact_sheet_grid: u8,
     pub contact_sheet_header: bool,
     pub mini_lyrics_dock_open: bool,
@@ -427,6 +429,7 @@ impl AppController {
             context_menu_pos: None,
             drag_hover_active: false,
             settings_tab: SettingsTab::General,
+            video_popover_color_tab: false,
             audio_popover_tune_tab: false,
             sub_popover_tune_tab: false,
             recording_hotkey_action: None,
@@ -442,6 +445,7 @@ impl AppController {
             gif_width: 640,
             gif_fps: 15,
             gif_exporting: false,
+            contact_sheet_exporting: false,
             contact_sheet_grid: 4,
             contact_sheet_header: true,
             mini_lyrics_dock_open: true,
@@ -666,7 +670,10 @@ impl AppController {
                 .open_child_windows
                 .iter()
                 .copied()
-                .filter(|&k| !(k == ChildWindowKind::GifSnap && self.gif_exporting))
+                .filter(|&k| {
+                    !(k == ChildWindowKind::GifSnap && self.gif_exporting)
+                        && !(k == ChildWindowKind::ContactSheet && self.contact_sheet_exporting)
+                })
                 .collect();
             for k in closable {
                 self.close_child_window(k);
@@ -894,8 +901,14 @@ impl AppController {
         }
         if self.settings.av.gyro_stabilization && next_kind == MediaKind::Video {
             let gyro = candy_engine::gyro::probe_gyro_metadata(&path);
-            if gyro != candy_engine::gyro::GyroTrackKind::None {
-                self.show_hud(format!("检测到陀螺仪元数据 ({gyro:?})"), None, false);
+            let gyro_label = match gyro {
+                candy_engine::gyro::GyroTrackKind::None => None,
+                candy_engine::gyro::GyroTrackKind::GoProGpmf => Some("GoPro GPMF"),
+                candy_engine::gyro::GyroTrackKind::CameraMotionCamm => Some("CAMM 陀螺仪"),
+                candy_engine::gyro::GyroTrackKind::AppleQuickTimeIMU => Some("Apple QuickTime IMU"),
+            };
+            if let Some(label) = gyro_label {
+                self.show_hud(format!("检测到陀螺仪元数据 · {label}"), None, false);
             }
         }
         if next_kind != MediaKind::Audio {

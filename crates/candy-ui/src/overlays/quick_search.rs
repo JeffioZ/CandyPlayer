@@ -186,12 +186,19 @@ pub fn render_quick_search_modal(
                 .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .items_center()
                         .gap(px(8.0))
                         .child(render_icon(IconKind::Search, 15.0, tokens.fg_muted))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_size(px(13.0))
                                 .text_color(if ctrl.quick_search_query.is_empty() {
                                     tokens.fg_muted

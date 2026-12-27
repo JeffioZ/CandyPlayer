@@ -86,23 +86,6 @@ pub fn render_audio_lyrics_popover(
                 tokens,
             ))
             .child(sub_row(
-                "逐字流光扫掠",
-                false,
-                toggle_switch(
-                    "lrc-sweep-switch",
-                    ctrl.settings.av.lyric_karaoke_sweep,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.av.lyric_karaoke_sweep =
-                            !this.ctrl.settings.av.lyric_karaoke_sweep;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
-                tokens,
-            ))
-            .child(sub_row(
                 "歌词偏移",
                 false,
                 div()
@@ -178,7 +161,9 @@ pub fn render_audio_lyrics_popover(
                         cx.listener(|this, &r: &f32, _, cx| {
                             let px_val = (16.0 + r * 14.0).round() as u8;
                             this.ctrl.settings.av.lyric_font_size_px = px_val.clamp(16, 30);
-                            let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                            this.ctrl.settings_dirty_save_at = Some(
+                                std::time::Instant::now() + std::time::Duration::from_millis(500),
+                            );
                             cx.notify();
                         }),
                     ))
@@ -230,7 +215,7 @@ pub fn render_sub_style_tune_tab(
             .bg(rgba(rgba_val))
             .border_2()
             .border_color(if active {
-                rgba(0xffffffff)
+                tokens.playhead_thumb
             } else {
                 rgba(0x00000044)
             });
@@ -326,9 +311,15 @@ pub fn render_sub_style_tune_tab(
                             return;
                         }
                         let s = (15.0 + r * 15.0).round() as u8;
-                        this.ctrl.settings.av.subtitle_font_size_px = s.clamp(15, 30);
-                        this.ctrl.apply_engine_smart_policy();
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        let clamped = s.clamp(15, 30);
+                        this.ctrl.settings.av.subtitle_font_size_px = clamped;
+                        let _ = this
+                            .ctrl
+                            .engine
+                            .set_property_str("sub-font-size", &(f32::from(clamped) * 1.9).round().to_string());
+                        this.ctrl.settings_dirty_save_at = Some(
+                            std::time::Instant::now() + std::time::Duration::from_millis(500),
+                        );
                         cx.notify();
                     }),
                 ))
@@ -516,13 +507,7 @@ pub fn sub_row(
     control: AnyElement,
     tokens: crate::theme::tokens::ThemeTokens,
 ) -> AnyElement {
-    let col = if dim_label { tokens.fg_muted } else { tokens.fg_secondary };
-    div()
-        .w_full().py(px(4.0)).border_b_1().border_color(tokens.row_divider)
-        .flex().items_center().justify_between()
-        .child(div().text_size(px(12.0)).text_color(col).child(label))
-        .child(control)
-        .into_any_element()
+    crate::components::popover_row::popover_divider_row(label, dim_label, control, tokens)
 }
 
 pub fn dashed_add_btn(
@@ -531,19 +516,5 @@ pub fn dashed_add_btn(
     tokens: crate::theme::tokens::ThemeTokens,
     on_click: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    div()
-        .id(id).w_full().h(px(30.0)).rounded(px(8.0))
-        .border_1().border_color(tokens.border_glass).bg(rgba(0xffffff08))
-        .flex().items_center().justify_center()
-        .text_size(px(12.0)).text_color(tokens.fg_secondary).cursor_pointer()
-        .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
-        .active(|s| {
-            s.bg(tokens.control_pressed)
-                .border_color(tokens.border_control_pressed)
-                .shadow(crate::components::motion::pressed_inset_shadow())
-                .pt(px(2.5))
-        })
-        .on_mouse_down(MouseButton::Left, on_click)
-        .child(label)
-        .into_any_element()
+    crate::components::popover_row::popover_dashed_add_btn(id, label, tokens, on_click)
 }

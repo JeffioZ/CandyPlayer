@@ -47,6 +47,7 @@ pub fn render_titlebar(
                 .bg(tokens.control_fill)
                 .flex()
                 .items_center()
+                .font_family(crate::theme::tokens::mono_font_family())
                 .text_size(px(11.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(tokens.fg_secondary)
@@ -77,6 +78,7 @@ pub fn render_titlebar(
                 .bg(tokens.control_fill)
                 .flex()
                 .items_center()
+                .font_family(crate::theme::tokens::mono_font_family())
                 .text_size(px(11.0))
                 .text_color(bat_color)
                 .child(bat_label),
@@ -147,7 +149,7 @@ pub fn render_titlebar(
 
         right = right.child(with_tip(
             "titlebar-specs-anchor",
-            "媒体信息".into(),
+            ctrl.i18n.tr("specs_title").to_string(),
             Some("Tab"),
             true,
             specs_el,
@@ -159,7 +161,7 @@ pub fn render_titlebar(
     if is_audio_stage {
         right = right.child(with_tip(
             "titlebar-mini-btn",
-            "迷你模式".into(),
+            ctrl.i18n.tr("mini_mode").to_string(),
             Some("Ctrl+M"),
             true,
             icon_button(
@@ -183,9 +185,9 @@ pub fn render_titlebar(
         .child(with_tip(
             "titlebar-pin-btn",
             if pinned {
-                "取消窗口置顶".into()
+                ctrl.i18n.tr("unpin_window").to_string()
             } else {
-                "窗口置顶".into()
+                ctrl.i18n.tr("pin_window").to_string()
             },
             Some("T"),
             true,

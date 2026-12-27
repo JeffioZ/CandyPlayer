@@ -230,3 +230,16 @@ fn live_libmpv_headless_pipeline_decodes_hdr10_pq_and_500_percent_gain() {
 
     let _ = fs::remove_dir_all(tmp_dir);
 }
+
+#[test]
+fn regression_thumbnail_nan_and_overflow_safety() {
+    use candy_engine::thumbnail::plan_contact_sheet_timestamps;
+
+    let nan_stamps = plan_contact_sheet_timestamps(f64::NAN, 4);
+    assert_eq!(nan_stamps.len(), 16);
+    assert!(nan_stamps.iter().all(|&t| t == 0.0));
+
+    let inf_stamps = plan_contact_sheet_timestamps(f64::INFINITY, 3);
+    assert_eq!(inf_stamps.len(), 9);
+    assert!(inf_stamps.iter().all(|&t| t == 0.0));
+}

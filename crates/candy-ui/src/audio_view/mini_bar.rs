@@ -151,15 +151,21 @@ pub fn render_mini_audio_bar(
                         }))
                         .with_animation(
                             lrc_anim_id,
-                            Animation::new(Duration::from_millis(if lyrics_closing {
-                                145
-                            } else {
-                                165
-                            }))
+                            Animation::new(crate::components::motion::motion_duration(
+                                if lyrics_closing { 145 } else { 165 },
+                            ))
                             .with_easing(ease_out_quint()),
                             move |el, t| {
+                                let reduced = crate::components::motion::is_reduced_motion();
                                 if lyrics_closing {
-                                    el.opacity((1.0 - t).max(0.0)).top(px(5.0 * t))
+                                    let op = (1.0 - t).max(0.0);
+                                    if reduced {
+                                        el.opacity(op)
+                                    } else {
+                                        el.opacity(op).top(px(5.0 * t))
+                                    }
+                                } else if reduced {
+                                    el.opacity(t)
                                 } else {
                                     el.opacity(t).top(px(5.0 * (1.0 - t)))
                                 }
@@ -591,6 +597,7 @@ pub fn render_mini_audio_bar(
             .collect();
         let audio_count = audio_items.len();
 
+        let audio_empty = audio_items.is_empty();
         for (i, item) in audio_items.into_iter().enumerate() {
             let p = PathBuf::from(&item.path);
             let is_cur = item.path == active_path;
@@ -662,10 +669,22 @@ pub fn render_mini_audio_bar(
                     .children((item.duration_sec > 0.5).then(|| {
                         div()
                             .flex_shrink_0()
+                            .font_family(crate::theme::tokens::mono_font_family())
                             .text_size(px(10.0))
                             .text_color(tokens.fg_muted)
                             .child(format_timecode(item.duration_sec, false))
                     })),
+            );
+        }
+
+        if audio_empty {
+            list = list.child(
+                div()
+                    .py(px(36.0))
+                    .text_center()
+                    .text_size(px(12.0))
+                    .text_color(tokens.fg_muted)
+                    .child("暂无音频曲目"),
             );
         }
 
@@ -763,15 +782,21 @@ pub fn render_mini_audio_bar(
                         if playlist_closing { "out" } else { "in" },
                         ctrl.mini_playlist_seq
                     )),
-                    Animation::new(Duration::from_millis(if playlist_closing {
-                        145
-                    } else {
-                        180
-                    }))
+                    Animation::new(crate::components::motion::motion_duration(
+                        if playlist_closing { 145 } else { 180 },
+                    ))
                     .with_easing(ease_out_quint()),
                     move |el, t| {
+                        let reduced = crate::components::motion::is_reduced_motion();
                         if playlist_closing {
-                            el.opacity((1.0 - t).max(0.0)).mt(px(-6.0 * t))
+                            let op = (1.0 - t).max(0.0);
+                            if reduced {
+                                el.opacity(op)
+                            } else {
+                                el.opacity(op).mt(px(-6.0 * t))
+                            }
+                        } else if reduced {
+                            el.opacity(t)
                         } else {
                             el.opacity(t).mt(px(-6.0 * (1.0 - t)))
                         }

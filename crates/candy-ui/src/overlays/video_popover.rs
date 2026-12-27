@@ -2,8 +2,11 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
-use crate::components::motion::{compute_control_popover_left, present_anchored_bottom_popover};
-use crate::components::pill_group::{pill_group, pill_group_optional};
+use crate::components::motion::{
+    animate_pane_reveal, compute_control_popover_left, present_anchored_bottom_popover,
+};
+use crate::components::pill_group::{pill_group, pill_group_optional, pill_tabs_full};
+use crate::components::popover_row::popover_divider_row;
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::components::slider::tune_slider_row_with_reset;
 use crate::components::svg_icon::{IconKind, render_icon};
@@ -29,8 +32,9 @@ pub fn render_video_popover(
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let tune = ctrl.snapshot.video_tuning;
+    let color_tab = ctrl.video_popover_color_tab;
     let left_px = compute_control_popover_left(win_w, 372.0, 229.0);
-    let max_body_h = (win_h - 172.0).clamp(180.0, 405.0);
+    let max_body_h = (win_h - 210.0).clamp(180.0, 320.0);
     let anim_id = SharedString::from(if is_closing {
         format!("video-pop-exit-{}", ctrl.popover_seq)
     } else {
@@ -61,7 +65,7 @@ pub fn render_video_popover(
         .child(transform_btn(
             "vid-rot-ccw",
             IconKind::RotateCcw,
-            tune.rotation_deg == 270,
+            tune.rotation_deg == 270 || tune.rotation_deg == 180,
             tokens,
             cx.listener(|this, _, _, cx| {
                 let next = (this.ctrl.snapshot.video_tuning.rotation_deg + 270) % 360;
@@ -109,15 +113,16 @@ pub fn render_video_popover(
         ))
         .into_any_element();
 
-    let scroll_inner = div()
-        .id("video-tune-scroll")
+    let picture_pane = div()
+        .id("video-picture-scroll")
         .max_h(px(max_body_h))
         .pr(px(8.0))
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(labeled_row(
+        .child(popover_divider_row(
             "画质场景",
+            false,
             pill_group(
                 "vid-scene-seg",
                 &[
@@ -135,8 +140,9 @@ pub fn render_video_popover(
             ),
             tokens,
         ))
-        .child(labeled_row(
+        .child(popover_divider_row(
             "画面比例",
+            false,
             pill_group(
                 "vid-aspect-seg",
                 &[
@@ -161,8 +167,9 @@ pub fn render_video_popover(
             ),
             tokens,
         ))
-        .child(labeled_row(
+        .child(popover_divider_row(
             "画幅模式",
+            false,
             pill_group(
                 "vid-fit-seg",
                 &[
@@ -183,8 +190,9 @@ pub fn render_video_popover(
             ),
             tokens,
         ))
-        .child(labeled_row(
+        .child(popover_divider_row(
             "播放窗口",
+            false,
             pill_group(
                 "vid-open-win-mode",
                 &[
@@ -213,8 +221,9 @@ pub fn render_video_popover(
             ),
             tokens,
         ))
-        .child(labeled_row(
+        .child(popover_divider_row(
             "窗口尺寸",
+            false,
             pill_group_optional(
                 "vid-win-scale",
                 &[(0u8, "0.5x"), (1u8, "1.0x"), (2u8, "1.5x"), (3u8, "2.0x")],
@@ -228,157 +237,188 @@ pub fn render_video_popover(
             ),
             tokens,
         ))
-        .child(labeled_row("旋转与翻转", transform_group, tokens))
-        .child(
-            div()
-                .py(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(tune_slider_row_with_reset(
-                    "vid-bright",
-                    "亮度",
-                    (f32::from(tune.brightness) + 30.0) / 60.0,
-                    format!("{:+}", tune.brightness),
-                    tune.brightness != 0,
-                    tokens,
-                    cx.listener(|this, &r: &f32, _, cx| {
-                        let v = ((r * 60.0 - 30.0).round() as i8).clamp(-30, 30);
-                        this.ctrl.snapshot.video_tuning.brightness = v;
-                        let _ = this.ctrl.engine.set_property_str("brightness", &v.to_string());
-                        cx.notify();
-                    }),
-                    Some(cx.listener(|this, _, _, cx| {
-                        this.ctrl.snapshot.video_tuning.brightness = 0;
-                        let _ = this.ctrl.engine.set_property_str("brightness", "0");
-                        cx.notify();
-                    })),
-                ))
-                .child(tune_slider_row_with_reset(
-                    "vid-contrast",
-                    "对比度",
-                    (f32::from(tune.contrast) + 30.0) / 60.0,
-                    format!("{:+}", tune.contrast),
-                    tune.contrast != 0,
-                    tokens,
-                    cx.listener(|this, &r: &f32, _, cx| {
-                        let v = ((r * 60.0 - 30.0).round() as i8).clamp(-30, 30);
-                        this.ctrl.snapshot.video_tuning.contrast = v;
-                        let _ = this.ctrl.engine.set_property_str("contrast", &v.to_string());
-                        cx.notify();
-                    }),
-                    Some(cx.listener(|this, _, _, cx| {
-                        this.ctrl.snapshot.video_tuning.contrast = 0;
-                        let _ = this.ctrl.engine.set_property_str("contrast", "0");
-                        cx.notify();
-                    })),
-                ))
-                .child(tune_slider_row_with_reset(
-                    "vid-sat",
-                    "饱和度",
-                    (f32::from(tune.saturation) + 40.0) / 80.0,
-                    format!("{:+}", tune.saturation),
-                    tune.saturation != 0,
-                    tokens,
-                    cx.listener(|this, &r: &f32, _, cx| {
-                        let v = ((r * 80.0 - 40.0).round() as i8).clamp(-40, 40);
-                        this.ctrl.snapshot.video_tuning.saturation = v;
-                        let _ = this.ctrl.engine.set_property_str("saturation", &v.to_string());
-                        cx.notify();
-                    }),
-                    Some(cx.listener(|this, _, _, cx| {
-                        this.ctrl.snapshot.video_tuning.saturation = 0;
-                        let _ = this.ctrl.engine.set_property_str("saturation", "0");
-                        cx.notify();
-                    })),
-                ))
-                .child(tune_slider_row_with_reset(
-                    "vid-hue",
-                    "色相",
-                    (f32::from(tune.hue) + 60.0) / 120.0,
-                    format!("{:+}°", tune.hue),
-                    tune.hue != 0,
-                    tokens,
-                    cx.listener(|this, &r: &f32, _, cx| {
-                        let v = ((r * 120.0 - 60.0).round() as i8).clamp(-60, 60);
-                        this.ctrl.snapshot.video_tuning.hue = v;
-                        let _ = this.ctrl.engine.set_property_str("hue", &v.to_string());
-                        cx.notify();
-                    }),
-                    Some(cx.listener(|this, _, _, cx| {
-                        this.ctrl.snapshot.video_tuning.hue = 0;
-                        let _ = this.ctrl.engine.set_property_str("hue", "0");
-                        cx.notify();
-                    })),
-                ))
-                .child(tune_slider_row_with_reset(
-                    "vid-gamma",
-                    "伽马",
-                    (f32::from(tune.gamma) + 20.0) / 40.0,
-                    format!("{:+}", tune.gamma),
-                    tune.gamma != 0,
-                    tokens,
-                    cx.listener(|this, &r: &f32, _, cx| {
-                        let v = ((r * 40.0 - 20.0).round() as i8).clamp(-20, 20);
-                        this.ctrl.snapshot.video_tuning.gamma = v;
-                        let _ = this.ctrl.engine.set_property_str("gamma", &v.to_string());
-                        cx.notify();
-                    }),
-                    Some(cx.listener(|this, _, _, cx| {
-                        this.ctrl.snapshot.video_tuning.gamma = 0;
-                        let _ = this.ctrl.engine.set_property_str("gamma", "0");
-                        cx.notify();
-                    })),
-                )),
-        )
-        .child(
-            div()
-                .pt(px(4.0))
-                .border_t_1()
-                .border_color(tokens.border_subtle)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(tokens.fg_muted)
-                        .child(rot_hint),
-                )
-                .child(secondary_button(
-                    "video-reset-btn",
-                    "恢复默认",
-                    tokens,
-                    false,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.snapshot.video_mode = VideoMode::Original;
-                        this.ctrl.snapshot.aspect_ratio = AspectRatio::Original;
-                        this.ctrl.snapshot.fit_mode = FitMode::Contain;
-                        this.ctrl.snapshot.video_tuning = EphemeralVideoTuning::default();
-                        for (k, v) in [
-                            ("video-rotate", "0"),
-                            ("video-aspect-override", "-1"),
-                            ("panscan", "0.0"),
-                            ("keepaspect", "yes"),
-                            ("brightness", "0"),
-                            ("contrast", "0"),
-                            ("saturation", "0"),
-                            ("hue", "0"),
-                            ("gamma", "0"),
-                            ("vf", ""),
-                        ] {
-                            let _ = this.ctrl.engine.set_property_str(k, v);
-                        }
-                        this.ctrl.apply_engine_smart_policy();
-                        this.ctrl.show_hud("画面参数已恢复默认", None, false);
-                        cx.notify();
-                    }),
-                )),
-        );
+        .child(popover_divider_row("旋转与翻转", false, transform_group, tokens));
 
-    let scroll_area =
-        with_vertical_scrollbar("video-tune-scrollbar", scroll_inner, &ctrl.scrolls.video_tune, ctrl, cx);
+    let color_pane = div()
+        .id("video-color-scroll")
+        .max_h(px(max_body_h))
+        .pr(px(8.0))
+        .py(px(4.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(tune_slider_row_with_reset(
+            "vid-bright",
+            "亮度",
+            (f32::from(tune.brightness) + 30.0) / 60.0,
+            format!("{:+}", tune.brightness),
+            tune.brightness != 0,
+            tokens,
+            cx.listener(|this, &r: &f32, _, cx| {
+                let v = ((r * 60.0 - 30.0).round() as i8).clamp(-30, 30);
+                this.ctrl.snapshot.video_tuning.brightness = v;
+                let _ = this.ctrl.engine.set_property_str("brightness", &v.to_string());
+                cx.notify();
+            }),
+            Some(cx.listener(|this, _, _, cx| {
+                this.ctrl.snapshot.video_tuning.brightness = 0;
+                let _ = this.ctrl.engine.set_property_str("brightness", "0");
+                cx.notify();
+            })),
+        ))
+        .child(tune_slider_row_with_reset(
+            "vid-contrast",
+            "对比度",
+            (f32::from(tune.contrast) + 30.0) / 60.0,
+            format!("{:+}", tune.contrast),
+            tune.contrast != 0,
+            tokens,
+            cx.listener(|this, &r: &f32, _, cx| {
+                let v = ((r * 60.0 - 30.0).round() as i8).clamp(-30, 30);
+                this.ctrl.snapshot.video_tuning.contrast = v;
+                let _ = this.ctrl.engine.set_property_str("contrast", &v.to_string());
+                cx.notify();
+            }),
+            Some(cx.listener(|this, _, _, cx| {
+                this.ctrl.snapshot.video_tuning.contrast = 0;
+                let _ = this.ctrl.engine.set_property_str("contrast", "0");
+                cx.notify();
+            })),
+        ))
+        .child(tune_slider_row_with_reset(
+            "vid-sat",
+            "饱和度",
+            (f32::from(tune.saturation) + 40.0) / 80.0,
+            format!("{:+}", tune.saturation),
+            tune.saturation != 0,
+            tokens,
+            cx.listener(|this, &r: &f32, _, cx| {
+                let v = ((r * 80.0 - 40.0).round() as i8).clamp(-40, 40);
+                this.ctrl.snapshot.video_tuning.saturation = v;
+                let _ = this.ctrl.engine.set_property_str("saturation", &v.to_string());
+                cx.notify();
+            }),
+            Some(cx.listener(|this, _, _, cx| {
+                this.ctrl.snapshot.video_tuning.saturation = 0;
+                let _ = this.ctrl.engine.set_property_str("saturation", "0");
+                cx.notify();
+            })),
+        ))
+        .child(tune_slider_row_with_reset(
+            "vid-hue",
+            "色相",
+            (f32::from(tune.hue) + 60.0) / 120.0,
+            format!("{:+}°", tune.hue),
+            tune.hue != 0,
+            tokens,
+            cx.listener(|this, &r: &f32, _, cx| {
+                let v = ((r * 120.0 - 60.0).round() as i8).clamp(-60, 60);
+                this.ctrl.snapshot.video_tuning.hue = v;
+                let _ = this.ctrl.engine.set_property_str("hue", &v.to_string());
+                cx.notify();
+            }),
+            Some(cx.listener(|this, _, _, cx| {
+                this.ctrl.snapshot.video_tuning.hue = 0;
+                let _ = this.ctrl.engine.set_property_str("hue", "0");
+                cx.notify();
+            })),
+        ))
+        .child(tune_slider_row_with_reset(
+            "vid-gamma",
+            "伽马",
+            (f32::from(tune.gamma) + 20.0) / 40.0,
+            format!("{:+}", tune.gamma),
+            tune.gamma != 0,
+            tokens,
+            cx.listener(|this, &r: &f32, _, cx| {
+                let v = ((r * 40.0 - 20.0).round() as i8).clamp(-20, 20);
+                this.ctrl.snapshot.video_tuning.gamma = v;
+                let _ = this.ctrl.engine.set_property_str("gamma", &v.to_string());
+                cx.notify();
+            }),
+            Some(cx.listener(|this, _, _, cx| {
+                this.ctrl.snapshot.video_tuning.gamma = 0;
+                let _ = this.ctrl.engine.set_property_str("gamma", "0");
+                cx.notify();
+            })),
+        ));
+
+    let active_pane = if color_tab { color_pane } else { picture_pane };
+    let scroll_area = with_vertical_scrollbar(
+        "video-tune-scrollbar",
+        active_pane,
+        &ctrl.scrolls.video_tune,
+        ctrl,
+        cx,
+    );
+    let animated_body = animate_pane_reveal(
+        SharedString::from(format!(
+            "video-tab-pane-{}-{}",
+            if color_tab { "color" } else { "pic" },
+            ctrl.popover_tab_switch_seq
+        )),
+        div().child(scroll_area),
+    );
+
+    let color_modified = tune.brightness != 0
+        || tune.contrast != 0
+        || tune.saturation != 0
+        || tune.hue != 0
+        || tune.gamma != 0;
+    let footer_hint = if color_tab {
+        if color_modified {
+            "色彩已调整".to_string()
+        } else {
+            "色彩默认".to_string()
+        }
+    } else {
+        rot_hint
+    };
+
+    let mut footer = div()
+        .pt(px(6.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(tokens.fg_muted)
+                .child(footer_hint),
+        )
+        .child(secondary_button(
+            "video-reset-btn",
+            ctrl.i18n.tr("action_reset_default"),
+            tokens,
+            false,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.ctrl.snapshot.video_mode = VideoMode::Original;
+                this.ctrl.snapshot.aspect_ratio = AspectRatio::Original;
+                this.ctrl.snapshot.fit_mode = FitMode::Contain;
+                this.ctrl.snapshot.video_tuning = EphemeralVideoTuning::default();
+                for (k, v) in [
+                    ("video-rotate", "0"),
+                    ("video-aspect-override", "-1"),
+                    ("panscan", "0.0"),
+                    ("keepaspect", "yes"),
+                    ("brightness", "0"),
+                    ("contrast", "0"),
+                    ("saturation", "0"),
+                    ("hue", "0"),
+                    ("gamma", "0"),
+                    ("vf", ""),
+                ] {
+                    let _ = this.ctrl.engine.set_property_str(k, v);
+                }
+                this.ctrl.apply_engine_smart_policy();
+                this.ctrl.show_hud("画面参数已恢复默认", None, false);
+                cx.notify();
+            }),
+        ));
+    if color_tab {
+        footer = footer.border_t_1().border_color(tokens.border_subtle);
+    }
 
     Some(present_anchored_bottom_popover(
         anim_id,
@@ -390,7 +430,7 @@ pub fn render_video_popover(
             .id("video-popover")
             .w(px(372.0))
             .px(px(14.0))
-            .pt(px(11.0))
+            .pt(px(12.0))
             .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
@@ -399,19 +439,30 @@ pub fn render_video_popover(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .pb(px(9.0))
-                    .border_b_1()
-                    .border_color(tokens.border_subtle)
-                    .text_size(px(13.0))
-                    .line_height(px(18.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(tokens.fg_primary)
-                    .child("画面调校"),
-            )
-            .child(scroll_area),
+            .gap(px(10.0))
+            .child(pill_tabs_full(
+                "video-pop-tabs",
+                &[
+                    (false, ctrl.i18n.tr("video_tab_picture")),
+                    (true, ctrl.i18n.tr("video_tab_color")),
+                ],
+                color_tab,
+                tokens,
+                cx.listener(|this, &tab, _, cx| {
+                    if this.ctrl.video_popover_color_tab != tab {
+                        this.ctrl.video_popover_color_tab = tab;
+                        this.ctrl.popover_tab_switch_seq =
+                            this.ctrl.popover_tab_switch_seq.wrapping_add(1);
+                        this.ctrl
+                            .scrolls
+                            .video_tune
+                            .set_offset(gpui::point(px(0.0), px(0.0)));
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(animated_body)
+            .child(footer),
     ))
 }
 
@@ -470,28 +521,5 @@ fn transform_btn(
                 tokens.fg_secondary
             },
         ))
-        .into_any_element()
-}
-
-fn labeled_row(
-    label: &'static str,
-    control: AnyElement,
-    tokens: crate::theme::tokens::ThemeTokens,
-) -> AnyElement {
-    div()
-        .w_full()
-        .py(px(3.0))
-        .border_b_1()
-        .border_color(tokens.row_divider)
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(tokens.fg_secondary)
-                .child(label),
-        )
-        .child(control)
         .into_any_element()
 }

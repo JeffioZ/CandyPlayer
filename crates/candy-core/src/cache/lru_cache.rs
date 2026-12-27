@@ -1,8 +1,10 @@
 //! 200 MB disk LRU cache for keyframes, album art thumbnails, and MediaInfo reports (`mtime + size` validated).
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use parking_lot::Mutex;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_CACHE_LIMIT_BYTES: u64 = 200 * 1024 * 1024;
@@ -11,11 +13,16 @@ pub const DEFAULT_CACHE_LIMIT_BYTES: u64 = 200 * 1024 * 1024;
 pub struct DiskLruCache {
     root: PathBuf,
     max_bytes: u64,
+    io_lock: Arc<Mutex<()>>,
 }
 
 impl DiskLruCache {
     pub fn new(root: PathBuf, max_bytes: u64) -> Self {
-        Self { root, max_bytes }
+        Self {
+            root,
+            max_bytes,
+            io_lock: Arc::new(Mutex::new(())),
+        }
     }
 
     pub fn with_default_limit(root: PathBuf) -> Self {
@@ -49,8 +56,20 @@ impl DiskLruCache {
         format!("{namespace}_{hash:016x}_{suffix}")
     }
 
+    fn safe_entry_path(&self, key: &str) -> Option<PathBuf> {
+        if key.is_empty() || key.contains(['/', '\\', '\0']) {
+            return None;
+        }
+        let mut comps = Path::new(key).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(seg)), None) => Some(self.root.join(seg)),
+            _ => None,
+        }
+    }
+
     pub fn get_path(&self, key: &str) -> Option<PathBuf> {
-        let path = self.root.join(key);
+        let path = self.safe_entry_path(key)?;
+        let _guard = self.io_lock.lock();
         if !path.is_file() {
             return None;
         }
@@ -61,7 +80,8 @@ impl DiskLruCache {
     }
 
     pub fn get(&self, key: &str) -> Option<Vec<u8>> {
-        let path = self.root.join(key);
+        let path = self.safe_entry_path(key)?;
+        let _guard = self.io_lock.lock();
         let bytes = fs::read(&path).ok()?;
         // Touch mtime to record recent LRU access
         if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
@@ -71,10 +91,13 @@ impl DiskLruCache {
     }
 
     pub fn put(&self, key: &str, data: &[u8]) -> Result<PathBuf> {
+        let Some(path) = self.safe_entry_path(key) else {
+            bail!("invalid cache key: {key:?}");
+        };
+        let _guard = self.io_lock.lock();
         fs::create_dir_all(&self.root)?;
-        let path = self.root.join(key);
         crate::config::atomic_write_bytes(&path, data)?;
-        self.evict_if_needed()?;
+        self.evict_if_needed(Some(&path))?;
         Ok(path)
     }
 
@@ -91,6 +114,7 @@ impl DiskLruCache {
     }
 
     pub fn clear_all(&self) -> Result<u64> {
+        let _guard = self.io_lock.lock();
         let freed = self.total_bytes();
         if self.root.exists() {
             for entry in fs::read_dir(&self.root)?.flatten() {
@@ -102,7 +126,7 @@ impl DiskLruCache {
         Ok(freed)
     }
 
-    fn evict_if_needed(&self) -> Result<()> {
+    fn evict_if_needed(&self, protect_path: Option<&Path>) -> Result<()> {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return Ok(());
         };
@@ -125,6 +149,9 @@ impl DiskLruCache {
         for (path, len, _) in files {
             if total <= self.max_bytes {
                 break;
+            }
+            if protect_path.is_some_and(|p| p == path) {
+                continue;
             }
             if fs::remove_file(&path).is_ok() {
                 total = total.saturating_sub(len);

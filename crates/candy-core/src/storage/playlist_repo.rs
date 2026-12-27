@@ -101,23 +101,9 @@ impl PlaylistRepo {
                         item.added_unix,
                     ],
                 )?;
-                search_fts::upsert_fts_tx(
-                    &tx,
-                    &item.path,
-                    &item.title,
-                    &item.artist,
-                    &item.album,
-                    &item.format_tags,
-                    item.origin,
-                )?;
             }
-            // Remove orphaned FTS entries that belong to neither playlist nor history
-            tx.execute(
-                "DELETE FROM media_fts
-                 WHERE path NOT IN (SELECT path FROM playlist_items)
-                   AND path NOT IN (SELECT path FROM history_items)",
-                [],
-            )?;
+            // Bulk-rebuild FTS5 index once in O(N) instead of O(N^2) per-row unindexed path scans
+            search_fts::rebuild_fts_tx(&tx)?;
             tx.commit()?;
             Ok(())
         })

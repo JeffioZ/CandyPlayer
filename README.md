@@ -17,10 +17,13 @@ candy-ui (GPUI 0.3 原生 GPU 界面与交互编排)
 ### 核心工程设计
 
 - **双层零拷贝 10-bit HDR 合成（Windows）**：`candy-platform` 创建 `WS_POPUP | WS_DISABLED` 底层 `video_hwnd` 交由 `libmpv --wid` 独占运行 `vo=gpu-next` + `gpu-api=d3d11` + `d3d11-flip=yes`，保留显卡硬件解码与 10-bit PQ/HLG DirectFlip/MPO 直通；上层 `ui_hwnd` 由原版 `gpui 0.3` 以 `WindowBackgroundAppearance::Transparent`（DirectComposition 预乘 Alpha）创建，通过 `GWLP_WNDPROC` 子类化钩子在 `WM_WINDOWPOSCHANGED` 中将视频层严格锁定在 `ui_hwnd` 下方 1:1 贴合，并在 `WM_NCCALCSIZE` 中消除非客户区白边，无需分支修改 `gpui` 源码。
-- **运行时动态加载 `libmpv`**：`candy-engine` 通过 `libloading` 在运行时按「可执行文件同级目录 → 工作区 `bin/` → 系统 `PATH`」顺序查找 `libmpv-2.dll`。编译期无需安装 C/C++ 工具链或导入库；未检测到动态库时自动回退至 `MockPlaybackEngine`，保证全量纯 Rust 单元与集成测试可独立运行。
+- **运行时动态加载 `libmpv`**：`candy-engine` 通过 `libloading` 在运行时优先读取环境变量 `CANDY_MPV_DLL`，其次按「可执行文件同级目录 → 工作区 `bin/` → 系统 `PATH`」顺序查找 `libmpv-2.dll`。编译期无需安装 C/C++ 工具链或导入库；未检测到动态库时自动回退至 `MockPlaybackEngine`，保证全量纯 Rust 单元与集成测试可独立运行。
 - **纯领域层隔离（`candy-core`）**：不依赖任何 UI 框架、FFI 或平台 API。内置 SQLite WAL 存储与 `PRAGMA quick_check` 损坏自愈、FTS5 快速检索、200MB 磁盘 LRU 缩略图/波形缓存、三态参数持久化（全局持久化 / 单片记忆 / 切片归零）、同目录智能剧集匹配、多编码字幕自动修复（UTF-8 / GB18030 / Big5 / Shift-JIS）及 LRC / ELRC / TTML / YRC / QRC / SRT / VTT / ASS 歌词解析。
 - **智能音画策略（`candy-engine`）**：支持基于显示器色域与峰值亮度的 HDR/SDR 色调映射切换、HDR 模式下 OSD/字幕 120 nits 抑光（`#CDD2DA`）、基于 `libmpv` 原生 `libswresample` 矩阵的多声道转立体声中置人声 `+2.5 dB` 补偿与防破音归一化、HDMI AVR/eARC 独占源码直通（非 AVR 设备自动回退无损浮点 PCM）、以及 `Y_avg > 18.0` 黑帧过滤和 MPC 故事板网格拼接。
-- **Mineral Cobalt Cinema 界面体系（`candy-ui`）**：基于 `gpui 0.3` 构建无边框画布，支持贴边磁吸（`14px` 阈值，按住 `Alt` 临时取消）、全屏自动去除圆角描边与全屏系统时钟、三态窗口尺寸策略（适应窗口 / 适应画面 `85%` 上限去黑边 / 定宽去黑边）及窗口位置记忆。播控区提供停止播放、进度条悬停视频帧预览与进度条右键 A-B/片头片尾快捷菜单；底部 5 类浮层覆盖倍速、画面（支持单滑块复位）、声音（支持输出设备直切与延迟一键归零）、字幕及工具（含 GIF 动图截取、`Ctrl+G` 精确时间跳转与定时关闭）；侧边抽屉支持多选、拖拽重排、排序、已播/未播筛选与单项右键菜单。偏好设置提供自定义快进/快退步长、截图保存目录、播完后动作（退出/睡眠/锁屏/关机 + 15 秒安全倒计时）、最小化/锁屏自动暂停、单/多实例切换、快捷键退格解绑、5 类语义化文件关联图标与 Windows 资源管理器右键菜单集成，内置跟随系统及中/繁/英/日界面语言与 `PotPlayer` / `IINA` / `VLC` 三套快捷键预设。
+- **Mineral Cobalt Cinema 界面体系（`candy-ui`）**：基于 `gpui 0.3` 构建无边框画布：
+  - **窗口与画布**：支持贴边磁吸（`14px` 阈值，按住 `Alt` 临时取消）、全屏自动去除圆角描边与全屏系统时钟、三态窗口尺寸策略（适应窗口 / 适应画面 `85%` 上限去黑边 / 定宽去黑边）及窗口位置记忆。
+  - **播控与播放列表**：播控区提供停止播放、进度条悬停视频帧预览与右键 A-B/片头片尾快捷菜单；底部 5 类浮层覆盖倍速、画面（支持单滑块复位）、声音（支持输出设备直切与延迟一键归零）、字幕及工具（含 GIF 动图截取、`Ctrl+G` 精确时间跳转与定时关闭）；侧边抽屉支持多选、拖拽重排、排序、已播/未播筛选与单项右键菜单。
+  - **偏好设置与系统集成**：支持自定义快进/快退步长、截图保存目录、播完后动作（退出/睡眠/锁屏/关机 + 15 秒安全倒计时）、最小化/锁屏自动暂停、单/多实例切换、快捷键退格解绑、5 类语义化文件关联图标与 Windows 资源管理器右键菜单集成，内置跟随系统及中/繁/英/日界面语言与 `PotPlayer` / `IINA` / `VLC` 三套快捷键预设。
 
 ## 目录结构
 
@@ -32,6 +35,7 @@ CandyPlayer/
 │   ├── icons/                  # 应用矢量图标资源
 │   └── themes/                 # Mineral Cobalt Cinema 主题令牌定义
 ├── bin/                        # 本地开发期放置 libmpv-2.dll（已加入 .gitignore）
+├── scripts/                    # libmpv 定制构建脚本、Smoke Test 与 macOS 打包配置
 └── crates/
     ├── candy-core/             # L1 领域模型、SQLite 存储、字幕/歌词/标签/列表解析
     ├── candy-engine/           # L2 libmpv FFI、智能音画策略、故事板与 MediaInfo
@@ -46,7 +50,7 @@ CandyPlayer/
 
 - Windows 10 / 11（64-bit）
 - Rust 1.85+（支持 Rust Edition 2024）
-- 运行真实音视频解码需准备 `libmpv-2.dll`（推荐使用本仓库 `.github/workflows/build-libmpv.yml` 自动构建的 **GPL 满血精简版**，保留蓝光原盘 `libbluray`、`dvdnav`、`librubberband`、`vulkan`、`libavfilter` 与 `x86-64-v3` 优化，裁掉视频编码器与脚本引擎后约 55–68 MB；亦兼容 `zhongfly/mpv-winbuild`、`shinchiro/mpv-winbuild-cmake` 全量版及 `media-kit` 精简版，详见 [scripts/libmpv/README.md](scripts/libmpv/README.md)），放置于以下任一路径：
+- 运行真实音视频解码需准备 `libmpv-2.dll`（推荐使用本仓库 `.github/workflows/build-libmpv.yml` 自动构建的 **GPL 播放精简版**，保留蓝光原盘 `libbluray`、`dvdnav`、`librubberband`、`vulkan`、`libavfilter` 与 `x86-64-v3` 优化，裁掉视频编码器与脚本引擎后约 55–68 MB；亦兼容 `zhongfly/mpv-winbuild`、`shinchiro/mpv-winbuild-cmake` 全量版及 `media-kit` 精简版，详见 [scripts/libmpv/README.md](scripts/libmpv/README.md)），放置于以下任一路径：
   - `bin/libmpv-2.dll`（开发期 `cargo run` 自动识别）
   - `target/debug/libmpv-2.dll` 或 `target/release/libmpv-2.dll`（与 `CandyPlayer.exe` 同级）
 
@@ -73,7 +77,7 @@ CandyPlayer 启动时自动检测可执行文件同级目录是否存在 `data/`
 - **便携模式**：若 `CandyPlayer.exe` 同级存在 `data/`，所有配置（`config.toml`、`keymaps.toml`、`engine.conf`）、数据库（`library.db`）、缩略图缓存（`cache/`）与崩溃日志均写入该 `data/` 目录，不读写系统目录。
 - **常规模式**：默认使用 `%LOCALAPPDATA%\CandyPlayer\`（macOS 预留路径为 `~/Library/Application Support/CandyPlayer/`）。
 
-日志系统默认关闭磁盘写入（零日常磁盘 I/O），仅在发生 `panic` 时写入 `logs/crash.log`，或在「设置 → 高级」中手动开启调试日志后输出脱敏运行日志。
+日志系统默认关闭磁盘写入（零日常磁盘 I/O），仅在发生 `panic` 时写入 `logs/crash.log`，或在「偏好设置 → 高级」中手动开启调试日志后输出脱敏运行日志。
 
 ## 当前实现范围说明
 

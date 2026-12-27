@@ -33,4 +33,13 @@ impl I18nDict {
     pub fn tr<'a>(&'a self, key: &'a str) -> &'a str {
         self.entries.get(key).map(String::as_str).unwrap_or(key)
     }
+
+    /// Format a localized template containing `{name}` placeholders.
+    pub fn tr_fmt(&self, key: &str, args: &[(&str, &str)]) -> String {
+        let mut out = self.tr(key).to_string();
+        for (k, v) in args {
+            out = out.replace(&format!("{{{k}}}"), v);
+        }
+        out
+    }
 }

@@ -74,7 +74,7 @@ pub fn detect_dvd_root(path: &Path) -> Option<PathBuf> {
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("VIDEO_TS"))
         {
-            return path.parent().map(Path::to_path_buf);
+            return non_empty_parent(path);
         }
         if path.join("VIDEO_TS").is_dir() {
             return Some(path.to_path_buf());
@@ -90,15 +90,16 @@ pub fn detect_dvd_root(path: &Path) -> Option<PathBuf> {
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("VIDEO_TS"))
         {
-            return parent.parent().map(Path::to_path_buf);
+            return non_empty_parent(parent);
         }
-        return Some(parent.to_path_buf());
+        return (!parent.as_os_str().is_empty()).then(|| parent.to_path_buf());
     }
     None
 }
 
 /// Enumerate `BDMV/PLAYLIST/*.mpls` playlists (Theatrical / Director's Cut / Extras) sorted by stream payload size.
 pub fn list_bdmv_titles(disc_root: &Path) -> Vec<BlurayTitleInfo> {
+    const MAX_MPLS_BYTES: u64 = 4 * 1024 * 1024;
     let playlist_dir = disc_root.join("BDMV").join("PLAYLIST");
     let Ok(entries) = fs::read_dir(playlist_dir) else {
         return Vec::new();
@@ -111,18 +112,23 @@ pub fn list_bdmv_titles(disc_root: &Path) -> Vec<BlurayTitleInfo> {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("mpls"))
         })
-        .enumerate()
-        .filter_map(|(i, p)| {
+        .filter_map(|p| {
+            let meta = fs::metadata(&p).ok()?;
+            if meta.len() > MAX_MPLS_BYTES {
+                return None;
+            }
             let head = fs::read(&p).ok()?;
             if !head.starts_with(b"MPLS0") {
                 return None;
             }
             let name = p.file_stem()?.to_string_lossy().into_owned();
-            Some(BlurayTitleInfo {
-                mpls_name: name,
-                index: i as u32,
-                estimated_size_bytes: head.len() as u64,
-            })
+            Some((name, head.len() as u64))
+        })
+        .enumerate()
+        .map(|(i, (mpls_name, estimated_size_bytes))| BlurayTitleInfo {
+            mpls_name,
+            index: i as u32,
+            estimated_size_bytes,
         })
         .collect();
 

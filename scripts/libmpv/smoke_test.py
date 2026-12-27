@@ -325,7 +325,7 @@ def run_smoke_test(lib_path: Path, strict: bool) -> int:
         # 5. Check screenshot image encoders
         encoders = get_prop("encoder-list")
         for enc in ("png", "mjpeg"):
-            if enc in encoders or enc in (lib_path.read_bytes().decode("latin1")):
+            if enc in encoders:
                 print(f"[PASS] Screenshot image encoder present: {enc}")
             else:
                 msg = f"Missing screenshot image encoder: {enc}"

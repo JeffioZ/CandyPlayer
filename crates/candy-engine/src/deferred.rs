@@ -82,7 +82,7 @@ impl DeferredPlaybackEngine {
             eager_wake: Condvar::new(),
         });
         let weak_proxy = Arc::downgrade(&proxy);
-        let _ = std::thread::Builder::new()
+        let spawn_res = std::thread::Builder::new()
             .name("candy-mpv-warmup".into())
             .spawn(move || {
                 // Yield 260ms so GPUI presents Frame 1 without contending on Windows's process-wide
@@ -98,13 +98,24 @@ impl DeferredPlaybackEngine {
                 }
                 let live = create_best_engine(raw_wid, engine_conf_path.as_deref());
                 if let Some(strong) = weak_proxy.upgrade() {
-                    let mut guard = strong.slot.lock();
-                    if let EngineSlot::WarmingUp(pending) = &*guard {
-                        pending.replay_into(live.as_ref());
+                    let pending = {
+                        let mut guard = strong.slot.lock();
+                        let prev = std::mem::replace(&mut *guard, EngineSlot::Ready(Arc::clone(&live)));
+                        match prev {
+                            EngineSlot::WarmingUp(p) => Some(p),
+                            EngineSlot::Ready(_) => None,
+                        }
+                    };
+                    if let Some(p) = pending {
+                        p.replay_into(live.as_ref());
                     }
-                    *guard = EngineSlot::Ready(live);
                 }
             });
+        if spawn_res.is_err() {
+            let fallback: Arc<dyn PlaybackEngine> =
+                Arc::new(crate::backend::MockPlaybackEngine::new());
+            *proxy.slot.lock() = EngineSlot::Ready(fallback);
+        }
         proxy
     }
 
@@ -163,6 +174,8 @@ impl PlaybackEngine for DeferredPlaybackEngine {
             |p| {
                 p.media = Some((path.to_path_buf(), start_sec));
                 p.remote_media = None;
+                p.ext_subs.clear();
+                p.ext_audios.clear();
                 p.paused = Some(false);
                 self.eager_wake.notify_all();
             },
@@ -182,6 +195,8 @@ impl PlaybackEngine for DeferredPlaybackEngine {
             |p| {
                 p.media = None;
                 p.remote_media = Some((uri_owned, start_sec, opts_owned));
+                p.ext_subs.clear();
+                p.ext_audios.clear();
                 p.paused = Some(false);
                 self.eager_wake.notify_all();
             },
@@ -201,6 +216,8 @@ impl PlaybackEngine for DeferredPlaybackEngine {
             |p| {
                 p.media = None;
                 p.remote_media = None;
+                p.ext_subs.clear();
+                p.ext_audios.clear();
                 p.paused = Some(true);
             },
         )

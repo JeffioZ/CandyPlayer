@@ -13,7 +13,6 @@ use gpui::{
 };
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 fn compute_rail_ratio(
     mouse_x: f32,
@@ -345,10 +344,18 @@ pub fn render_timeline_row(
                 )
         };
 
+        let reduced = crate::components::motion::is_reduced_motion();
         rail = rail.child(preview_el.with_animation(
             "timeline-scrub-preview-in",
-            Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
-            |el, t| el.opacity(t).mb(px(-4.0 * (1.0 - t))),
+            Animation::new(crate::components::motion::motion_duration(120))
+                .with_easing(ease_out_quint()),
+            move |el, t| {
+                if reduced {
+                    el.opacity(t)
+                } else {
+                    el.opacity(t).mb(px(-4.0 * (1.0 - t)))
+                }
+            },
         ));
     }
 
@@ -364,6 +371,7 @@ pub fn render_timeline_row(
                 .w(px(58.0))
                 .flex_shrink_0()
                 .whitespace_nowrap()
+                .font_family(crate::theme::tokens::mono_font_family())
                 .text_size(px(11.0))
                 .text_color(tokens.fg_secondary)
                 .child(cur_label),
@@ -376,6 +384,7 @@ pub fn render_timeline_row(
             .w(px(64.0))
             .flex_shrink_0()
             .whitespace_nowrap()
+            .font_family(crate::theme::tokens::mono_font_family())
             .text_right()
             .text_size(px(11.0))
             .text_color(tokens.fg_muted)

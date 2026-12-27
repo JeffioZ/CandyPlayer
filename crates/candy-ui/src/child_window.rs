@@ -322,8 +322,10 @@ impl ChildModalWindow {
         let shell_for_close = shell.clone();
         window.on_window_should_close(cx, move |_win, cx| {
             shell_for_close.update(cx, |s, cx| {
-                // Prevent accidental dismissal while ffmpeg GIF export is actively running.
-                if kind == ChildWindowKind::GifSnap && s.ctrl.gif_exporting {
+                // Prevent accidental dismissal while ffmpeg GIF or contact-sheet export is actively running.
+                if (kind == ChildWindowKind::GifSnap && s.ctrl.gif_exporting)
+                    || (kind == ChildWindowKind::ContactSheet && s.ctrl.contact_sheet_exporting)
+                {
                     return false;
                 }
                 // Intercept OS close (e.g. Alt+F4) to play the smooth GPU close animation first.

@@ -45,13 +45,14 @@ pub(crate) fn parse_yrc(text: &str) -> LyricDocument {
         if !full_text.is_empty() {
             lines.push(LyricLine {
                 start_ms: s_ms,
-                end_ms: Some(s_ms + d_ms),
+                end_ms: Some(s_ms.saturating_add(d_ms)),
                 text: full_text,
                 translation: None,
                 words,
             });
         }
     }
+    lines.sort_by_key(|l| l.start_ms);
     let has_word_sync = lines.iter().any(|l| !l.words.is_empty());
     LyricDocument {
         is_timed: !lines.is_empty(),
@@ -105,7 +106,7 @@ pub(crate) fn parse_ttml(xml: &str) -> LyricDocument {
                     }
                     in_translation_span = is_trans;
                     if let Some(ws) = b {
-                        let dur = end_t.unwrap_or(ws + 250).saturating_sub(ws);
+                        let dur = end_t.unwrap_or_else(|| ws.saturating_add(250)).saturating_sub(ws);
                         cur_word_timing = Some((ws, dur));
                     }
                 }
@@ -114,7 +115,10 @@ pub(crate) fn parse_ttml(xml: &str) -> LyricDocument {
                 if let Some(line) = cur_line.as_mut() {
                     let s = t.as_ref();
                     if in_translation_span {
-                        line.translation = Some(s.trim().to_string());
+                        match &mut line.translation {
+                            Some(existing) => existing.push_str(s),
+                            None => line.translation = Some(s.to_string()),
+                        }
                     } else {
                         line.text.push_str(s);
                         if let Some((ws, wd)) = cur_word_timing {
@@ -123,6 +127,40 @@ pub(crate) fn parse_ttml(xml: &str) -> LyricDocument {
                                 duration_ms: wd,
                                 text: s.to_string(),
                             });
+                        }
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(g)) => {
+                if let Some(line) = cur_line.as_mut() {
+                    let resolved = match g.as_ref() {
+                        "amp" => Some("&".to_string()),
+                        "lt" => Some("<".to_string()),
+                        "gt" => Some(">".to_string()),
+                        "quot" => Some("\"".to_string()),
+                        "apos" => Some("'".to_string()),
+                        other => g
+                            .resolve_char_ref()
+                            .ok()
+                            .flatten()
+                            .map(|c| c.to_string())
+                            .or_else(|| Some(format!("&{other};"))),
+                    };
+                    if let Some(s) = resolved {
+                        if in_translation_span {
+                            match &mut line.translation {
+                                Some(existing) => existing.push_str(&s),
+                                None => line.translation = Some(s),
+                            }
+                        } else {
+                            line.text.push_str(&s);
+                            if let Some((ws, wd)) = cur_word_timing {
+                                line.words.push(LyricWordSpan {
+                                    start_ms: ws,
+                                    duration_ms: wd,
+                                    text: s,
+                                });
+                            }
                         }
                     }
                 }
@@ -136,6 +174,12 @@ pub(crate) fn parse_ttml(xml: &str) -> LyricDocument {
                     && let Some(mut line) = cur_line.take()
                 {
                     line.text = line.text.trim().to_string();
+                    if let Some(tr) = line.translation.as_mut() {
+                        *tr = tr.trim().to_string();
+                        if tr.is_empty() {
+                            line.translation = None;
+                        }
+                    }
                     if !line.text.is_empty() {
                         lines.push(line);
                     }
@@ -145,6 +189,7 @@ pub(crate) fn parse_ttml(xml: &str) -> LyricDocument {
             _ => {}
         }
     }
+    lines.sort_by_key(|l| l.start_ms);
     let has_word_sync = lines.iter().any(|l| !l.words.is_empty());
     let has_bilingual = lines.iter().any(|l| l.translation.is_some());
     LyricDocument {
@@ -185,6 +230,7 @@ pub(crate) fn parse_srt_vtt(text: &str) -> LyricDocument {
             }
         }
     }
+    lines.sort_by_key(|l| l.start_ms);
     let has_bilingual = lines.iter().any(|l| l.translation.is_some());
     LyricDocument {
         is_timed: !lines.is_empty(),
@@ -250,17 +296,32 @@ pub(crate) fn parse_flexible_time_ms(raw: &str) -> Option<u64> {
     let s = raw.trim().trim_end_matches('s').replace(',', ".");
     let parts: Vec<&str> = s.split(':').collect();
     match parts.as_slice() {
-        [sec] => sec.parse::<f64>().ok().map(|v| (v * 1000.0).round() as u64),
+        [sec] => {
+            let v: f64 = sec.parse().ok()?;
+            if !v.is_finite() || !(0.0..=1e12).contains(&v) {
+                return None;
+            }
+            Some((v * 1000.0).round() as u64)
+        }
         [m, sec] => {
             let mm: u64 = m.parse().ok()?;
             let ss: f64 = sec.parse().ok()?;
-            Some(mm * 60_000 + (ss * 1000.0).round() as u64)
+            if !ss.is_finite() || !(0.0..=1e12).contains(&ss) {
+                return None;
+            }
+            mm.checked_mul(60_000)?
+                .checked_add((ss * 1000.0).round() as u64)
         }
         [h, m, sec] => {
             let hh: u64 = h.parse().ok()?;
             let mm: u64 = m.parse().ok()?;
             let ss: f64 = sec.parse().ok()?;
-            Some(hh * 3_600_000 + mm * 60_000 + (ss * 1000.0).round() as u64)
+            if !ss.is_finite() || !(0.0..=1e12).contains(&ss) {
+                return None;
+            }
+            hh.checked_mul(3_600_000)?
+                .checked_add(mm.checked_mul(60_000)?)?
+                .checked_add((ss * 1000.0).round() as u64)
         }
         _ => None,
     }

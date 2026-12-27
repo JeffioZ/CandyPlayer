@@ -102,14 +102,14 @@ impl PlatformServices for MacPlatformServices {
     fn open_os_default_apps_settings(&self) -> Result<()> {
         let _ = std::process::Command::new("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.preference.general")
-            .spawn()?;
+            .status()?;
         Ok(())
     }
 
     fn open_os_hdr_calibration_tool(&self) -> Result<()> {
         let _ = std::process::Command::new("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.Displays-Settings.extension")
-            .spawn()?;
+            .status()?;
         Ok(())
     }
 
@@ -127,7 +127,7 @@ impl PlatformServices for MacPlatformServices {
         let _ = std::process::Command::new("/usr/bin/open")
             .arg("-R")
             .arg(path)
-            .spawn()?;
+            .status()?;
         Ok(())
     }
 
@@ -137,7 +137,7 @@ impl PlatformServices for MacPlatformServices {
         }
         let _ = std::process::Command::new("/usr/bin/open")
             .arg(dir)
-            .spawn()?;
+            .status()?;
         Ok(())
     }
 
@@ -146,17 +146,17 @@ impl PlatformServices for MacPlatformServices {
             crate::SystemPowerAction::LockScreen => {
                 let _ = std::process::Command::new("/usr/bin/pmset")
                     .arg("displaysleepnow")
-                    .spawn()?;
+                    .status()?;
             }
             crate::SystemPowerAction::Sleep => {
                 let _ = std::process::Command::new("/usr/bin/pmset")
                     .arg("sleepnow")
-                    .spawn()?;
+                    .status()?;
             }
             crate::SystemPowerAction::Shutdown => {
                 let _ = std::process::Command::new("/usr/bin/osascript")
                     .args(["-e", "tell application \"System Events\" to shut down"])
-                    .spawn()?;
+                    .status()?;
             }
         }
         Ok(())

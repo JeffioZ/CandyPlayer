@@ -49,7 +49,14 @@ pub fn find_companion_lyric_file(audio_path: &Path) -> Option<PathBuf> {
     None
 }
 
+const MAX_LYRIC_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DECOMPRESSED_LYRIC_BYTES: u64 = 4 * 1024 * 1024;
+
 pub fn load_lyrics_from_file(path: &Path) -> Option<LyricDocument> {
+    let meta = fs::metadata(path).ok()?;
+    if meta.len() > MAX_LYRIC_FILE_BYTES {
+        return None;
+    }
     let raw = fs::read(path).ok()?;
     let ext = path
         .extension()
@@ -254,7 +261,10 @@ fn parse_elrc_words(body: &str, line_start_ms: u64) -> (String, Vec<LyricWordSpa
     let plain: String = marks.iter().map(|(_, w)| w.as_str()).collect();
     let mut spans = Vec::with_capacity(marks.len());
     for i in 0..marks.len() {
-        let next_ts = marks.get(i + 1).map(|(t, _)| *t).unwrap_or(marks[i].0 + 350);
+        let next_ts = marks
+            .get(i + 1)
+            .map(|(t, _)| *t)
+            .unwrap_or_else(|| marks[i].0.saturating_add(350));
         spans.push(LyricWordSpan {
             start_ms: marks[i].0,
             duration_ms: next_ts.saturating_sub(marks[i].0).max(40),
@@ -268,15 +278,23 @@ fn parse_mm_ss_ms(tag: &str) -> Option<u64> {
     let (m_str, sec_str) = tag.trim().split_once(':')?;
     let mins: u64 = m_str.parse().ok()?;
     let secs: f64 = sec_str.replace(',', ".").parse().ok()?;
-    Some(mins * 60_000 + (secs * 1000.0).round() as u64)
+    if !secs.is_finite() || !(0.0..=1e12).contains(&secs) {
+        return None;
+    }
+    let min_ms = mins.checked_mul(60_000)?;
+    min_ms.checked_add((secs * 1000.0).round() as u64)
 }
 
 fn try_decompress_zlib_payload(raw: &[u8]) -> Option<String> {
     for offset in [0usize, 4, 11] {
         if raw.len() > offset + 2 {
-            let mut dec = ZlibDecoder::new(&raw[offset..]);
+            let dec = ZlibDecoder::new(&raw[offset..]);
+            let mut bounded = dec.take(MAX_DECOMPRESSED_LYRIC_BYTES + 1);
             let mut buf = Vec::new();
-            if dec.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+            if bounded.read_to_end(&mut buf).is_ok()
+                && !buf.is_empty()
+                && (buf.len() as u64) <= MAX_DECOMPRESSED_LYRIC_BYTES
+            {
                 return Some(decode_text_smart(&buf));
             }
         }

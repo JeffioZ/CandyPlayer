@@ -316,5 +316,13 @@ fn playlist_multi_select_reorder_batch_delete_and_clear_with_undo() {
     ctrl.undo_last_playlist_removal();
     assert_eq!(ctrl.playlist_items.len(), 4);
 
+    // 6. Regression: stepping volume down from >100% boost decrements smoothly,
+    // and stepping up without boost never drops volume below current boosted level.
+    ctrl.snapshot.volume_percent = 180;
+    ctrl.adjust_volume(-5, false);
+    assert_eq!(ctrl.snapshot.volume_percent, 175);
+    ctrl.adjust_volume(5, false);
+    assert_eq!(ctrl.snapshot.volume_percent, 175);
+
     let _ = std::fs::remove_dir_all(tmp);
 }

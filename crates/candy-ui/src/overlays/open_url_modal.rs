@@ -67,25 +67,36 @@ pub fn render_open_url_window_content(
                     .child(
                         div()
                             .w_full()
-                            .min_h(px(40.0))
+                            .h(px(40.0))
                             .px(px(12.0))
-                            .py(px(9.0))
                             .rounded(px(10.0))
                             .border_1()
-                            .border_color(if has_text {
+                            .border_color(if has_text && !can_play {
+                                tokens.accent_hdr
+                            } else if has_text {
                                 tokens.selected_row_border
                             } else {
                                 tokens.border_control
                             })
                             .bg(tokens.control_fill)
+                            .flex()
+                            .items_center()
                             .overflow_hidden()
-                            .text_size(px(13.0))
-                            .text_color(if has_text {
-                                tokens.fg_primary
-                            } else {
-                                tokens.fg_muted
-                            })
-                            .child(display_text),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(13.0))
+                                    .text_color(if has_text {
+                                        tokens.fg_primary
+                                    } else {
+                                        tokens.fg_muted
+                                    })
+                                    .child(display_text),
+                            ),
                     )
                     .child(
                         div()
@@ -95,9 +106,22 @@ pub fn render_open_url_window_content(
                             .gap(px(8.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_size(px(11.0))
-                                    .text_color(tokens.fg_muted)
-                                    .child("支持 HTTP / HLS (.m3u8) / RTSP / RTMP / WebDAV · Ctrl+V 粘贴"),
+                                    .text_color(if has_text && !can_play {
+                                        tokens.accent_hdr
+                                    } else {
+                                        tokens.fg_muted
+                                    })
+                                    .child(if has_text && !can_play {
+                                        "请输入包含协议前缀的完整地址（如 https:// 或 rtsp://）"
+                                    } else {
+                                        "支持 HTTP / HLS (.m3u8) / RTSP / RTMP / WebDAV · Ctrl+V 粘贴"
+                                    }),
                             )
                             .child(
                                 div()
@@ -107,7 +131,7 @@ pub fn render_open_url_window_content(
                                     .gap(px(8.0))
                                     .child(secondary_button(
                                         "open-url-paste-btn",
-                                        "粘贴",
+                                        ctrl.i18n.tr("action_paste"),
                                         tokens,
                                         false,
                                         false,
@@ -123,7 +147,7 @@ pub fn render_open_url_window_content(
                                     .children(has_text.then(|| {
                                         secondary_button(
                                             "open-url-clear-btn",
-                                            "清空",
+                                            ctrl.i18n.tr("action_clear"),
                                             tokens,
                                             false,
                                             false,
@@ -135,7 +159,7 @@ pub fn render_open_url_window_content(
                                     }))
                                     .child(primary_button(
                                         "open-url-play-btn",
-                                        "播放",
+                                        ctrl.i18n.tr("action_play"),
                                         tokens,
                                         !can_play,
                                         cx.listener(|this, _, _, cx| {

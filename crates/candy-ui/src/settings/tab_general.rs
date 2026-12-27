@@ -247,6 +247,43 @@ pub fn render_tab_general(
         tokens,
     );
 
+    let (update_hint, checking_updates) = match &shell.ctrl.update_stage {
+        candy_network::updater::UpdateStage::Idle { .. } => {
+            (i18n.tr("update_idle_hint").to_string(), false)
+        }
+        candy_network::updater::UpdateStage::Checking { .. } => {
+            (i18n.tr("update_checking_hint").to_string(), true)
+        }
+        candy_network::updater::UpdateStage::UpToDate { .. } => {
+            (i18n.tr("set_cur_version_hint").to_string(), false)
+        }
+        candy_network::updater::UpdateStage::Available { version, .. } => (
+            i18n.tr_fmt("update_found_fmt", &[("version", version)]),
+            false,
+        ),
+        candy_network::updater::UpdateStage::Downloading { version, progress } => {
+            let pct = format!("{:.0}", progress * 100.0);
+            (
+                i18n.tr_fmt("update_downloading_fmt", &[("version", version), ("pct", &pct)]),
+                true,
+            )
+        }
+        candy_network::updater::UpdateStage::ReadyToInstallOnExit { version, .. } => (
+            i18n.tr_fmt("update_ready_fmt", &[("version", version)]),
+            false,
+        ),
+        candy_network::updater::UpdateStage::VerificationFailed { reason } => {
+            let localized = match reason.as_str() {
+                "unconfigured" => i18n.tr("update_err_unconfigured").to_string(),
+                "insecure_url" => i18n.tr("update_err_insecure").to_string(),
+                "unreachable" => i18n.tr("update_err_unreachable").to_string(),
+                "aborted" => i18n.tr("update_err_aborted").to_string(),
+                other => other.to_string(),
+            };
+            (localized, false)
+        }
+    };
+
     let update_group = settings_group(
         i18n.tr("set_grp_update"),
         vec![
@@ -269,20 +306,56 @@ pub fn render_tab_general(
             ),
             settings_row_with_hint(
                 format!("{} v{}", i18n.tr("set_cur_version"), env!("CARGO_PKG_VERSION")),
-                i18n.tr("set_cur_version_hint"),
+                update_hint,
                 secondary_button(
                     "set-check-upd-btn",
-                    i18n.tr("set_check_update"),
+                    if checking_updates {
+                        i18n.tr("update_checking_btn")
+                    } else {
+                        i18n.tr("set_check_update")
+                    },
                     tokens,
                     false,
-                    false,
+                    checking_updates,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.show_hud(
-                            format!("当前已是最新正式版本 v{}", env!("CARGO_PKG_VERSION")),
-                            None,
-                            false,
-                        );
+                        if matches!(
+                            this.ctrl.update_stage,
+                            candy_network::updater::UpdateStage::Checking { .. }
+                        ) {
+                            return;
+                        }
+                        let cur = env!("CARGO_PKG_VERSION").to_string();
+                        this.ctrl.update_stage = candy_network::updater::UpdateStage::Checking {
+                            current_version: cur.clone(),
+                        };
                         cx.notify();
+                        cx.spawn(async move |weak, cx| {
+                            let started = std::time::Instant::now();
+                            let (tx, rx) = async_channel::bounded(1);
+                            let _ = std::thread::Builder::new()
+                                .name("candy-update-check".into())
+                                .spawn(move || {
+                                    let res =
+                                        candy_network::updater::check_updates_blocking(&cur);
+                                    let _ = tx.send_blocking(res);
+                                });
+                            let result = rx.recv().await.unwrap_or_else(|_| {
+                                candy_network::updater::UpdateStage::VerificationFailed {
+                                    reason: "aborted".to_string(),
+                                }
+                            });
+                            // Enforce >=420ms minimum busy display duration to avoid flashing
+                            let elapsed = started.elapsed();
+                            let min_dur = std::time::Duration::from_millis(420);
+                            if elapsed < min_dur {
+                                cx.background_executor().timer(min_dur - elapsed).await;
+                            }
+                            let _ = weak.update(cx, |this, cx| {
+                                this.ctrl.update_stage = result;
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     }),
                 ),
                 tokens,

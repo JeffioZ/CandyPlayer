@@ -3,7 +3,8 @@
 use crate::storage::migrations::apply_migrations;
 use anyhow::Result;
 use parking_lot::Mutex;
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,7 +30,7 @@ impl LibraryDb {
                 path: Some(path.to_path_buf()),
                 recovered_from_corruption: false,
             }),
-            Err(err) => {
+            Err(err) if is_sqlite_corruption(&err) => {
                 tracing::warn!("SQLite integrity check failed ({err}), backing up and self-healing");
                 backup_corrupt_files(path);
                 let conn = Self::try_open_healthy(path)?;
@@ -39,6 +40,7 @@ impl LibraryDb {
                     recovered_from_corruption: true,
                 })
             }
+            Err(err) => Err(err),
         }
     }
 
@@ -54,7 +56,7 @@ impl LibraryDb {
 
     fn try_open_healthy(path: &Path) -> Result<Connection> {
         let existed = fs::metadata(path).is_ok_and(|m| m.len() > 0);
-        let wal_dirty = PathBuf::from(format!("{}-wal", path.display()))
+        let wal_dirty = append_path_suffix(path, "-wal")
             .metadata()
             .is_ok_and(|m| m.len() > 0);
         let mut conn = Connection::open(path)?;
@@ -91,15 +93,38 @@ impl LibraryDb {
     }
 }
 
+fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = OsString::from(path.as_os_str());
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn is_sqlite_corruption(err: &anyhow::Error) -> bool {
+    if err.to_string().contains("SQLite quick_check reported:") {
+        return true;
+    }
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(|e| e.sqlite_error_code())
+            .is_some_and(|code| {
+                matches!(
+                    code,
+                    ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
+                )
+            })
+    })
+}
+
 fn backup_corrupt_files(path: &Path) {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     for suffix in ["", "-wal", "-shm"] {
-        let candidate = PathBuf::from(format!("{}{suffix}", path.display()));
+        let candidate = append_path_suffix(path, suffix);
         if candidate.exists() {
-            let backup = PathBuf::from(format!("{}{suffix}.corrupt.{ts}", path.display()));
+            let backup = append_path_suffix(&candidate, &format!(".corrupt.{ts}"));
             let _ = fs::rename(&candidate, backup).or_else(|_| fs::remove_file(&candidate));
         }
     }

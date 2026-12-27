@@ -2,7 +2,7 @@
 
 use crate::app_shell::PlayerShell;
 use crate::chrome::control_bar::with_tip;
-use crate::components::button::{icon_button, primary_button};
+use crate::components::button::{icon_button, primary_button, secondary_button};
 use crate::components::motion::{
     animate_card_drop, animate_drawer_slide_state, animate_pane_reveal,
 };
@@ -156,14 +156,20 @@ pub fn render_playlist_drawer(
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let has_chapters = !ctrl.snapshot.chapters.is_empty();
-    let tab_opts: &[(PlaylistTab, &'static str)] = if has_chapters {
-        &[
-            (PlaylistTab::Queue, "列表"),
-            (PlaylistTab::Recent, "最近"),
-            (PlaylistTab::Chapters, "章节"),
+    let queue_lbl = ctrl.i18n.tr("playlist_queue_tab");
+    let recent_lbl = ctrl.i18n.tr("recent");
+    let chapters_lbl = ctrl.i18n.tr("chapters");
+    let tab_opts: Vec<(PlaylistTab, &str)> = if has_chapters {
+        vec![
+            (PlaylistTab::Queue, queue_lbl),
+            (PlaylistTab::Recent, recent_lbl),
+            (PlaylistTab::Chapters, chapters_lbl),
         ]
     } else {
-        &[(PlaylistTab::Queue, "列表"), (PlaylistTab::Recent, "最近")]
+        vec![
+            (PlaylistTab::Queue, queue_lbl),
+            (PlaylistTab::Recent, recent_lbl),
+        ]
     };
 
     let active_path = ctrl
@@ -188,11 +194,11 @@ pub fn render_playlist_drawer(
                         div()
                             .text_size(px(13.0))
                             .text_color(tokens.fg_muted)
-                            .child("播放列表为空"),
+                            .child(ctrl.i18n.tr("playlist_empty_msg").to_string()),
                     )
                     .child(primary_button(
                         "pl-empty-add-btn",
-                        "添加文件",
+                        ctrl.i18n.tr("playlist_add_files"),
                         tokens,
                         false,
                         cx.listener(|this, _, _, cx| {
@@ -216,10 +222,29 @@ pub fn render_playlist_drawer(
                     list = list.child(
                         div()
                             .py(px(32.0))
-                            .text_center()
-                            .text_size(px(12.0))
-                            .text_color(tokens.fg_muted)
-                            .child("未找到匹配项"),
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_center()
+                                    .text_size(px(12.0))
+                                    .text_color(tokens.fg_muted)
+                                    .child(ctrl.i18n.tr("playlist_no_match").to_string()),
+                            )
+                            .child(secondary_button(
+                                "pl-filter-reset-empty-btn",
+                                ctrl.i18n.tr("playlist_reset_filter"),
+                                tokens,
+                                false,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.ctrl.playlist_filter = Default::default();
+                                    this.ctrl.set_playlist_search_open(false);
+                                    cx.notify();
+                                }),
+                            )),
                     );
                 } else {
                     let show_checkbox =
@@ -417,7 +442,7 @@ pub fn render_playlist_drawer(
                         )
                         .with_animation(
                             search_anim_id,
-                            Animation::new(Duration::from_millis(165))
+                            Animation::new(crate::components::motion::motion_duration(165))
                                 .with_easing(ease_out_quint()),
                             move |el, t| {
                                 let k = if is_search_closing {
@@ -727,7 +752,6 @@ pub fn render_playlist_drawer(
             .top(px(48.0))
             .bottom(px(90.0))
             .w(px(338.0))
-            .min_h(px(360.0))
             .p(px(12.0))
             .rounded(px(16.0))
             .border_1()
@@ -768,7 +792,7 @@ pub fn render_playlist_drawer(
                     .justify_between()
                     .child(pill_group(
                         "pl-top-tabs",
-                        tab_opts,
+                        &tab_opts,
                         ctrl.playlist_tab,
                         tokens,
                         cx.listener(|this, &tab, _, cx| {
@@ -789,9 +813,12 @@ pub fn render_playlist_drawer(
                             .flex()
                             .items_center()
                             .gap(px(2.0))
-                            .children((ctrl.playlist_tab == PlaylistTab::Queue).then(|| {
-                                with_tip(
-                                    "pl-search-toggle",
+                            .children(
+                                (ctrl.playlist_tab == PlaylistTab::Queue
+                                    && !ctrl.playlist_items.is_empty())
+                                .then(|| {
+                                    with_tip(
+                                        "pl-search-toggle",
                                     "搜索列表".into(),
                                     Some("Ctrl+F"),
                                     true,

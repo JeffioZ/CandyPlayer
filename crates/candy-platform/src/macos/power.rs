@@ -87,10 +87,16 @@ pub fn parse_pmset_batt(text: &str) -> BatteryStatus {
         }
         status.has_battery = true;
         let lower = line.to_ascii_lowercase();
-        status.is_charging = lower.contains("charging;")
-            || lower.contains("charged;")
-            || lower.contains("finishing charge")
-            || (lower.contains("ac power") && !lower.contains("discharging"));
+        let tokens: Vec<&str> = lower.split(';').map(str::trim).collect();
+        let is_discharging = tokens.iter().any(|t| *t == "discharging" || t.starts_with("discharging "));
+        status.is_charging = !is_discharging
+            && (tokens.iter().any(|t| {
+                *t == "charging"
+                    || *t == "charged"
+                    || *t == "finishing charge"
+                    || t.starts_with("charging ")
+                    || t.starts_with("finishing charge")
+            }) || lower.contains("ac power"));
 
         if let Some(pct_pos) = line.find('%') {
             let before = &line[..pct_pos];

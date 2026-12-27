@@ -8,7 +8,7 @@ use crate::controller::HudKind;
 use candy_core::state::OsdStyle;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, SharedString, Styled,
-    div, ease_out_quint, px, rgba,
+    div, ease_out_quint, px,
 };
 use std::time::Instant;
 
@@ -94,7 +94,7 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
                 .w(px(54.0))
                 .h(px(3.0))
                 .rounded(px(999.0))
-                .bg(rgba(0xffffff26))
+                .bg(tokens.slider_track)
                 .overflow_hidden()
                 .child(div().h_full().bg(fill_c).with_spring(
                     "status-hud-meter-spring",

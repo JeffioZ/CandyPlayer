@@ -1,10 +1,10 @@
-# CandyPlayer 自定义 `libmpv` 构建管线（GPL 满血精简版）
+# CandyPlayer 自定义 `libmpv` 构建管线（GPL 播放精简版）
 
 本目录与 `.github/workflows/build-libmpv.yml` 共同构成 CandyPlayer 的跨平台 `libmpv` 内核定制构建与验收体系，面向 Windows（`libmpv-2.dll`）与 macOS（`libmpv.2.dylib`）。
 
 ## 设计目标与裁剪清单
 
-在完整保留本地影音发烧友所需解码、渲染、原盘与直通能力的前提下，仅裁掉 CandyPlayer 不会用到的编码器、脚本引擎与多余渲染后端，将单架构产物控制在约 **55–68 MB（7z/tar.xz 约 16–22 MB）**。
+保留本地播放所需的解码、渲染、原盘与音频直通能力，仅裁掉 CandyPlayer 未使用的编码器、脚本引擎与多余渲染后端，将单架构产物控制在约 **55–68 MB（7z/tar.xz 约 16–22 MB）**。
 
 ### 必保能力（与代码依赖逐项对齐）
 - **画质与渲染**：`vo=gpu-next`、`libplacebo`、`shaderc`、`spirv-cross`、`lcms2`（ICC / 3D LUT）
@@ -15,7 +15,7 @@
 - **截图与字幕**：FFmpeg `png` / `mjpeg` 图片编码器（`screenshot-to-file`）、`libass` + `uchardet` + `subrandr`（系统字体直连 DirectWrite / CoreText）
 - **性能与架构**：GPL + O3 + ThinLTO + Release Strip；Windows 产出 `x86-64-v3`（主力，AVX2/FMA）与 `x86-64`（兜底），macOS 分架构产出 `arm64`（可选 `x86_64`），不打 Universal 胖包。
 
-### 精准裁剪项（对 CandyPlayer 零损失）
+### 裁剪项（CandyPlayer 未使用的组件）
 - FFmpeg 重型视频/音频编码器（`x264`/`x265`/`SVT-AV1`/`aom`/`vpx` 等）与 `fftools` 命令行程序
 - `mpv` 自带前端 `cplayer`、`lua`（LuaJIT）、`javascript`（MuJS）
 - `gl` / `egl-angle`、`fontconfig`、`sdl2-gamepad`、`openal`、`sixel`、`libarchive`、`pdf`/`manpage`

@@ -262,7 +262,6 @@ pub struct AvSettings {
     pub auto_load_sibling_fonts: bool,
     pub ass_override_default: bool,
     pub show_bilingual_lyric_translation: bool,
-    pub lyric_karaoke_sweep: bool,
     pub lyric_font_size_px: u8,
     pub smart_auto_adapt: bool,
     pub gyro_stabilization: bool,
@@ -284,7 +283,6 @@ impl Default for AvSettings {
             auto_load_sibling_fonts: true,
             ass_override_default: false,
             show_bilingual_lyric_translation: true,
-            lyric_karaoke_sweep: true,
             lyric_font_size_px: 22,
             smart_auto_adapt: true,
             gyro_stabilization: false,
@@ -383,7 +381,11 @@ pub fn compute_auto_video_client_px(
     if mode == OpenWindowBehavior::KeepWindow || video_w < 64 || video_h < 64 {
         return None;
     }
-    let scale = dpi_scale.clamp(1.0, 4.0) as f64;
+    let scale = if dpi_scale.is_finite() {
+        dpi_scale.clamp(1.0, 4.0) as f64
+    } else {
+        1.0
+    };
     let min_w = (480.0 * scale).round();
     let min_h = (270.0 * scale).round();
     let max_w = ((work_max_cw as f64) * 0.85).round().max(min_w);
@@ -429,7 +431,16 @@ pub fn compute_manual_scaled_client_px(
     work_max_ch: i32,
     dpi_scale: f32,
 ) -> (i32, i32, bool) {
-    let scale = dpi_scale.clamp(1.0, 4.0) as f64;
+    let scale = if dpi_scale.is_finite() {
+        dpi_scale.clamp(1.0, 4.0) as f64
+    } else {
+        1.0
+    };
+    let factor = if factor.is_finite() && factor > 0.0 {
+        f64::from(factor)
+    } else {
+        1.0
+    };
     let min_w = (420.0 * scale).round();
     let min_h = (236.0 * scale).round();
     let max_w = ((work_max_cw as f64) * 0.94).round().max(min_w);
@@ -441,8 +452,8 @@ pub fn compute_manual_scaled_client_px(
         (1152.0 * scale, 648.0 * scale)
     };
 
-    let mut w = base_w * f64::from(factor);
-    let mut h = base_h * f64::from(factor);
+    let mut w = base_w * factor;
+    let mut h = base_h * factor;
     let mut clamped_ceiling = false;
 
     if w < min_w || h < min_h {

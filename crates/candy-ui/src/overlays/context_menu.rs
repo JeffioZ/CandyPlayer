@@ -237,7 +237,7 @@ pub fn render_context_menu(
             ))
             .child(ctx_item(
                 "ctx-shot-grid",
-                "保存缩略图",
+                "导出缩略图预览墙…",
                 Some("Alt+S"),
                 is_empty || is_audio,
                 tokens,

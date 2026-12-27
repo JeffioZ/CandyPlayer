@@ -16,6 +16,14 @@ pub struct QuickSearchHit {
     pub origin_label: String,
 }
 
+pub(crate) fn origin_label(origin: MediaOrigin) -> &'static str {
+    match origin {
+        MediaOrigin::Local => "本地",
+        MediaOrigin::Nas => "NAS",
+        MediaOrigin::Stream => "串流",
+    }
+}
+
 pub(crate) fn upsert_fts_tx(
     tx: &Transaction<'_>,
     path: &str,
@@ -25,16 +33,40 @@ pub(crate) fn upsert_fts_tx(
     format_tags: &str,
     origin: MediaOrigin,
 ) -> Result<()> {
-    let origin_label = match origin {
-        MediaOrigin::Local => "本地 Local",
-        MediaOrigin::Nas => "NAS 远程",
-        MediaOrigin::Stream => "Stream 串流",
-    };
+    let origin_label = origin_label(origin);
     tx.execute("DELETE FROM media_fts WHERE path = ?1", params![path])?;
     tx.execute(
         "INSERT INTO media_fts (path, title, artist, album, format_tags, origin_label)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![path, title, artist, album, format_tags, origin_label],
+    )?;
+    Ok(())
+}
+
+/// Rebuild `media_fts` from `playlist_items` + `history_items` in a single O(N) pass.
+pub(crate) fn rebuild_fts_tx(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute("DELETE FROM media_fts", [])?;
+    tx.execute(
+        r#"
+        INSERT INTO media_fts (path, title, artist, album, format_tags, origin_label)
+        SELECT path, title, artist, album, format_tags,
+               CASE origin
+                   WHEN '"Nas"' THEN 'NAS'
+                   WHEN '"Stream"' THEN '串流'
+                   ELSE '本地'
+               END
+        FROM playlist_items
+        UNION ALL
+        SELECT h.path, h.title, h.artist, h.album, h.format_tags,
+               CASE h.origin
+                   WHEN '"Nas"' THEN 'NAS'
+                   WHEN '"Stream"' THEN '串流'
+                   ELSE '本地'
+               END
+        FROM history_items h
+        WHERE h.path NOT IN (SELECT path FROM playlist_items)
+        "#,
+        [],
     )?;
     Ok(())
 }

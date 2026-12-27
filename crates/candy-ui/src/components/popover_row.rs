@@ -35,6 +35,34 @@ pub fn popover_labeled_row(
         .into_any_element()
 }
 
+/// Lightweight border-bottom row shared by Video, Audio, and Subtitle tuning tabs.
+pub fn popover_divider_row(
+    label: impl Into<String>,
+    disabled: bool,
+    right: AnyElement,
+    tokens: ThemeTokens,
+) -> AnyElement {
+    div()
+        .w_full()
+        .py(px(3.5))
+        .border_b_1()
+        .border_color(tokens.row_divider)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(tokens.fg_secondary)
+                .opacity(if disabled { 0.45 } else { 1.0 })
+                .flex_shrink_0()
+                .child(label.into()),
+        )
+        .child(right)
+        .into_any_element()
+}
+
 pub fn popover_dashed_add_btn(
     id: &'static str,
     label: impl Into<String>,

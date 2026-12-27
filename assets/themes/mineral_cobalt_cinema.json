@@ -11,7 +11,7 @@
     "l_osd_badge": "rgba(10, 12, 16, 0.84)",
     "control_fill": "rgba(255, 255, 255, 0.07)",
     "control_hover": "rgba(199, 218, 255, 0.14)",
-    "control_pressed": "rgba(199, 218, 255, 0.10)",
+    "control_pressed": "rgba(8, 11, 18, 0.62)",
     "pill_track": "rgba(255, 255, 255, 0.05)"
   },
   "borders": {
@@ -36,7 +36,7 @@
     "accent_ok": "#4DD19D",
     "accent_danger": "#F57680",
     "danger_surface": "#C42B1C",
-    "danger_surface_active": "#A82417",
+    "danger_surface_active": "#8C1B10",
     "subtitle_main": "#F8FAFC",
     "subtitle_sub": "rgba(235, 240, 247, 0.86)",
     "osd_badge_main": "#FFFFFF"
@@ -50,12 +50,12 @@
     "fg_inverse": "#0B152E",
     "accent_primary": "#6894E8",
     "accent_primary_hover": "#88AEF2",
-    "accent_primary_active": "#5682D6",
+    "accent_primary_active": "#5580D6",
     "accent_hdr": "#D9AC5E",
     "accent_ok": "#4BC493",
     "accent_danger": "#E0747A",
     "danger_surface": "#A8291E",
-    "danger_surface_active": "#902218",
+    "danger_surface_active": "#78170E",
     "subtitle_main": "#D4DAE2",
     "subtitle_sub": "rgba(212, 218, 226, 0.82)",
     "osd_badge_main": "#DCE2EA"

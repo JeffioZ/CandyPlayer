@@ -284,3 +284,68 @@ fn adaptive_default_window_size_scales_cleanly_across_resolutions_and_dpi() {
         assert!(w <= ww * 0.81 && h <= wh * 0.83, "overflowed work area for {name}");
     }
 }
+
+#[test]
+fn regression_cue_cjk_nan_guards_lru_traversal_and_lyric_sorting() {
+    use candy_core::cache::lru_cache::DiskLruCache;
+    use candy_core::config::settings::{
+        OpenWindowBehavior, compute_auto_video_client_px, compute_manual_scaled_client_px,
+    };
+    use candy_core::playlist::io::import_playlist_file;
+    use candy_core::state::media_state::MediaState;
+    use candy_core::subtitle::lyrics::parse_lyrics_str;
+
+    // 1. `.cue` file with CJK lines (byte index 4 inside multi-byte UTF-8) must never panic
+    let tmp = std::env::temp_dir().join(format!("candy_core_reg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let cue_path = tmp.join("album.cue");
+    std::fs::write(
+        &cue_path,
+        "中文标题行\nREM GENRE 流行\nFILE \"disc1.flac\" WAVE\n  TRACK 01 AUDIO\n",
+    )
+    .unwrap();
+    let entries = import_playlist_file(&cue_path).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].path_or_url.ends_with("disc1.flac"));
+
+    // 2. DiskLruCache rejects path traversal keys & never evicts the just-written entry
+    let cache = DiskLruCache::new(tmp.join("cache"), 8);
+    assert!(cache.put("../escape.bin", b"bad").is_err());
+    assert!(cache.put("sub/escape.bin", b"bad").is_err());
+    assert!(cache.get("../escape.bin").is_none());
+    let big_path = cache.put("large_item.bin", &[42u8; 32]).unwrap();
+    assert!(big_path.is_file(), "just-written item must not be self-evicted");
+
+    // 3. NaN/Inf safety in MediaState and settings sizing
+    assert_eq!(MediaState::normalize_resume(f64::NAN, 100.0), (0.0, false));
+    assert_eq!(MediaState::normalize_resume(10.0, f64::INFINITY), (0.0, false));
+    let _ = compute_auto_video_client_px(
+        OpenWindowBehavior::FitVideo,
+        1920,
+        1080,
+        1280,
+        1920,
+        1080,
+        f32::NAN,
+    );
+    let _ = compute_manual_scaled_client_px(f32::NAN, 1920, 1080, 1920, 1080, f32::NAN);
+    let _ = compute_manual_scaled_client_px(0.0, 1920, 1080, 1920, 1080, 1.0);
+
+    // 4. Out-of-order SRT/TTML lyrics sort cleanly for binary search & handle XML entities
+    let ttml = r#"<?xml version="1.0"?><tt><body><div><p begin="00:00:05.000">Second &amp; Two</p><p begin="00:00:01.000">First &lt;One&gt;</p></div></body></tt>"#;
+    let doc = parse_lyrics_str(ttml, "ttml");
+    assert_eq!(doc.lines.len(), 2);
+    assert_eq!(doc.lines[0].text, "First <One>");
+    assert_eq!(doc.lines[1].text, "Second & Two");
+    assert_eq!(doc.active_line_index(2_000), Some(0));
+    assert_eq!(doc.active_line_index(6_000), Some(1));
+
+    // Overflowing LRC timestamp must not panic
+    let bad_lrc = "[9999999999999999999:00.00]overflow\n[00:02.00]valid";
+    let lrc_doc = parse_lyrics_str(bad_lrc, "lrc");
+    assert_eq!(lrc_doc.lines.len(), 1);
+    assert_eq!(lrc_doc.lines[0].text, "valid");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

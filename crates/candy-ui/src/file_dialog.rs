@@ -173,9 +173,14 @@ impl PlayerShell {
         cx.spawn(async move |weak, cx| {
             if let Ok(Some(dest)) = rx.recv().await {
                 let text = export_m3u8(&entries);
-                let _ = candy_core::config::atomic_write_bytes(&dest, text.as_bytes());
+                let ok = candy_core::config::atomic_write_bytes(&dest, text.as_bytes()).is_ok();
                 let _ = weak.update(cx, |this, cx| {
-                    this.ctrl.show_hud("已导出播放列表 (.m3u8)", None, false);
+                    if ok {
+                        this.ctrl.show_hud("已导出播放列表 (.m3u8)", None, false);
+                    } else {
+                        this.ctrl
+                            .show_hud("导出播放列表失败，请检查目标目录写入权限", None, true);
+                    }
                     cx.notify();
                 });
             }
@@ -194,8 +199,12 @@ impl PlayerShell {
         cx.spawn(async move |weak, cx| {
             if let Ok(Some(p)) = rx.recv().await {
                 let _ = weak.update(cx, |this, cx| {
-                    let _ = this.ctrl.engine.add_external_audio(&p);
-                    this.ctrl.show_hud("已挂载外挂音轨", None, false);
+                    if this.ctrl.engine.add_external_audio(&p).is_ok() {
+                        this.ctrl.show_hud("已挂载外挂音轨", None, false);
+                    } else {
+                        this.ctrl
+                            .show_hud("挂载外挂音轨失败，请确认文件格式受支持", None, true);
+                    }
                     cx.notify();
                 });
             }
@@ -205,16 +214,21 @@ impl PlayerShell {
 
     pub fn load_external_subtitle_async(&mut self, cx: &mut Context<Self>) {
         let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), || {
+            let exts = SUBTITLE_EXTENSIONS;
             rfd::FileDialog::new()
                 .set_title("添加外挂字幕")
-                .add_filter("字幕文件", SUBTITLE_EXTENSIONS)
+                .add_filter("字幕文件", exts)
                 .pick_file()
         });
         cx.spawn(async move |weak, cx| {
             if let Ok(Some(p)) = rx.recv().await {
                 let _ = weak.update(cx, |this, cx| {
-                    let _ = this.ctrl.engine.add_external_subtitle(&p);
-                    this.ctrl.show_hud("已挂载外挂字幕", None, false);
+                    if this.ctrl.engine.add_external_subtitle(&p).is_ok() {
+                        this.ctrl.show_hud("已挂载外挂字幕", None, false);
+                    } else {
+                        this.ctrl
+                            .show_hud("挂载外挂字幕失败，请确认文件编码与格式", None, true);
+                    }
                     cx.notify();
                 });
             }
@@ -235,8 +249,13 @@ impl PlayerShell {
             if let Ok(Some(p)) = rx.recv().await {
                 let doc = load_lyrics_from_file(&p);
                 let _ = weak.update(cx, |this, cx| {
-                    this.ctrl.current_lyrics = doc;
-                    this.ctrl.show_hud("已加载外挂歌词", None, false);
+                    if doc.is_some() {
+                        this.ctrl.current_lyrics = doc;
+                        this.ctrl.show_hud("已加载外挂歌词", None, false);
+                    } else {
+                        this.ctrl
+                            .show_hud("无法读取该歌词文件，请检查内容或编码", None, true);
+                    }
                     cx.notify();
                 });
             }
@@ -318,21 +337,28 @@ impl PlayerShell {
     }
 
     pub fn save_contact_sheet_async(&mut self, cx: &mut Context<Self>) {
+        if self.ctrl.contact_sheet_exporting {
+            return;
+        }
         let grid = u32::from(self.ctrl.contact_sheet_grid);
         let with_header = self.ctrl.contact_sheet_header;
         let media_path = self.ctrl.snapshot.media_path.clone();
         let duration_sec = self.ctrl.snapshot.duration_sec;
         let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), || {
             rfd::FileDialog::new()
-                .set_title("保存故事板缩略图")
+                .set_title("保存缩略图预览墙")
                 .set_file_name("CandyPlayer_ContactSheet.png")
                 .add_filter("PNG 图像", &["png"])
                 .save_file()
         });
         cx.spawn(async move |weak, cx| {
             if let Ok(Some(dest)) = rx.recv().await {
+                let _ = weak.update(cx, |this, cx| {
+                    this.ctrl.contact_sheet_exporting = true;
+                    cx.notify();
+                });
                 let (done_tx, done_rx) = async_channel::bounded(1);
-                let _ = std::thread::Builder::new()
+                let spawn_ok = std::thread::Builder::new()
                     .name("candy-contact-sheet".into())
                     .spawn(move || {
                         let ok = save_grid_image(
@@ -343,15 +369,25 @@ impl PlayerShell {
                             with_header,
                         );
                         let _ = done_tx.send_blocking(ok);
-                    });
-                let ok = done_rx.recv().await.unwrap_or(false);
+                    })
+                    .is_ok();
+                let ok = if spawn_ok {
+                    done_rx.recv().await.unwrap_or(false)
+                } else {
+                    false
+                };
                 let _ = weak.update(cx, |this, cx| {
+                    this.ctrl.contact_sheet_exporting = false;
                     if ok {
                         this.ctrl
                             .close_child_window(crate::child_window::ChildWindowKind::ContactSheet);
-                        this.ctrl.show_hud("已导出缩略图大图", None, false);
+                        this.ctrl.show_hud("已导出缩略图预览墙", None, false);
                     } else {
-                        this.ctrl.show_hud("导出缩略图失败", None, true);
+                        this.ctrl.show_hud(
+                            "导出缩略图预览墙失败，请确认目录可写且已安装 ffmpeg",
+                            None,
+                            true,
+                        );
                     }
                     cx.notify();
                 });
@@ -419,6 +455,11 @@ fn save_grid_image(
                 break;
             }
         }
+    }
+
+    // Never silently output a blank solid-gray PNG when ffmpeg is missing or decoding yielded 0 frames.
+    if tiles.is_empty() {
+        return false;
     }
 
     if tiles.len() < total {

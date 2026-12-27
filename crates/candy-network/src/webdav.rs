@@ -14,6 +14,8 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
+const MAX_WEBDAV_XML_BYTES: u64 = 8 * 1024 * 1024;
+
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:">
   <D:prop>
@@ -44,11 +46,21 @@ impl WebDavProvider {
     fn auth_header_for(&self, normalized_http_url: &str) -> Option<String> {
         let store = self.creds.as_ref()?;
         let parsed = parse_http_url(normalized_http_url).ok()?;
-        let origin_key = format!("candyplayer:webdav:{}", parsed.authority());
+        let scheme = if parsed.is_https { "https" } else { "http" };
+        let scoped_key = format!("candyplayer:webdav:{scheme}:{}", parsed.authority());
+        let legacy_key = format!("candyplayer:webdav:{}", parsed.authority());
         let (user, pass) = store
-            .load_credential(&origin_key)
+            .load_credential(&scoped_key)
             .ok()
             .flatten()
+            .or_else(|| {
+                // Only fall back to legacy scheme-less key when already on HTTPS or explicitly stored for this exact URL
+                if parsed.is_https {
+                    store.load_credential(&legacy_key).ok().flatten()
+                } else {
+                    None
+                }
+            })
             .or_else(|| {
                 store
                     .load_credential(normalized_http_url)
@@ -60,17 +72,22 @@ impl WebDavProvider {
     }
 }
 
-/// Normalize `webdav://` -> `http://` and `webdavs://` -> `https://` for HTTP & `libmpv`.
+/// Normalize `webdav://` -> `http://` and `webdavs://` -> `https://` for HTTP & `libmpv` (case-insensitive).
 pub fn normalize_webdav_url(uri: &str) -> String {
     let trimmed = uri.trim();
-    if let Some(rest) = trimmed.strip_prefix("webdav://") {
-        format!("http://{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix("webdavs://") {
-        format!("https://{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix("dav://") {
-        format!("http://{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix("davs://") {
-        format!("https://{rest}")
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("webdav://") {
+        format!("http://{}", &trimmed["webdav://".len()..])
+    } else if lower.starts_with("webdavs://") {
+        format!("https://{}", &trimmed["webdavs://".len()..])
+    } else if lower.starts_with("dav://") {
+        format!("http://{}", &trimmed["dav://".len()..])
+    } else if lower.starts_with("davs://") {
+        format!("https://{}", &trimmed["davs://".len()..])
+    } else if lower.starts_with("http://") {
+        format!("http://{}", &trimmed["http://".len()..])
+    } else if lower.starts_with("https://") {
+        format!("https://{}", &trimmed["https://".len()..])
     } else {
         trimmed.to_string()
     }
@@ -134,8 +151,15 @@ pub fn parse_http_url(url: &str) -> Result<ParsedHttpUrl> {
         (host_port.to_string(), default_port)
     };
 
-    if host.is_empty() {
-        bail!("WebDAV URL missing host: {url}");
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7F || b == b'/' || b == b'\\')
+    {
+        bail!("WebDAV URL has invalid host: {url}");
+    }
+    if path_raw.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+        bail!("WebDAV URL path contains invalid control/whitespace characters: {url}");
     }
 
     Ok(ParsedHttpUrl {
@@ -249,7 +273,12 @@ fn send_http_propfind(
     stream.flush()?;
 
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
+    stream
+        .take(MAX_WEBDAV_XML_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if (raw.len() as u64) > MAX_WEBDAV_XML_BYTES {
+        bail!("WebDAV PROPFIND response exceeds {} MiB limit", MAX_WEBDAV_XML_BYTES / (1024 * 1024));
+    }
     let (status_code, body) = parse_http_response(&raw)?;
     if !(200..300).contains(&status_code) {
         bail!("WebDAV PROPFIND failed with HTTP status {status_code}");
@@ -309,7 +338,15 @@ fn decode_chunked_body(mut input: &[u8]) -> Vec<u8> {
 /// Pure-Rust WebDAV `207 Multi-Status` XML parser (namespace-agnostic).
 pub fn parse_propfind_xml(base_url: &str, xml: &str) -> Result<Vec<RemoteEntry>> {
     let parsed_base = parse_http_url(base_url)?;
-    let base_path_norm = parsed_base.path.trim_end_matches('/');
+    let base_path_norm = percent_decode(parsed_base.path.trim_end_matches('/'));
+    let base_dir_path = if parsed_base.path.ends_with('/') {
+        parsed_base.path.as_str()
+    } else {
+        match parsed_base.path.rfind('/') {
+            Some(idx) => &parsed_base.path[..=idx],
+            None => "/",
+        }
+    };
     let origin = parsed_base.base_origin();
 
     let mut reader = Reader::from_str(xml);
@@ -358,6 +395,22 @@ pub fn parse_propfind_xml(base_url: &str, xml: &str) -> Result<Vec<RemoteEntry>>
                     cur_size = Some(n);
                 }
             }
+            Ok(Event::GeneralRef(e)) if in_href => match e.as_ref() {
+                "amp" => cur_href.push('&'),
+                "lt" => cur_href.push('<'),
+                "gt" => cur_href.push('>'),
+                "quot" => cur_href.push('"'),
+                "apos" => cur_href.push('\''),
+                other => {
+                    if let Ok(Some(ch)) = e.resolve_char_ref() {
+                        cur_href.push(ch);
+                    } else {
+                        cur_href.push('&');
+                        cur_href.push_str(other);
+                        cur_href.push(';');
+                    }
+                }
+            },
             Ok(Event::End(ref e)) => {
                 let name = e.local_name().as_ref().to_ascii_lowercase();
                 match name.as_str() {
@@ -374,20 +427,21 @@ pub fn parse_propfind_xml(base_url: &str, xml: &str) -> Result<Vec<RemoteEntry>>
                             } else if cur_href.starts_with('/') {
                                 format!("{origin}{cur_href}")
                             } else {
-                                format!("{origin}/{cur_href}")
+                                format!("{origin}{base_dir_path}{cur_href}")
                             };
 
                             let href_path = parse_http_url(&full_uri)
                                 .map(|u| u.path)
                                 .unwrap_or_else(|_| cur_href.clone());
-                            let href_path_norm = href_path.trim_end_matches('/');
+                            let href_path_norm = percent_decode(href_path.trim_end_matches('/'));
 
                             // Skip the queried directory itself
                             if href_path_norm != base_path_norm {
-                                let raw_name = href_path_norm
+                                let raw_name = href_path
+                                    .trim_end_matches('/')
                                     .rsplit('/')
                                     .next()
-                                    .unwrap_or(href_path_norm);
+                                    .unwrap_or("");
                                 let decoded_name = percent_decode(raw_name);
                                 if !decoded_name.is_empty() {
                                     entries.push(RemoteEntry {

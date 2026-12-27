@@ -93,7 +93,7 @@ pub fn render_tab_playback(
             ),
             settings_row_with_hint(
                 i18n.tr("set_after_play"),
-                "列表或当前片播完后自动触发，执行前留 15 秒取消倒计时",
+                i18n.tr("set_after_play_hint"),
                 pill_group(
                     "set-after-play",
                     &[

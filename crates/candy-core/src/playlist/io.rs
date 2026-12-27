@@ -14,7 +14,16 @@ pub struct ImportedEntry {
     pub duration_sec: Option<f64>,
 }
 
+const MAX_PLAYLIST_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 pub fn import_playlist_file(path: &Path) -> Result<Vec<ImportedEntry>> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_PLAYLIST_FILE_BYTES {
+        anyhow::bail!(
+            "playlist file exceeds {} MiB limit",
+            MAX_PLAYLIST_FILE_BYTES / (1024 * 1024)
+        );
+    }
     let raw_bytes = fs::read(path)?;
     let content = decode_text_smart(&raw_bytes);
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
@@ -38,13 +47,18 @@ pub fn import_playlist_file(path: &Path) -> Result<Vec<ImportedEntry>> {
 pub fn export_m3u8(entries: &[ImportedEntry]) -> String {
     let mut out = String::from("#EXTM3U\n");
     for item in entries {
-        let dur = item.duration_sec.map(|d| d.round() as i64).unwrap_or(-1);
+        let dur = item
+            .duration_sec
+            .filter(|d| d.is_finite() && *d >= 0.0)
+            .map(|d| d.round() as i64)
+            .unwrap_or(-1);
+        let clean_path = item.path_or_url.replace(['\r', '\n'], "");
         let title = item
             .title
             .as_deref()
-            .unwrap_or(&item.path_or_url)
+            .unwrap_or(&clean_path)
             .replace(['\r', '\n'], " ");
-        out.push_str(&format!("#EXTINF:{dur},{title}\n{}\n", item.path_or_url));
+        out.push_str(&format!("#EXTINF:{dur},{title}\n{clean_path}\n"));
     }
     out
 }
@@ -53,11 +67,13 @@ pub fn export_dpl(entries: &[ImportedEntry]) -> String {
     let mut out = String::from("DAUMPLAYLIST\ntopindex=0\n");
     for (i, item) in entries.iter().enumerate() {
         let idx = i + 1;
-        out.push_str(&format!("{idx}*file*{}\n", item.path_or_url));
+        let clean_path = item.path_or_url.replace(['\r', '\n'], "");
+        out.push_str(&format!("{idx}*file*{clean_path}\n"));
         if let Some(title) = &item.title {
-            out.push_str(&format!("{idx}*title*{title}\n"));
+            let clean_title = title.replace(['\r', '\n'], " ");
+            out.push_str(&format!("{idx}*title*{clean_title}\n"));
         }
-        if let Some(dur) = item.duration_sec {
+        if let Some(dur) = item.duration_sec.filter(|d| d.is_finite() && *d >= 0.0) {
             out.push_str(&format!("{idx}*duration2*{}\n", (dur * 1000.0) as i64));
         }
     }
@@ -140,7 +156,11 @@ fn parse_m3u(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(rest) = line.strip_prefix("#EXTINF:") {
             let (dur_s, title_s) = rest.split_once(',').unwrap_or((rest, ""));
-            let dur = dur_s.trim().parse::<f64>().ok().filter(|&d| d >= 0.0);
+            let dur = dur_s
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|&d| d.is_finite() && d >= 0.0);
             let title = (!title_s.trim().is_empty()).then(|| title_s.trim().to_string());
             pending_meta = Some((dur, title));
         } else if !line.starts_with('#') {
@@ -174,7 +194,11 @@ fn parse_dpl(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
             "file" => entry.path_or_url = resolve_entry_path(val, base_dir),
             "title" => entry.title = Some(val.to_string()),
             "duration2" => {
-                entry.duration_sec = val.parse::<f64>().ok().map(|ms| ms / 1000.0);
+                entry.duration_sec = val
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|&ms| ms.is_finite() && ms >= 0.0)
+                    .map(|ms| ms / 1000.0);
             }
             _ => {}
         }
@@ -267,8 +291,9 @@ fn parse_wpl_asx(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
                         if k.as_ref().eq_ignore_ascii_case("src")
                             || k.as_ref().eq_ignore_ascii_case("href")
                         {
+                            let val = xml_unescape(&attr.value);
                             out.push(ImportedEntry {
-                                path_or_url: resolve_entry_path(&attr.value, base_dir),
+                                path_or_url: resolve_entry_path(&val, base_dir),
                                 title: None,
                                 duration_sec: None,
                             });
@@ -286,7 +311,11 @@ fn parse_wpl_asx(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
 fn parse_cue(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
     let mut out = Vec::new();
     for line in text.lines().map(str::trim) {
-        if line.len() > 5 && line[..4].eq_ignore_ascii_case("FILE") {
+        if line
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("FILE"))
+            && line.as_bytes().get(4).is_some_and(u8::is_ascii_whitespace)
+        {
             let rest = line[4..].trim();
             let file_part = if let Some(stripped) = rest.strip_prefix('"') {
                 stripped.split('"').next().unwrap_or("")

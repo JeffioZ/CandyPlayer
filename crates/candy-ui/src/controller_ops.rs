@@ -807,6 +807,7 @@ impl AppController {
             &self.snapshot.certification,
             self.snapshot.media_kind,
             self.current_audio_meta.as_ref(),
+            self.snapshot.media_path.as_deref(),
         );
         if self.snapshot.specs_anchor_label != next_anchor {
             self.snapshot.specs_anchor_label = next_anchor;
@@ -874,11 +875,10 @@ impl AppController {
     }
 
     pub fn adjust_volume(&mut self, delta: i32, allow_boost_above_100: bool) {
-        let wants_boost = allow_boost_above_100
-            && (self.snapshot.volume_percent >= 100
-                || i32::from(self.snapshot.volume_percent) + delta > 100);
-        let cap = if wants_boost { 500 } else { 100 };
-        let next = (i32::from(self.snapshot.volume_percent) + delta).clamp(0, cap) as u16;
+        let cur = i32::from(self.snapshot.volume_percent);
+        let wants_boost = allow_boost_above_100 && (cur >= 100 || cur + delta > 100);
+        let cap = if wants_boost { 500 } else { cur.max(100) };
+        let next = (cur + delta).clamp(0, cap) as u16;
         self.snapshot.volume_percent = next;
         self.snapshot.muted = false;
         let _ = self.engine.set_muted(false);
@@ -934,6 +934,7 @@ pub(crate) fn build_specs_anchor_text(
     cert: &FormatCertification,
     kind: MediaKind,
     audio_meta: Option<&AudioMetadata>,
+    media_path: Option<&Path>,
 ) -> String {
     if cert.is_dual_dolby {
         return "DV · Atmos".into();
@@ -950,7 +951,21 @@ pub(crate) fn build_specs_anchor_text(
         {
             return "Hi-Res".into();
         }
-        return "Lossless".into();
+        let ext = media_path
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let is_lossless = matches!(
+            ext.as_deref(),
+            Some("flac" | "alac" | "wav" | "aif" | "aiff" | "ape" | "wv" | "dsf" | "dff" | "tak" | "tta" | "pcm")
+        );
+        if is_lossless {
+            return "Lossless".into();
+        }
+        if let Some(e) = ext.filter(|s| !s.is_empty() && s.len() <= 5) {
+            return e.to_ascii_uppercase();
+        }
+        return "Audio".into();
     }
     "GPU-Next".into()
 }

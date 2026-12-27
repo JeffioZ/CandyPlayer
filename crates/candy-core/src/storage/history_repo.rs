@@ -121,6 +121,12 @@ impl HistoryRepo {
                 &entry.format_tags,
                 entry.origin,
             )?;
+            tx.execute(
+                "DELETE FROM media_fts
+                 WHERE path NOT IN (SELECT path FROM playlist_items)
+                   AND path NOT IN (SELECT path FROM history_items)",
+                [],
+            )?;
             tx.commit()?;
             Ok(())
         })
@@ -190,13 +196,17 @@ impl HistoryRepo {
     }
 
     pub fn save_media_state(&self, mut state: MediaState) -> Result<()> {
+        if !state.duration_sec.is_finite() || state.duration_sec < 0.0 {
+            state.duration_sec = 0.0;
+        }
         let (norm_pos, completed) =
             MediaState::normalize_resume(state.resume_position_sec, state.duration_sec);
         state.resume_position_sec = norm_pos;
         state.completed = completed;
 
         self.db.with_conn(|conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 r#"
                 INSERT INTO media_state
                     (path, file_size, head_hash, resume_position_sec, duration_sec, completed,
@@ -233,7 +243,7 @@ impl HistoryRepo {
                     state.last_played_unix,
                 ],
             )?;
-            conn.execute(
+            tx.execute(
                 r#"
                 DELETE FROM media_state
                 WHERE path NOT IN (
@@ -244,6 +254,7 @@ impl HistoryRepo {
                 "#,
                 params![MAX_MEDIA_STATES as i64],
             )?;
+            tx.commit()?;
             Ok(())
         })
     }
@@ -284,11 +295,13 @@ impl HistoryRepo {
 
     pub fn clear_all(&self) -> Result<()> {
         self.db.with_conn(|conn| {
-            conn.execute_batch(
+            let tx = conn.transaction()?;
+            tx.execute_batch(
                 "DELETE FROM history_items;
                  DELETE FROM media_state;
                  DELETE FROM media_fts WHERE path NOT IN (SELECT path FROM playlist_items);",
             )?;
+            tx.commit()?;
             Ok(())
         })
     }

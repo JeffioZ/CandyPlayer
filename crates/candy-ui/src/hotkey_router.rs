@@ -192,6 +192,28 @@ impl PlayerShell {
                 } else if ctrl_or_cmd && !ks.modifiers.alt && !ks.modifiers.shift && key == "," {
                     self.ctrl.close_child_window(ChildWindowKind::Settings);
                     cx.notify();
+                } else if key == "tab" && !ks.modifiers.alt {
+                    use crate::controller::SettingsTab;
+                    let tabs = [
+                        SettingsTab::General,
+                        SettingsTab::Playback,
+                        SettingsTab::AudioVideo,
+                        SettingsTab::Hotkeys,
+                        SettingsTab::Associations,
+                        SettingsTab::Advanced,
+                    ];
+                    let idx = tabs
+                        .iter()
+                        .position(|&t| t == self.ctrl.settings_tab)
+                        .unwrap_or(0);
+                    let next_idx = if ks.modifiers.shift {
+                        (idx + tabs.len() - 1) % tabs.len()
+                    } else {
+                        (idx + 1) % tabs.len()
+                    };
+                    self.ctrl.settings_tab = tabs[next_idx];
+                    self.ctrl.lang_dropdown_open = false;
+                    cx.notify();
                 }
             }
             ChildWindowKind::OpenUrl => {
@@ -207,6 +229,22 @@ impl PlayerShell {
                         self.ctrl.open_url_input.push_str(text.trim());
                         cx.notify();
                     }
+                    return;
+                }
+                if key == "c" && ctrl_or_cmd {
+                    if !self.ctrl.open_url_input.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            self.ctrl.open_url_input.clone(),
+                        ));
+                    }
+                    return;
+                }
+                if (key == "backspace" || key == "delete") && ctrl_or_cmd {
+                    self.ctrl.open_url_input.clear();
+                    cx.notify();
+                    return;
+                }
+                if key == "a" && ctrl_or_cmd {
                     return;
                 }
                 if !ctrl_or_cmd {
@@ -252,6 +290,22 @@ impl PlayerShell {
                         self.ctrl.goto_time_input.push_str(text.trim());
                         cx.notify();
                     }
+                    return;
+                }
+                if key == "c" && ctrl_or_cmd {
+                    if !self.ctrl.goto_time_input.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            self.ctrl.goto_time_input.clone(),
+                        ));
+                    }
+                    return;
+                }
+                if (key == "backspace" || key == "delete") && ctrl_or_cmd {
+                    self.ctrl.goto_time_input.clear();
+                    cx.notify();
+                    return;
+                }
+                if key == "a" && ctrl_or_cmd {
                     return;
                 }
                 if !ctrl_or_cmd {
@@ -309,8 +363,18 @@ impl PlayerShell {
                 }
             }
             ChildWindowKind::ContactSheet => {
-                if key == "escape" {
+                if key == "escape" && !self.ctrl.contact_sheet_exporting {
                     self.ctrl.close_child_window(ChildWindowKind::ContactSheet);
+                    cx.notify();
+                } else if key == "tab" && !self.ctrl.contact_sheet_exporting {
+                    self.ctrl.contact_sheet_grid = match self.ctrl.contact_sheet_grid {
+                        3 => 4,
+                        4 => 5,
+                        _ => 3,
+                    };
+                    cx.notify();
+                } else if key == "enter" && !self.ctrl.contact_sheet_exporting {
+                    self.save_contact_sheet_async(cx);
                     cx.notify();
                 }
             }
@@ -355,12 +419,27 @@ impl PlayerShell {
                 }
                 return;
             }
+            if (key == "backspace" || key == "delete") && ctrl_or_cmd {
+                self.ctrl.quick_search_query.clear();
+                self.ctrl.quick_search_selected_idx = 0;
+                self.ctrl.refresh_quick_search();
+                cx.notify();
+                return;
+            }
+            if key == "a" && ctrl_or_cmd {
+                return;
+            }
             if !ctrl_or_cmd {
                 if key == "down" {
                     let len = self.ctrl.quick_search_hits.len();
                     if len > 0 {
                         self.ctrl.quick_search_selected_idx =
                             (self.ctrl.quick_search_selected_idx + 1).min(len - 1);
+                        let y = (self.ctrl.quick_search_selected_idx as f32 * 52.0 - 156.0).max(0.0);
+                        self.ctrl
+                            .scrolls
+                            .quick_search
+                            .set_offset(gpui::point(gpui::px(0.0), gpui::px(-y)));
                         cx.notify();
                     }
                     return;
@@ -368,6 +447,11 @@ impl PlayerShell {
                 if key == "up" {
                     self.ctrl.quick_search_selected_idx =
                         self.ctrl.quick_search_selected_idx.saturating_sub(1);
+                    let y = (self.ctrl.quick_search_selected_idx as f32 * 52.0 - 156.0).max(0.0);
+                    self.ctrl
+                        .scrolls
+                        .quick_search
+                        .set_offset(gpui::point(gpui::px(0.0), gpui::px(-y)));
                     cx.notify();
                     return;
                 }

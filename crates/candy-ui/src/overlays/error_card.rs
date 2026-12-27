@@ -10,7 +10,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Styled, div, ease_out_quint, px,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub fn render_error_recovery_card(
     shell: &PlayerShell,
@@ -131,8 +131,15 @@ pub fn render_error_recovery_card(
             )
             .with_animation(
                 "err-card-in",
-                Animation::new(Duration::from_millis(175)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t).mt(px(-6.0 * (1.0 - t))),
+                Animation::new(crate::components::motion::motion_duration(175))
+                    .with_easing(ease_out_quint()),
+                |el, t| {
+                    if crate::components::motion::is_reduced_motion() {
+                        el.opacity(t)
+                    } else {
+                        el.opacity(t).mt(px(-6.0 * (1.0 - t)))
+                    }
+                },
             )
             .into_any_element(),
     )
@@ -183,8 +190,15 @@ pub fn render_undo_toast(
             ))
             .with_animation(
                 "undo-toast-in",
-                Animation::new(Duration::from_millis(165)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t).mb(px(-6.0 * (1.0 - t))),
+                Animation::new(crate::components::motion::motion_duration(165))
+                    .with_easing(ease_out_quint()),
+                |el, t| {
+                    if crate::components::motion::is_reduced_motion() {
+                        el.opacity(t)
+                    } else {
+                        el.opacity(t).mb(px(-6.0 * (1.0 - t)))
+                    }
+                },
             )
             .into_any_element(),
     )
@@ -262,8 +276,15 @@ pub fn render_power_countdown_banner(
                     ))
                     .with_animation(
                         "power-cd-in",
-                        Animation::new(Duration::from_millis(170)).with_easing(ease_out_quint()),
-                        |el, t| el.opacity(t).mt(px(-6.0 * (1.0 - t))),
+                        Animation::new(crate::components::motion::motion_duration(170))
+                            .with_easing(ease_out_quint()),
+                        |el, t| {
+                            if crate::components::motion::is_reduced_motion() {
+                                el.opacity(t)
+                            } else {
+                                el.opacity(t).mt(px(-6.0 * (1.0 - t)))
+                            }
+                        },
                     ),
             )
             .into_any_element(),

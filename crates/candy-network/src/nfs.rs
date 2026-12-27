@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use candy_core::state::MediaOrigin;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 /// Maps `nfs://host/export` prefixes to OS-mounted directories (e.g. `Z:\` on Windows or `/Volumes/media` on macOS).
 #[derive(Default)]
@@ -27,12 +27,19 @@ impl NfsProvider {
                 return Ok(mount_root.clone());
             }
             if let Some(rest) = trimmed.strip_prefix(&format!("{prefix}/")) {
-                return Ok(mount_root.join(rest));
+                let mut resolved = mount_root.clone();
+                for seg in rest.split('/').filter(|s| !s.is_empty()) {
+                    if seg == "." || seg == ".." || seg.contains(['\\', '\0']) {
+                        bail!("Unsafe NFS path segment: {seg:?}");
+                    }
+                    let mut comps = Path::new(seg).components();
+                    match (comps.next(), comps.next()) {
+                        (Some(Component::Normal(c)), None) => resolved.push(c),
+                        _ => bail!("Unsafe NFS path segment: {seg:?}"),
+                    }
+                }
+                return Ok(resolved);
             }
-        }
-        let direct = PathBuf::from(trimmed);
-        if direct.exists() {
-            return Ok(direct);
         }
         bail!("NFS URI is not mapped to a mounted directory: {uri}")
     }

@@ -72,7 +72,7 @@ pub fn render_contact_sheet_window_content(
                         .text_size(px(14.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(tokens.fg_primary)
-                        .child("保存缩略图（自动跳过黑屏帧）"),
+                        .child("导出缩略图预览墙（自动跳过黑屏帧）"),
                 )
                             .child(
                                 div()
@@ -115,14 +115,18 @@ pub fn render_contact_sheet_window_content(
                                     .child(icon_button(
                                         "cs-close-btn",
                                         IconKind::Close,
-                                        28.0,
+                                        26.0,
                                         13.0,
                                         tokens,
                                         false,
-                                        false,
+                                        ctrl.contact_sheet_exporting,
                                         cx.listener(|this, _, _, cx| {
-                                            this.ctrl.close_child_window(ChildWindowKind::ContactSheet);
-                                            cx.notify();
+                                            if !this.ctrl.contact_sheet_exporting {
+                                                this.ctrl.close_child_window(
+                                                    ChildWindowKind::ContactSheet,
+                                                );
+                                                cx.notify();
+                                            }
                                         }),
                                     )),
                             ),
@@ -137,8 +141,14 @@ pub fn render_contact_sheet_window_content(
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(10.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_size(px(12.0))
                                     .text_color(tokens.fg_primary)
                                     .child(ctrl.snapshot.filename.clone()),
@@ -160,7 +170,11 @@ pub fn render_contact_sheet_window_content(
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(tokens.fg_muted)
-                                    .child(format!("{} 帧关键帧等距采样 · PNG 无损输出", stamps.len())),
+                                    .child(if ctrl.contact_sheet_exporting {
+                                        "正在采样并合成预览墙…".to_string()
+                                    } else {
+                                        format!("{} 个关键帧等距采样 · PNG 无损输出", stamps.len())
+                                    }),
                             )
                             .child(
                                 div()
@@ -168,20 +182,28 @@ pub fn render_contact_sheet_window_content(
                                     .gap(px(8.0))
                                     .child(secondary_button(
                                         "cs-cancel-btn",
-                                        "取消",
+                                        ctrl.i18n.tr("action_cancel"),
                                         tokens,
                                         false,
-                                        false,
+                                        ctrl.contact_sheet_exporting,
                                         cx.listener(|this, _, _, cx| {
-                                            this.ctrl.close_child_window(ChildWindowKind::ContactSheet);
-                                            cx.notify();
+                                            if !this.ctrl.contact_sheet_exporting {
+                                                this.ctrl.close_child_window(
+                                                    ChildWindowKind::ContactSheet,
+                                                );
+                                                cx.notify();
+                                            }
                                         }),
                                     ))
                                     .child(primary_button(
                                         "cs-save-btn",
-                                        "保存",
+                                        if ctrl.contact_sheet_exporting {
+                                            "导出中…"
+                                        } else {
+                                            ctrl.i18n.tr("action_save_image")
+                                        },
                                         tokens,
-                                        false,
+                                        ctrl.contact_sheet_exporting,
                                         cx.listener(|this, _, _, cx| {
                                             this.save_contact_sheet_async(cx);
                                         }),

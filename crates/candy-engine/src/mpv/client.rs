@@ -153,7 +153,7 @@ impl PlaybackEngine for MpvPlaybackEngine {
 
         let target = resolve_media_open_target(path);
         let _ = self.set_property_str("http-header-fields", "");
-        if start_sec > 0.5 {
+        if start_sec.is_finite() && start_sec > 0.5 {
             let _ = self.set_property_str("start", &format!("+{start_sec:.2}"));
         } else {
             let _ = self.set_property_str("start", "none");
@@ -180,19 +180,28 @@ impl PlaybackEngine for MpvPlaybackEngine {
         );
         let _ = self.set_property_str("cache-secs", &options.cache_secs.to_string());
 
-        if options.headers.is_empty() {
+        let sanitized_headers: Vec<String> = options
+            .headers
+            .iter()
+            .filter_map(|(k, v)| {
+                if k.is_empty()
+                    || k.bytes().any(|b| b <= 0x1F || b == 0x7F || b == b':')
+                    || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+                {
+                    return None;
+                }
+                let entry = format!("{k}: {v}");
+                // Use mpv `%len%` quoting so commas inside header values never split the list
+                Some(format!("%{}%{entry}", entry.len()))
+            })
+            .collect();
+        if sanitized_headers.is_empty() {
             let _ = self.set_property_str("http-header-fields", "");
         } else {
-            let joined = options
-                .headers
-                .iter()
-                .map(|(k, v)| format!("{k}: {v}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let _ = self.set_property_str("http-header-fields", &joined);
+            let _ = self.set_property_str("http-header-fields", &sanitized_headers.join(","));
         }
 
-        if start_sec > 0.5 {
+        if start_sec.is_finite() && start_sec > 0.5 {
             let _ = self.set_property_str("start", &format!("+{start_sec:.2}"));
         } else {
             let _ = self.set_property_str("start", "none");
@@ -221,10 +230,17 @@ impl PlaybackEngine for MpvPlaybackEngine {
     }
 
     fn seek_absolute(&self, sec: f64) -> Result<()> {
-        self.run_cmd(&["seek", &format!("{sec:.3}"), "absolute+exact"])
+        if !sec.is_finite() {
+            return Ok(());
+        }
+        let clamped = sec.max(0.0);
+        self.run_cmd(&["seek", &format!("{clamped:.3}"), "absolute+exact"])
     }
 
     fn seek_relative(&self, delta_sec: f64) -> Result<()> {
+        if !delta_sec.is_finite() {
+            return Ok(());
+        }
         self.run_cmd(&["seek", &format!("{delta_sec:.3}"), "relative"])
     }
 
@@ -268,7 +284,11 @@ impl PlaybackEngine for MpvPlaybackEngine {
 
     fn set_speed(&self, speed: f64) -> Result<()> {
         let ck = to_cstring("speed")?;
-        let mut val: c_double = speed.clamp(0.25, 4.0);
+        let mut val: c_double = if speed.is_finite() {
+            speed.clamp(0.25, 4.0)
+        } else {
+            1.0
+        };
         let guard = self.handle.lock();
         let rc = unsafe {
             (self.api.set_property)(

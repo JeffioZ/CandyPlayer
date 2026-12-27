@@ -213,9 +213,9 @@ pub fn render_control_bar(
             if is_empty {
                 "续播上次内容 / 打开文件".to_string()
             } else if ctrl.snapshot.is_playing {
-                "暂停".to_string()
+                ctrl.i18n.tr("tip_pause").to_string()
             } else {
-                "播放".to_string()
+                ctrl.i18n.tr("tip_play").to_string()
             },
             Some("Space"),
             false,
@@ -298,6 +298,7 @@ pub fn render_control_bar(
         .flex()
         .items_center()
         .justify_center()
+        .font_family(crate::theme::tokens::mono_font_family())
         .text_size(px(12.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(if speed_highlighted {

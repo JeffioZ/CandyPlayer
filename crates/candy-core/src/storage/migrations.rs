@@ -9,7 +9,8 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
     let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
 
     if version < 1 {
-        conn.execute_batch(
+        let tx = conn.transaction()?;
+        tx.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS history_items (
                 path            TEXT PRIMARY KEY,
@@ -72,11 +73,13 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
             );
             "#,
         )?;
-        conn.pragma_update(None, "user_version", 1)?;
+        tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()?;
     }
 
     if version < 2 {
-        conn.execute_batch(
+        let tx = conn.transaction()?;
+        tx.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS remote_bookmarks (
                 id          TEXT PRIMARY KEY,
@@ -91,7 +94,8 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
                 ON remote_bookmarks(last_used DESC);
             "#,
         )?;
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        tx.commit()?;
     }
 
     Ok(())

@@ -116,7 +116,7 @@ pub fn register_hkcu_associations(extensions: &[String]) -> Result<usize> {
     let mut applied = 0usize;
     for ext in extensions {
         let clean = ext.trim().trim_start_matches('.');
-        if clean.is_empty() {
+        if clean.is_empty() || !clean.bytes().all(|b| b.is_ascii_alphanumeric()) {
             continue;
         }
         let prog_id = classify_extension_icon_kind(clean).prog_id();

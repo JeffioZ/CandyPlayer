@@ -177,9 +177,11 @@ pub fn render_tab_assoc(
                                 Ok(n) => {
                                     this.ctrl.show_hud(format!("已注册 {n} 种格式关联"), None, false)
                                 }
-                                Err(e) => {
-                                    this.ctrl.show_hud(format!("关联失败: {e}"), None, true)
-                                }
+                                Err(e) => this.ctrl.show_hud(
+                                    format!("注册文件关联失败（{e}），可点击「打开系统默认应用」手动设置"),
+                                    None,
+                                    true,
+                                ),
                             }
                             cx.notify();
                         }),

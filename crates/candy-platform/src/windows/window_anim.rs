@@ -264,8 +264,10 @@ pub(crate) fn handle_start_geom_timer(ui: HWND) {
                 let tw = target_cw + fw;
                 let th = target_ch + fh;
                 let pad = 8;
-                let l = (cx - tw / 2).clamp(work.left + pad, (work.right - tw - pad).max(work.left));
-                let t = (cy - th / 2).clamp(work.top + pad, (work.bottom - th - pad).max(work.top));
+                let l = (cx - tw / 2)
+                    .clamp(work.left + pad, (work.right - tw - pad).max(work.left + pad));
+                let t = (cy - th / 2)
+                    .clamp(work.top + pad, (work.bottom - th - pad).max(work.top + pad));
                 (l, t, tw, th, duration_ms)
             }
             PendingGeomGoal::OuterRect {

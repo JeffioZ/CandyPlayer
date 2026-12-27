@@ -108,7 +108,9 @@ fn parse_sxx_eyy(stem: &str) -> Option<(&str, u32, u32)> {
             if i > 0 && bytes[i - 1].is_ascii_alphabetic() {
                 continue;
             }
-            let (season, s_end) = consume_digits(stem, i + 1)?;
+            let Some((season, s_end)) = consume_digits(stem, i + 1) else {
+                continue;
+            };
             if s_end < bytes.len()
                 && (bytes[s_end] == b'E' || bytes[s_end] == b'e')
                 && let Some((ep, _)) = consume_digits(stem, s_end + 1)
@@ -153,22 +155,28 @@ fn parse_ep_tag(stem: &str) -> Option<(&str, u32)> {
 }
 
 fn parse_cjk_episode(stem: &str) -> Option<(&str, u32)> {
-    let di_pos = stem.find('第')?;
-    let after_di = &stem[di_pos + '第'.len_utf8()..];
-    let digit_len = after_di.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digit_len == 0 {
-        return None;
+    for (di_pos, _) in stem.match_indices('第') {
+        let after_di = &stem[di_pos + '第'.len_utf8()..];
+        let digit_len = after_di.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digit_len == 0 {
+            continue;
+        }
+        let Ok(ep) = after_di[..digit_len].parse::<u32>() else {
+            continue;
+        };
+        let Some(suffix_char) = after_di[digit_len..].chars().next() else {
+            continue;
+        };
+        if !['集', '话', '話', '回', '期', '章'].contains(&suffix_char) {
+            continue;
+        }
+        let prefix = &stem[..di_pos];
+        if clean_prefix(prefix).is_empty() {
+            continue;
+        }
+        return Some((prefix, ep));
     }
-    let ep: u32 = after_di[..digit_len].parse().ok()?;
-    let suffix_char = after_di[digit_len..].chars().next()?;
-    if !['集', '话', '話', '回', '期', '章'].contains(&suffix_char) {
-        return None;
-    }
-    let prefix = &stem[..di_pos];
-    if clean_prefix(prefix).is_empty() {
-        return None;
-    }
-    Some((prefix, ep))
+    None
 }
 
 fn consume_digits(s: &str, start: usize) -> Option<(u32, usize)> {

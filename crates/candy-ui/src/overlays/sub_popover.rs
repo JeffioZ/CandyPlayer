@@ -269,7 +269,10 @@ pub fn render_sub_popover(
             .gap(px(10.0))
             .child(pill_tabs_full(
                 "sub-pop-tabs",
-                &[(false, "字幕"), (true, "字幕调节")],
+                &[
+                    (false, ctrl.i18n.tr("sub_tracks")),
+                    (true, ctrl.i18n.tr("sub_tune")),
+                ],
                 tune_tab,
                 tokens,
                 cx.listener(|this, &tab, _, cx| {

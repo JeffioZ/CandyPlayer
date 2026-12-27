@@ -27,7 +27,11 @@ pub struct MediaState {
 impl MediaState {
     /// Normalize a playback position: once `position / duration >= 0.96`, mark finished and reset resume to `0.0`.
     pub fn normalize_resume(position_sec: f64, duration_sec: f64) -> (f64, bool) {
-        if duration_sec <= 0.5 || position_sec <= 0.0 {
+        if !position_sec.is_finite()
+            || !duration_sec.is_finite()
+            || duration_sec <= 0.5
+            || position_sec <= 0.0
+        {
             return (0.0, false);
         }
         let ratio = (position_sec / duration_sec).clamp(0.0, 1.0);

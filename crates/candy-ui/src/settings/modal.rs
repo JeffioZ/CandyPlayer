@@ -163,6 +163,20 @@ pub fn render_settings_window_content(
     } else {
         format!("v{ver}")
     };
+    let update_pill = match &ctrl.update_stage {
+        candy_network::updater::UpdateStage::UpToDate { .. } => Some((
+            tokens.accent_ok_bg,
+            tokens.accent_ok,
+            ctrl.i18n.tr("latest_badge").to_string(),
+        )),
+        candy_network::updater::UpdateStage::Available { .. }
+        | candy_network::updater::UpdateStage::ReadyToInstallOnExit { .. } => Some((
+            tokens.accent_hdr_bg,
+            tokens.accent_hdr,
+            ctrl.i18n.tr("update_available_badge").to_string(),
+        )),
+        _ => None,
+    };
     sidebar = sidebar.child(nav_col).child(
         div()
             .pt(px(10.0))
@@ -175,18 +189,18 @@ pub fn render_settings_window_content(
             .gap(px(6.0))
             .text_size(px(11.0))
             .child(div().text_color(tokens.fg_muted).child(mode_tag))
-            .child(
+            .children(update_pill.map(|(bg, fg, label)| {
                 div()
                     .flex_shrink_0()
                     .px(px(6.0))
                     .py(px(1.5))
                     .rounded(px(999.0))
-                    .bg(tokens.accent_ok_bg)
+                    .bg(bg)
                     .text_size(px(10.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(tokens.accent_ok)
-                    .child(ctrl.i18n.tr("latest_badge").to_string()),
-            ),
+                    .text_color(fg)
+                    .child(label)
+            })),
     );
 
     let (pane_title, pane_body) = match cur_tab {

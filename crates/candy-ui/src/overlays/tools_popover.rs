@@ -57,6 +57,65 @@ pub fn render_tools_popover(
         .flex()
         .flex_col()
         .gap(px(8.0))
+        .children((win_w < 640.0).then(|| {
+            popover_labeled_row(
+                "快捷控制",
+                tokens,
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(5.0))
+                    .child(secondary_button(
+                        "tool-narrow-video",
+                        "画面",
+                        tokens,
+                        false,
+                        is_empty || is_audio,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.toggle_popover(ActivePopover::Video);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(secondary_button(
+                        "tool-narrow-audio",
+                        "音轨",
+                        tokens,
+                        false,
+                        is_empty,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.toggle_popover(ActivePopover::Audio);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(secondary_button(
+                        "tool-narrow-sub",
+                        "字幕",
+                        tokens,
+                        false,
+                        is_empty,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.toggle_popover(ActivePopover::Subtitle);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(secondary_button(
+                        "tool-narrow-stop",
+                        "停止",
+                        tokens,
+                        false,
+                        is_empty,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.close_active_popover();
+                            this.ctrl.stop_playback();
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            )
+        }))
         .child(popover_labeled_row(
             "视频截图",
             tokens,
@@ -76,7 +135,7 @@ pub fn render_tools_popover(
                 ))
                 .child(secondary_button(
                     "tool-cs-btn",
-                    "缩略图",
+                    "预览墙",
                     tokens,
                     false,
                     is_empty || is_audio,
@@ -247,7 +306,7 @@ pub fn render_tools_popover(
                         div()
                             .text_size(px(11.0))
                             .text_color(tokens.accent_hdr)
-                            .child(format!("剩 {m}分"))
+                            .child(format!("剩 {m} 分钟"))
                     }))
                     .child(pill_group_optional(
                         "tools-sleep-timer",
@@ -257,7 +316,7 @@ pub fn render_tools_popover(
                         cx.listener(|this, &mins, _, cx| {
                             if mins == 0 {
                                 this.ctrl.sleep_timer_deadline = None;
-                                this.ctrl.show_hud("已关闭定时休眠", None, false);
+                                this.ctrl.show_hud("已取消定时关闭", None, false);
                             } else {
                                 this.ctrl.sleep_timer_deadline = Some(
                                     std::time::Instant::now()

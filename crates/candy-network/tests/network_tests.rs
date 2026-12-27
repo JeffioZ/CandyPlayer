@@ -112,7 +112,7 @@ fn webdav_loopback_propfind_with_basic_auth_and_companions() {
     let creds = Arc::new(InMemoryCredentialStore::default());
     creds
         .store_credential(
-            &format!("candyplayer:webdav:127.0.0.1:{}", addr.port()),
+            &format!("candyplayer:webdav:http:127.0.0.1:{}", addr.port()),
             "alice",
             "secret",
         )
@@ -238,4 +238,56 @@ fn nfs_mount_mapping_browse_and_companions() {
     assert_eq!(companions[0].name, "Episode01.sc.ass");
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn regression_security_path_traversal_crlf_and_dlna_xml_entities() {
+    use candy_network::dlna::parse_content_directory_control_url;
+    use candy_network::webdav::{normalize_webdav_url, parse_http_url, parse_propfind_xml};
+
+    // 1. SMB & NFS reject path traversal and Win32 device namespace
+    assert!(smb_uri_to_macos_volume("smb://nas.local/../../etc/passwd").is_err());
+    assert!(smb_uri_to_windows_unc(r"\\?\C:\Windows\System32").is_err());
+    assert!(smb_uri_to_windows_unc("smb://nas.local/share/../secret").is_err());
+    let nfs = NfsProvider::default().with_mount("nfs://10.0.0.5/export", PathBuf::from("/mnt/nfs"));
+    assert!(nfs.resolve_local_path("nfs://10.0.0.5/export/../../etc/passwd").is_err());
+
+    // 2. WebDAV rejects CRLF injection, supports case-insensitive scheme & GeneralRef `&amp;`
+    assert!(parse_http_url("http://127.0.0.1/a\r\nX-Injected: 1").is_err());
+    assert_eq!(
+        normalize_webdav_url("WEBDAV://nas.local/Movies"),
+        "http://nas.local/Movies"
+    );
+    let prop_xml = r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">
+      <D:response><D:href>/Movies/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+      <D:response><D:href>/Movies/Tom%20&amp;%20Jerry.mkv</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>1234</D:getcontentlength></D:prop></D:propstat></D:response>
+    </D:multistatus>"#;
+    let dav_entries = parse_propfind_xml("http://nas.local/Movies/", prop_xml).unwrap();
+    assert_eq!(dav_entries.len(), 1);
+    assert_eq!(dav_entries[0].name, "Tom & Jerry.mkv");
+
+    // 3. DLNA resolves ContentDirectory controlURL and preserves `&amp;` in `<res>` URLs
+    let desc_xml = r#"<?xml version="1.0"?><root><device><serviceList><service>
+      <serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>
+      <controlURL>/ctl/ContentDir</controlURL>
+    </service></serviceList></device></root>"#;
+    let ctl = parse_content_directory_control_url(desc_xml, "http://192.168.1.8:8200/rootDesc.xml")
+        .unwrap();
+    assert_eq!(ctl, "http://192.168.1.8:8200/ctl/ContentDir");
+
+    let didl = r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <item id="9"><dc:title>A &amp; B</dc:title><res size="500">http://192.168.1.8:8200/stream?id=9&amp;fmt=mkv</res></item>
+    </DIDL-Lite>"#;
+    let items = parse_didl_lite_xml(didl, &ctl).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "A & B");
+    assert_eq!(items[0].uri, "http://192.168.1.8:8200/stream?id=9&fmt=mkv");
+
+    // 4. Updater strict SemVer downgrade protection
+    use candy_network::updater::{is_newer_version, parse_semver_tuple};
+    assert_eq!(parse_semver_tuple("v1.2.3"), Some((1, 2, 3)));
+    assert_eq!(parse_semver_tuple("0.2.0-beta.1"), Some((0, 2, 0)));
+    assert!(is_newer_version("0.1.0", "0.2.0"));
+    assert!(!is_newer_version("0.2.0", "0.1.9"));
+    assert!(!is_newer_version("0.1.0", "0.1.0"));
 }
