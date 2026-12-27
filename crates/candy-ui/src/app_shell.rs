@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 use candy_platform::windows::{
     audio_endpoints::AudioEndpointWatchdog,
     media_keys::{SystemMediaKey, poll_pressed_media_key},
-    taskbar::update_taskbar_progress,
+    taskbar::{TaskbarCommand, drain_taskbar_commands, update_taskbar_state},
     touch::exceeds_wake_deadzone,
     video_host::DualLayerHdrHost,
     window_anim,
@@ -70,6 +70,7 @@ pub struct PlayerShell {
     pub video_layer_shown_at: Option<Instant>,
     pub video_frame_ready_at: Option<Instant>,
     pub video_layer_hide_deadline: Option<Instant>,
+    pub last_video_media_path: Option<std::path::PathBuf>,
     pub main_hwnd: Option<isize>,
 }
 
@@ -98,6 +99,7 @@ impl PlayerShell {
             video_layer_shown_at: None,
             video_frame_ready_at: None,
             video_layer_hide_deadline: None,
+            last_video_media_path: None,
             main_hwnd,
         };
         if initial_pin {
@@ -115,9 +117,9 @@ impl PlayerShell {
         if inside {
             self.ctrl.stealth_hidden = false;
             self.ctrl.last_pointer_activity = Instant::now();
+            self.ctrl.platform.set_cursor_visible(true);
             if !self.ctrl.chrome_visible {
                 self.ctrl.chrome_visible = true;
-                self.ctrl.platform.set_cursor_visible(true);
             }
             return true;
         }
@@ -128,11 +130,16 @@ impl PlayerShell {
         if self.ctrl.settings.general.stealth_mode && self.ctrl.active_popover.is_none() {
             self.ctrl.stealth_hidden = true;
         }
-        if self.ctrl.snapshot.media_kind != MediaKind::Empty
+        if self.ctrl.snapshot.media_kind == MediaKind::Video
+            && !self.ctrl.snapshot.audio_only_mode
             && !self.ctrl.settings.general.chrome_always_visible
+            && self.ctrl.open_child_windows.is_empty()
             && self.ctrl.active_popover.is_none()
             && self.ctrl.context_menu_pos.is_none()
+            && self.ctrl.playlist_row_menu.is_none()
+            && self.ctrl.timeline_menu.is_none()
             && !self.ctrl.specs_card_open
+            && !self.ctrl.timeline_dragging
             && self.ctrl.chrome_visible
         {
             self.ctrl.chrome_visible = false;
@@ -145,6 +152,8 @@ impl PlayerShell {
         self.ctrl.volume_hover_open = false;
         self.ctrl.timeline_hovered = false;
         self.ctrl.timeline_hover_ratio = None;
+        self.ctrl.control_bar_hovered = false;
+        self.ctrl.titlebar_hovered = false;
     }
 
     pub fn on_child_window_closed_by_os(&mut self, kind: ChildWindowKind) {
@@ -369,15 +378,26 @@ impl PlayerShell {
             }
         }
 
-        if self.ctrl.snapshot.is_playing
-            && self.ctrl.snapshot.media_kind == MediaKind::Video
-            && !self.ctrl.snapshot.audio_only_mode
-            && !self.ctrl.settings.general.chrome_always_visible
-            && self.ctrl.active_popover.is_none()
-            && self.ctrl.context_menu_pos.is_none()
+        let cursor_must_be_visible = !self.ctrl.open_child_windows.is_empty()
+            || self.ctrl.active_popover.is_some()
+            || self.ctrl.context_menu_pos.is_some()
+            || self.ctrl.playlist_row_menu.is_some()
+            || self.ctrl.timeline_menu.is_some()
+            || !self.ctrl.snapshot.is_playing
+            || self.ctrl.snapshot.media_kind != MediaKind::Video
+            || self.ctrl.snapshot.audio_only_mode
+            || self.ctrl.snapshot.mini_audio_mode
+            || !self.ctrl.pointer_inside_window;
+        if cursor_must_be_visible {
+            self.ctrl.platform.set_cursor_visible(true);
+        } else if !self.ctrl.settings.general.chrome_always_visible
             && !self.ctrl.specs_card_open
             && !self.ctrl.volume_hover_open
             && !self.ctrl.timeline_hovered
+            && !self.ctrl.timeline_dragging
+            && !self.ctrl.control_bar_hovered
+            && !self.ctrl.titlebar_hovered
+            && self.ctrl.hovered_tooltip.is_none()
             && self.ctrl.chrome_visible
             && self.ctrl.last_pointer_activity.elapsed() >= Duration::from_millis(3600)
         {
@@ -389,10 +409,11 @@ impl PlayerShell {
 
         let now = Instant::now();
         if let Some(shown_at) = self.video_layer_shown_at
-            && shown_at.elapsed() < Duration::from_millis(1250)
-            && self
-                .video_frame_ready_at
-                .is_none_or(|t| t.elapsed() < Duration::from_millis(80))
+            && shown_at.elapsed() < Duration::from_millis(2600)
+            && (self.ctrl.loading_latch.is_visible()
+                || self
+                    .video_frame_ready_at
+                    .is_none_or(|t| t.elapsed() < Duration::from_millis(160)))
         {
             dirty = true;
         }
@@ -552,6 +573,23 @@ impl PlayerShell {
                     dirty = true;
                 }
 
+                for tb_cmd in drain_taskbar_commands() {
+                    match tb_cmd {
+                        TaskbarCommand::Prev => {
+                            self.ctrl.step_playlist(-1);
+                            dirty = true;
+                        }
+                        TaskbarCommand::TogglePlayPause => {
+                            self.ctrl.toggle_play_pause();
+                            dirty = true;
+                        }
+                        TaskbarCommand::Next => {
+                            self.ctrl.step_playlist(1);
+                            dirty = true;
+                        }
+                    }
+                }
+
                 let tb_state = if self.ctrl.snapshot.media_kind == MediaKind::Empty {
                     candy_platform::TaskbarPlaybackState::NoProgress
                 } else if self.ctrl.snapshot.is_playing {
@@ -559,11 +597,12 @@ impl PlayerShell {
                 } else {
                     candy_platform::TaskbarPlaybackState::PausedAmber
                 };
-                update_taskbar_progress(
+                update_taskbar_state(
                     host.ui_hwnd,
                     tb_state,
                     self.ctrl.snapshot.position_sec,
                     self.ctrl.snapshot.duration_sec,
+                    self.ctrl.playlist_items.len() > 1,
                 );
             }
         }
@@ -899,7 +938,9 @@ impl Render for PlayerShell {
         // - Leaving Video (to Audio/Empty): paint `ui_hwnd` opaque FIRST and defer hiding `video_hwnd` by 45ms.
         if want_video_underlay {
             self.video_layer_hide_deadline = None;
-            if self.video_layer_shown_at.is_none() {
+            let switched_video = self.last_video_media_path != self.ctrl.snapshot.media_path;
+            if self.video_layer_shown_at.is_none() || switched_video {
+                self.last_video_media_path = self.ctrl.snapshot.media_path.clone();
                 self.video_layer_shown_at = Some(Instant::now());
                 self.video_frame_ready_at = None;
                 #[cfg(target_os = "windows")]
@@ -907,8 +948,9 @@ impl Render for PlayerShell {
                     host.set_video_layer_active(true);
                 }
             }
-            let has_live_video_dims =
-                self.ctrl.video_source_size.0 > 0 && self.ctrl.video_source_size.1 > 0;
+            let has_live_video_dims = !self.ctrl.snapshot.is_loading
+                && self.ctrl.video_source_size.0 > 0
+                && self.ctrl.video_source_size.1 > 0;
             if has_live_video_dims {
                 if self.video_frame_ready_at.is_none() {
                     self.video_frame_ready_at = Some(Instant::now());
@@ -916,23 +958,27 @@ impl Render for PlayerShell {
             } else {
                 self.video_frame_ready_at = None;
             }
-        } else if self.video_layer_shown_at.take().is_some() {
-            self.video_frame_ready_at = None;
-            self.video_layer_hide_deadline = Some(Instant::now() + Duration::from_millis(45));
+        } else {
+            self.last_video_media_path = None;
+            if self.video_layer_shown_at.take().is_some() {
+                self.video_frame_ready_at = None;
+                self.video_layer_hide_deadline = Some(Instant::now() + Duration::from_millis(45));
+            }
         }
 
+        // Never drop `ui_hwnd` to transparent while `loading_latch` (`正在载入媒体...`) is visible or while
+        // mpv is still reconfiguring its HDR10 / Dolby Vision D3D11 Flip swapchain (`140ms` frame-ready settle).
         let video_underlay_active = want_video_underlay
             && !self.ctrl.snapshot.is_loading
-            && self
-                .video_layer_shown_at
-                .is_some_and(|t| {
-                    let shown_ms = t.elapsed();
-                    (shown_ms >= Duration::from_millis(60)
-                        && self
-                            .video_frame_ready_at
-                            .is_some_and(|r| r.elapsed() >= Duration::from_millis(60)))
-                        || shown_ms >= Duration::from_millis(1200)
-                });
+            && !self.ctrl.loading_latch.is_visible()
+            && self.video_layer_shown_at.is_some_and(|t| {
+                let shown_ms = t.elapsed();
+                (shown_ms >= Duration::from_millis(120)
+                    && self
+                        .video_frame_ready_at
+                        .is_some_and(|r| r.elapsed() >= Duration::from_millis(140)))
+                    || shown_ms >= Duration::from_millis(2500)
+            });
 
         #[cfg(target_os = "windows")]
         let close_opacity = window_anim::close_fade_progress().map_or(1.0, |p| (1.0 - p).clamp(0.0, 1.0));
@@ -940,21 +986,37 @@ impl Render for PlayerShell {
         let close_opacity = 1.0f32;
 
         if mini_active {
-            return div()
+            let mut mini_root = div()
                 .id("player-mini-root")
+                .relative()
                 .font_family(crate::theme::tokens::ui_font_family())
                 .track_focus(&self.focus_handle)
                 .size_full()
                 .bg(rgba(0x00000000))
                 .opacity(close_opacity)
                 .on_key_down(cx.listener(Self::handle_key_down))
-                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    if let Some(ref handle) = this.ctrl.active_scrollbar_handle {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            crate::components::scrollbar::scroll_handle_to_pointer_y(
+                                handle,
+                                f32::from(ev.position.y),
+                            );
+                            cx.notify();
+                            return;
+                        } else {
+                            this.ctrl.active_scrollbar = None;
+                            this.ctrl.active_scrollbar_handle = None;
+                            cx.notify();
+                        }
+                    }
                     if let Some((sx, sy)) = this.ctrl.pending_window_drag {
                         if ev.pressed_button == Some(MouseButton::Left) {
                             let nx = f32::from(ev.position.x);
                             let ny = f32::from(ev.position.y);
                             if (nx - sx).hypot(ny - sy) >= 4.0 {
                                 this.ctrl.pending_window_drag = None;
+                                this.ctrl.hovered_tooltip = None;
                                 this.begin_native_drag();
                             }
                         } else {
@@ -964,12 +1026,74 @@ impl Render for PlayerShell {
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
                         this.ctrl.pending_window_drag = None;
+                        if this.ctrl.active_scrollbar.take().is_some()
+                            || this.ctrl.active_scrollbar_handle.take().is_some()
+                        {
+                            cx.notify();
+                        }
                     }),
                 )
-                .child(render_mini_audio_bar(self, cx))
-                .into_any_element();
+                .child(render_mini_audio_bar(self, cx));
+
+            // Render floating hover tooltips strictly inside the unclipped `SetWindowRgn` capsule band!
+            if !self.ctrl.mini_loop_menu_open
+                && let Some(tip) = self.ctrl.hovered_tooltip.as_ref()
+            {
+                let pill = crate::components::tooltip::tooltip_pill(
+                    tip.label.clone(),
+                    tip.shortcut.clone().map(SharedString::from),
+                    tokens,
+                );
+                let char_count = tip.label.chars().count() as f32;
+                let est_w = (char_count * 12.0 + 22.0).clamp(48.0, 220.0);
+                let cx_pos = tip.anchor_x.unwrap_or(208.0);
+                let is_loop_btn = tip.anchor_id.as_ref() == "mini-loop-btn";
+                let (left_px, top_px, below) = if is_loop_btn {
+                    let l = (cx_pos - est_w * 0.5).clamp(10.0, (406.0 - est_w).max(10.0));
+                    let t = tip.anchor_y.unwrap_or(152.0).clamp(116.0, 254.0);
+                    (l, t, true)
+                } else if mini_lrc_vis {
+                    let l = (cx_pos - est_w * 0.5).clamp(8.0, (408.0 - est_w).max(8.0));
+                    let t = (tip.anchor_y.unwrap_or(52.0) - 28.0).clamp(6.0, 24.0);
+                    (l, t, false)
+                } else if mini_pl_vis {
+                    let l = (cx_pos - est_w * 0.5).clamp(8.0, (408.0 - est_w).max(8.0));
+                    let t = tip.anchor_y.unwrap_or(108.0).clamp(110.0, 254.0);
+                    (l, t, true)
+                } else {
+                    // Both lyrics & playlist docks closed -> `SetWindowRgn` exposes `y = 50..108`;
+                    // anchor cleanly inside `main_bar` just left of the control cluster so it never clips!
+                    let l = (206.0 - est_w).clamp(8.0, (206.0 - est_w).max(8.0));
+                    (l, 66.0, false)
+                };
+                let anim_id = SharedString::from(format!("mini-tip-fade-{}", tip.seq));
+                mini_root = mini_root.child(
+                    div()
+                        .id(anim_id.clone())
+                        .absolute()
+                        .left(px(left_px))
+                        .top(px(top_px))
+                        .rounded(px(8.0))
+                        .child(pill)
+                        .with_animation(
+                            anim_id,
+                            Animation::new(Duration::from_millis(135))
+                                .with_easing(ease_out_quint()),
+                            move |el, t| {
+                                let dy = if below {
+                                    -3.0 * (1.0 - t)
+                                } else {
+                                    3.0 * (1.0 - t)
+                                };
+                                el.opacity(t).mt(px(dy))
+                            },
+                        ),
+                );
+            }
+
+            return mini_root.into_any_element();
         }
 
         let stage_bg = if video_underlay_active { rgba(0x00000000) } else { tokens.l0_stage };
@@ -989,7 +1113,26 @@ impl Render for PlayerShell {
             }))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_key_up(cx.listener(Self::handle_key_up))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.ctrl.last_pointer_activity = Instant::now();
+                this.ctrl.platform.set_cursor_visible(true);
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if let Some(ref handle) = this.ctrl.active_scrollbar_handle {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        this.ctrl.last_pointer_activity = Instant::now();
+                        crate::components::scrollbar::scroll_handle_to_pointer_y(
+                            handle,
+                            f32::from(ev.position.y),
+                        );
+                        cx.notify();
+                        return;
+                    } else {
+                        this.ctrl.active_scrollbar = None;
+                        this.ctrl.active_scrollbar_handle = None;
+                        cx.notify();
+                    }
+                }
                 let nx = f32::from(ev.position.x);
                 let ny = f32::from(ev.position.y);
                 if let Some((sx, sy)) = this.ctrl.pending_window_drag {
@@ -1016,9 +1159,9 @@ impl Render for PlayerShell {
                 if woke {
                     this.ctrl.last_pointer_pos = (nx, ny);
                     this.ctrl.last_pointer_activity = Instant::now();
+                    this.ctrl.platform.set_cursor_visible(true);
                     if !this.ctrl.chrome_visible {
                         this.ctrl.chrome_visible = true;
-                        this.ctrl.platform.set_cursor_visible(true);
                         cx.notify();
                     }
                 }
@@ -1027,7 +1170,9 @@ impl Render for PlayerShell {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.ctrl.pending_window_drag = None;
-                    if this.ctrl.active_scrollbar.take().is_some() {
+                    if this.ctrl.active_scrollbar.take().is_some()
+                        || this.ctrl.active_scrollbar_handle.take().is_some()
+                    {
                         cx.notify();
                     }
                 }),
@@ -1113,6 +1258,8 @@ impl Render for PlayerShell {
                         }),
                     )
                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                        this.ctrl.last_pointer_activity = Instant::now();
+                        this.ctrl.platform.set_cursor_visible(true);
                         if this.ctrl.has_modal_open() {
                             return;
                         }
@@ -1292,13 +1439,20 @@ impl Render for PlayerShell {
             );
             let char_count = tip.label.chars().count() as f32;
             let kbd_w = tip.shortcut.as_ref().map_or(0.0, |s| s.len() as f32 * 7.0 + 20.0);
-            let max_est = if tip.shortcut.is_none() { 360.0 } else { 260.0 };
-            let est_w = (char_count * 12.0 + kbd_w + 26.0).clamp(56.0, max_est);
+            let is_long_tip = tip.shortcut.is_none() && char_count > 24.0;
+            let max_est = if is_long_tip { 340.0 } else { 260.0 };
+            let est_w = (char_count * 11.0 + kbd_w + 24.0).clamp(56.0, max_est);
+            let est_h = if is_long_tip {
+                let lines = ((char_count * 9.5) / 316.0).ceil().clamp(2.0, 4.0);
+                lines * 17.0 + 14.0
+            } else {
+                28.0
+            };
             let cx_pos = tip.anchor_x.unwrap_or(win_w * 0.5);
             let left_px = (cx_pos - est_w * 0.5).clamp(12.0, (win_w - est_w - 12.0).max(12.0));
             let top_px = match (tip.anchor_y, tip.below) {
-                (Some(y), true) => y.clamp(8.0, (win_h - 38.0).max(8.0)),
-                (Some(y), false) => (y - 30.0).clamp(8.0, (win_h - 38.0).max(8.0)),
+                (Some(y), true) => y.clamp(8.0, (win_h - est_h - 8.0).max(8.0)),
+                (Some(y), false) => (y - est_h - 4.0).clamp(8.0, (win_h - est_h - 8.0).max(8.0)),
                 (None, true) => 52.0,
                 (None, false) => (win_h - 132.0).max(8.0),
             };
@@ -1309,6 +1463,7 @@ impl Render for PlayerShell {
                 .absolute()
                 .left(px(left_px))
                 .top(px(top_px))
+                .max_w(px(max_est))
                 .shadow(crate::components::motion::elevated_popover_shadow())
                 .rounded(px(8.0))
                 .child(pill)

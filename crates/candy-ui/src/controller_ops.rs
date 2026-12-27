@@ -382,6 +382,8 @@ impl AppController {
         };
         self.current_audio_meta = None;
         self.current_cover = candy_core::audio_meta::cover::CoverSource::VinylVectorFallback;
+        self.current_audio_backdrop = None;
+        self.prev_audio_backdrop = None;
         self.current_lyrics = None;
         self.intro_skip_sec = None;
         self.outro_skip_sec = None;

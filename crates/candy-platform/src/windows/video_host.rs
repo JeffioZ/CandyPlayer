@@ -10,10 +10,15 @@
 //!    NEVER steal clicks or `WM_MOUSELEAVE`, and stays pixel-locked 1:1 to `ui_hwnd`'s client area during video playback.
 
 use crate::windows::display_gpu::query_work_area_at;
+use crate::windows::taskbar::{
+    handle_taskbar_wm_command, notify_taskbar_button_created, taskbar_created_msg_id,
+};
 use crate::windows::window_anim::{
     self, WM_CANDY_START_CLOSE_TIMER, WM_CANDY_START_GEOM_TIMER,
 };
-use crate::windows::window_snap::compute_magnetic_snap;
+use crate::windows::window_snap::{
+    clamp_outer_origin_for_visible_insets, compute_magnetic_snap, mini_visible_insets_px,
+};
 use crate::RectPx;
 use anyhow::Result;
 use std::ffi::c_void;
@@ -41,7 +46,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CMONITORS, SM_CXBORDER, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYBORDER, SW_HIDE,
     SW_RESTORE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowLongPtrW,
-    SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_ENTERSIZEMOVE,
+    SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+    WM_ENTERSIZEMOVE,
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCLBUTTONDOWN,
     WM_SETICON, WM_SIZE, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC, WS_BORDER,
     WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_DLGFRAME, WS_EX_NOACTIVATE,
@@ -56,6 +62,8 @@ static ORIG_UI_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static VIDEO_LAYER_VISIBLE: AtomicBool = AtomicBool::new(false);
 static EDGE_SNAP_ENABLED: AtomicBool = AtomicBool::new(true);
 static AUDIO_MIN_SIZE_MODE: AtomicBool = AtomicBool::new(false);
+static MINI_LYRICS_OPEN: AtomicBool = AtomicBool::new(true);
+static MINI_PLAYLIST_OPEN: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WORK_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 static SAVED_MAX_L: AtomicI32 = AtomicI32::new(0);
@@ -220,10 +228,13 @@ impl DualLayerHdrHost {
 
         unsafe {
             if mini_active {
+                MINI_LYRICS_OPEN.store(lyrics_open, Ordering::Relaxed);
+                MINI_PLAYLIST_OPEN.store(playlist_open, Ordering::Relaxed);
                 let dpi = GetDpiForWindow(ui).max(96) as f32;
                 let scale = dpi / 96.0;
                 let total_w = (416.0 * scale).round() as i32;
                 let total_h = (286.0 * scale).round() as i32;
+                let vis_insets = mini_visible_insets_px(scale, lyrics_open, playlist_open);
 
                 if !was_mini {
                     if IsZoomed(ui).as_bool() {
@@ -270,11 +281,21 @@ impl DualLayerHdrHost {
 
                     if GetWindowRect(ui, &mut wr).is_ok() {
                         let cx = (wr.left + wr.right) / 2;
-                        let work = query_work_area_at(cx, wr.top.max(0));
-                        let left = (cx - total_w / 2)
-                            .clamp(work.left + 8, (work.right - total_w - 8).max(work.left));
-                        let top = (wr.top + ((wr.bottom - wr.top) - total_h) / 2)
-                            .clamp(work.top + 8, (work.bottom - total_h - 8).max(work.top));
+                        let cy = (wr.top + wr.bottom) / 2;
+                        let work = query_work_area_at(cx, cy);
+                        let raw_l = cx - total_w / 2;
+                        let raw_t = cy - total_h / 2;
+                        let (left, top) = clamp_outer_origin_for_visible_insets(
+                            RectPx {
+                                left: raw_l,
+                                top: raw_t,
+                                right: raw_l + total_w,
+                                bottom: raw_t + total_h,
+                            },
+                            work,
+                            vis_insets,
+                            8,
+                        );
                         window_anim::schedule_outer_rect_resize(
                             self.ui_hwnd,
                             left,
@@ -283,6 +304,37 @@ impl DualLayerHdrHost {
                             total_h,
                             0,
                         );
+                    }
+                } else {
+                    let mut wr = RECT::default();
+                    if GetWindowRect(ui, &mut wr).is_ok() {
+                        // When expanding lyrics or playlist dock while snapped near a screen edge,
+                        // smoothly nudge the window back into the monitor work area so the dock never opens off-screen.
+                        let (il, it, ir, ib) = vis_insets;
+                        let vis_cx = ((wr.left + il) + (wr.right - ir)) / 2;
+                        let vis_cy = ((wr.top + it) + (wr.bottom - ib)) / 2;
+                        let work = query_work_area_at(vis_cx, vis_cy);
+                        let (clamped_l, clamped_t) = clamp_outer_origin_for_visible_insets(
+                            RectPx {
+                                left: wr.left,
+                                top: wr.top,
+                                right: wr.left + total_w,
+                                bottom: wr.top + total_h,
+                            },
+                            work,
+                            vis_insets,
+                            0,
+                        );
+                        if clamped_l != wr.left || clamped_t != wr.top {
+                            window_anim::schedule_outer_rect_resize(
+                                self.ui_hwnd,
+                                clamped_l,
+                                clamped_t,
+                                total_w,
+                                total_h,
+                                140,
+                            );
+                        }
                     }
                 }
 
@@ -652,7 +704,14 @@ unsafe extern "system" fn ui_master_subclass_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == taskbar_created_msg_id() && msg != 0 {
+        notify_taskbar_button_created();
+    }
+
     match msg {
+        WM_COMMAND if handle_taskbar_wm_command(wparam.0) => {
+            return LRESULT(0);
+        }
         WM_CANDY_START_GEOM_TIMER => {
             window_anim::handle_start_geom_timer(hwnd);
             return LRESULT(0);
@@ -698,27 +757,38 @@ unsafe extern "system" fn ui_master_subclass_proc(
     if msg == WM_MOVING && lparam.0 != 0 && EDGE_SNAP_ENABLED.load(Ordering::Relaxed) {
         let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
         let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
-        // Measure Win11 invisible DWM resize/shadow frame insets so magnetic snap aligns the TRUE visible video edge!
-        let (inset_l, inset_t, inset_r, inset_b) = unsafe {
-            let mut wr = RECT::default();
-            let mut ext = RECT::default();
-            if GetWindowRect(hwnd, &mut wr).is_ok()
-                && DwmGetWindowAttribute(
-                    hwnd,
-                    DWMWA_EXTENDED_FRAME_BOUNDS,
-                    (&mut ext as *mut RECT).cast(),
-                    size_of::<RECT>() as u32,
-                )
-                .is_ok()
-            {
-                (
-                    (ext.left - wr.left).max(0),
-                    (ext.top - wr.top).max(0),
-                    (wr.right - ext.right).max(0),
-                    (wr.bottom - ext.bottom).max(0),
-                )
-            } else {
-                (0, 0, 0, 0)
+        let scale = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
+        // In Mini Audio Mode, the OS window is a fixed `416x286` canvas clipped by `SetWindowRgn`, so snap
+        // against the TRUE visible capsule bounds rather than the invisible clipped dock slots!
+        // In normal window mode, measure Win11 invisible DWM resize/shadow frame insets instead.
+        let (inset_l, inset_t, inset_r, inset_b) = if AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
+            mini_visible_insets_px(
+                scale,
+                MINI_LYRICS_OPEN.load(Ordering::Relaxed),
+                MINI_PLAYLIST_OPEN.load(Ordering::Relaxed),
+            )
+        } else {
+            unsafe {
+                let mut wr = RECT::default();
+                let mut ext = RECT::default();
+                if GetWindowRect(hwnd, &mut wr).is_ok()
+                    && DwmGetWindowAttribute(
+                        hwnd,
+                        DWMWA_EXTENDED_FRAME_BOUNDS,
+                        (&mut ext as *mut RECT).cast(),
+                        size_of::<RECT>() as u32,
+                    )
+                    .is_ok()
+                {
+                    (
+                        (ext.left - wr.left).max(0),
+                        (ext.top - wr.top).max(0),
+                        (wr.right - ext.right).max(0),
+                        (wr.bottom - ext.bottom).max(0),
+                    )
+                } else {
+                    (0, 0, 0, 0)
+                }
             }
         };
         let vis_l = rc.left + inset_l;
@@ -728,7 +798,6 @@ unsafe extern "system" fn ui_master_subclass_proc(
         let cx = (vis_l + vis_r) / 2;
         let cy = (vis_t + vis_b) / 2;
         let work = query_work_area_at(cx, cy);
-        let scale = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
         let prev_x = LAST_MOVING_X.swap(vis_l, Ordering::Relaxed);
         let prev_y = LAST_MOVING_Y.swap(vis_t, Ordering::Relaxed);
         let dx = if prev_x == i32::MIN { 0 } else { vis_l - prev_x };

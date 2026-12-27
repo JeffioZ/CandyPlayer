@@ -2,17 +2,20 @@
 //! balanced 2-column Cover + Synced Lyrics stage when lyrics are loaded) with lightweight metadata strip.
 
 use crate::app_shell::PlayerShell;
+use crate::audio_view::backdrop::cached_fallback_backdrop;
 use crate::audio_view::lrc_scroller::render_lrc_scroller;
 use crate::components::button::secondary_button;
 use crate::components::media_cover::{CoverArtKind, render_default_cover};
 use crate::components::svg_icon::{IconKind, render_icon_hoverable};
 use candy_core::audio_meta::cover::CoverSource;
+use candy_core::config::settings::MouseWheelAction;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, Context, InteractiveElement, IntoElement,
-    MouseButton, ObjectFit, ParentElement, Styled, StyledImage as _, div, ease_out_quint, hsla,
-    img, point, px,
+    Animation, AnimationExt as _, AnyElement, BoxShadow, Context, ImageSource, InteractiveElement,
+    IntoElement, MouseButton, ObjectFit, ParentElement, ScrollEvent, SharedString, Styled,
+    StyledImage as _, div, ease_out_quint, hsla, img, point, px,
 };
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub fn render_audio_album_stage(
     shell: &PlayerShell,
@@ -33,22 +36,27 @@ pub fn render_audio_album_stage(
         (win_w * 0.25).min(win_h * 0.44).clamp(132.0, 272.0)
     };
 
+    let fallback_kind = ctrl
+        .snapshot
+        .media_path
+        .as_deref()
+        .map(|p| CoverArtKind::from_path_and_kind(p, ctrl.snapshot.media_kind))
+        .unwrap_or(CoverArtKind::StandardAudio);
+
     let cover_visual = match &ctrl.current_cover {
         CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => img(p.clone())
             .size_full()
             .rounded(px(18.0))
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
-        CoverSource::VinylVectorFallback => {
-            let kind = ctrl
-                .snapshot
-                .media_path
-                .as_deref()
-                .map(|p| CoverArtKind::from_path_and_kind(p, ctrl.snapshot.media_kind))
-                .unwrap_or(CoverArtKind::StandardAudio);
-            render_default_cover(kind, 17.0)
-        }
+        CoverSource::VinylVectorFallback => render_default_cover(fallback_kind, 17.0),
     };
+
+    let backdrop_img = ctrl
+        .current_audio_backdrop
+        .as_ref()
+        .map(Arc::clone)
+        .unwrap_or_else(|| cached_fallback_backdrop(fallback_kind));
 
     let title = ctrl
         .current_audio_meta
@@ -268,27 +276,101 @@ pub fn render_audio_album_stage(
     };
 
     div()
+        .relative()
+        .overflow_hidden()
         .size_full()
         .bg(tokens.l0_stage)
-        .px(px(40.0))
-        .pt(px(56.0))
-        .pb(px(102.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                if this.ctrl.context_menu_pos.take().is_some()
-                    || this.ctrl.playlist_row_menu.take().is_some()
-                    || this.ctrl.timeline_menu.take().is_some()
-                    || this.ctrl.close_active_popover()
-                {
-                    cx.notify();
-                }
-            }),
+        .children(ctrl.prev_audio_backdrop.as_ref().map(|prev| {
+            div().absolute().inset_0().child(
+                img(ImageSource::Render(Arc::clone(prev)))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        }))
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "audio-backdrop-{}",
+                    ctrl.audio_backdrop_seq
+                )))
+                .absolute()
+                .inset_0()
+                .child(
+                    img(ImageSource::Render(backdrop_img))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .with_animation(
+                    SharedString::from(format!(
+                        "audio-backdrop-fade-{}",
+                        ctrl.audio_backdrop_seq
+                    )),
+                    Animation::new(Duration::from_millis(420)).with_easing(ease_out_quint()),
+                    |el, t| el.opacity(t),
+                ),
         )
-        .child(stage_body)
+        .child(
+            div()
+                .relative()
+                .size_full()
+                .px(px(40.0))
+                .pt(px(56.0))
+                .pb(px(102.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                    this.ctrl.last_pointer_activity = Instant::now();
+                    this.ctrl.platform.set_cursor_visible(true);
+                    if this.ctrl.has_modal_open() {
+                        return;
+                    }
+                    let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
+                    if dy.abs() < 0.5 {
+                        return;
+                    }
+                    match this.ctrl.settings.playback.mouse_wheel {
+                        MouseWheelAction::Volume => {
+                            let delta = if dy > 0.0 { 5 } else { -5 };
+                            this.ctrl.adjust_volume(delta, dy > 0.0);
+                            cx.notify();
+                        }
+                        MouseWheelAction::Seek => {
+                            let step = if dy > 0.0 {
+                                f64::from(this.ctrl.settings.playback.seek_forward_secs)
+                            } else {
+                                -f64::from(this.ctrl.settings.playback.seek_backward_secs)
+                            };
+                            let _ = this.ctrl.engine.seek_relative(step);
+                            this.ctrl.show_hud_typed(
+                                crate::controller::HudKind::Seek,
+                                if step > 0.0 {
+                                    format!("快进 +{step:.0}s")
+                                } else {
+                                    format!("快退 {step:.0}s")
+                                },
+                                None,
+                                false,
+                            );
+                            cx.notify();
+                        }
+                        MouseWheelAction::None => {}
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if this.ctrl.context_menu_pos.take().is_some()
+                            || this.ctrl.playlist_row_menu.take().is_some()
+                            || this.ctrl.timeline_menu.take().is_some()
+                            || this.ctrl.close_active_popover()
+                        {
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(stage_body),
+        )
         .with_animation(
             "audio-stage-reveal",
             Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),

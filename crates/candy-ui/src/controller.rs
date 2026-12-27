@@ -187,6 +187,8 @@ pub struct AppController {
     pub last_pointer_pos: (f32, f32),
     pub last_pointer_activity: Instant,
     pub timeline_hovered: bool,
+    pub control_bar_hovered: bool,
+    pub titlebar_hovered: bool,
     pub timeline_hover_ratio: Option<f32>,
     pub timeline_dragging: bool,
     pub timeline_menu: Option<(f64, f32, f32)>,
@@ -222,6 +224,7 @@ pub struct AppController {
     pub tooltip_seq: u32,
     pub hovered_scrollbar: Option<gpui::SharedString>,
     pub active_scrollbar: Option<gpui::SharedString>,
+    pub active_scrollbar_handle: Option<gpui::ScrollHandle>,
     pub lang_dropdown_open: bool,
     pub stealth_hidden: bool,
     pub specs_card_open: bool,
@@ -249,8 +252,12 @@ pub struct AppController {
     pub contact_sheet_header: bool,
     pub mini_lyrics_dock_open: bool,
     pub mini_playlist_dock_open: bool,
+    pub mini_loop_menu_open: bool,
     pub current_audio_meta: Option<AudioMetadata>,
     pub current_cover: CoverSource,
+    pub current_audio_backdrop: Option<Arc<RenderImage>>,
+    pub prev_audio_backdrop: Option<Arc<RenderImage>>,
+    pub audio_backdrop_seq: u32,
     pub current_lyrics: Option<LyricDocument>,
     pub last_auto_scrolled_lyric_idx: Option<usize>,
     pub status_hud: Option<StatusHudToast>,
@@ -350,6 +357,8 @@ impl AppController {
             last_pointer_pos: (0.0, 0.0),
             last_pointer_activity: Instant::now(),
             timeline_hovered: false,
+            control_bar_hovered: false,
+            titlebar_hovered: false,
             timeline_hover_ratio: None,
             timeline_dragging: false,
             timeline_menu: None,
@@ -385,6 +394,7 @@ impl AppController {
             tooltip_seq: 0,
             hovered_scrollbar: None,
             active_scrollbar: None,
+            active_scrollbar_handle: None,
             lang_dropdown_open: false,
             stealth_hidden: false,
             specs_card_open: false,
@@ -412,8 +422,12 @@ impl AppController {
             contact_sheet_header: true,
             mini_lyrics_dock_open: true,
             mini_playlist_dock_open: false,
+            mini_loop_menu_open: false,
             current_audio_meta: None,
             current_cover: CoverSource::VinylVectorFallback,
+            current_audio_backdrop: None,
+            prev_audio_backdrop: None,
+            audio_backdrop_seq: 0,
             current_lyrics: None,
             last_auto_scrolled_lyric_idx: None,
             status_hud: None,
@@ -494,6 +508,7 @@ impl AppController {
     }
 
     pub fn open_child_window(&mut self, kind: ChildWindowKind) {
+        self.platform.set_cursor_visible(true);
         self.context_menu_pos = None;
         self.playlist_row_menu = None;
         self.timeline_menu = None;
@@ -531,6 +546,7 @@ impl AppController {
         }
         self.hovered_scrollbar = None;
         self.active_scrollbar = None;
+        self.active_scrollbar_handle = None;
         match kind {
             ChildWindowKind::Settings => {
                 self.lang_dropdown_open = false;
@@ -550,6 +566,7 @@ impl AppController {
     }
 
     pub fn toggle_popover(&mut self, target: ActivePopover) {
+        self.platform.set_cursor_visible(true);
         if let Some(child_kind) = ChildWindowKind::from_popover(target) {
             self.open_child_window(child_kind);
             return;
@@ -594,10 +611,12 @@ impl AppController {
             || self.playlist_loop_menu_open
             || self.playlist_filter_menu_open
             || self.playlist_more_menu_open
+            || self.mini_loop_menu_open
         {
             self.playlist_loop_menu_open = false;
             self.playlist_filter_menu_open = false;
             self.playlist_more_menu_open = false;
+            self.mini_loop_menu_open = false;
             true
         } else if self.active_popover == Some(ActivePopover::Playlist)
             && self.playlist_search_open
@@ -805,6 +824,17 @@ impl AppController {
         if next_kind == MediaKind::Audio {
             let meta = read_audio_metadata(&path);
             self.current_cover = resolve_album_cover(&path, Some(&self.cache));
+            let fallback_kind = crate::components::media_cover::CoverArtKind::from_path_and_kind(
+                &path,
+                next_kind,
+            );
+            let palette =
+                crate::audio_view::backdrop::palette_for_cover(&self.current_cover, fallback_kind);
+            self.prev_audio_backdrop = self.current_audio_backdrop.take();
+            self.current_audio_backdrop = Some(crate::audio_view::backdrop::build_backdrop_image(
+                palette,
+            ));
+            self.audio_backdrop_seq = self.audio_backdrop_seq.wrapping_add(1);
             self.current_lyrics = find_companion_lyric_file(&path)
                 .and_then(|p| load_lyrics_from_file(&p))
                 .or_else(|| {
@@ -815,6 +845,8 @@ impl AppController {
             self.current_audio_meta = meta;
         } else {
             self.current_audio_meta = None;
+            self.current_audio_backdrop = None;
+            self.prev_audio_backdrop = None;
             self.current_lyrics = None;
             self.snapshot.mini_audio_mode = false;
         }

@@ -64,6 +64,57 @@ fn magnetic_snap_alt_bypass_and_cursor_deadzone() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn mini_mode_visible_insets_snap_and_dock_expand_clamp() {
+    use candy_platform::windows::window_snap::{
+        clamp_outer_origin_for_visible_insets, compute_magnetic_snap, mini_visible_insets_px,
+    };
+
+    let work = RectPx {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+
+    // At 150% DPI with both docks closed, top inset = 78px, bottom inset = 270px, side = 3px
+    let insets_closed = mini_visible_insets_px(1.5, false, false);
+    assert_eq!(insets_closed, (3, 78, 3, 270));
+
+    // Dragging visible mini bar near bottom edge (10px away from taskbar) must snap its VISIBLE bottom to 1040
+    let outer_w = (416.0_f32 * 1.5).round() as i32; // 624
+    let outer_h = (286.0_f32 * 1.5).round() as i32; // 429
+    let (il, it, ir, ib) = insets_closed;
+    let vis_bottom_near_taskbar = 1030;
+    let rc_top = vis_bottom_near_taskbar - (outer_h - ib);
+    let vis_rect = RectPx {
+        left: 500 + il,
+        top: rc_top + it,
+        right: 500 + outer_w - ir,
+        bottom: rc_top + outer_h - ib,
+    };
+    let snapped = compute_magnetic_snap(vis_rect, work, 1.5, 0, 4, false, false);
+    assert_eq!(snapped.bottom, work.bottom);
+
+    // Expanding the playlist dock while snapped flush to the taskbar must nudge the window upward so the dock stays on-screen
+    let snapped_outer_top = snapped.top - it;
+    let insets_pl_open = mini_visible_insets_px(1.5, false, true);
+    let (clamped_l, clamped_t) = clamp_outer_origin_for_visible_insets(
+        RectPx {
+            left: 500,
+            top: snapped_outer_top,
+            right: 500 + outer_w,
+            bottom: snapped_outer_top + outer_h,
+        },
+        work,
+        insets_pl_open,
+        0,
+    );
+    assert_eq!(clamped_l, 500);
+    assert_eq!(clamped_t + outer_h - insets_pl_open.3, work.bottom);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn association_icon_categories_and_default_icon_resource_ids() {
     use candy_platform::windows::assoc::{
         AssocIconKind, classify_extension_icon_kind, resolve_default_icon_spec,

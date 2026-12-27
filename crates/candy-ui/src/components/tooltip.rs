@@ -10,7 +10,28 @@ pub fn tooltip_pill(
 ) -> AnyElement {
     let label_str: SharedString = label.into();
     let is_long_text = shortcut.is_none() && label_str.chars().count() > 24;
+
+    if is_long_text {
+        // Non-flex block container with explicit width cap so CJK + Latin long filenames wrap cleanly
+        // inside the rounded border instead of overflowing out the right side!
+        return div()
+            .max_w(px(340.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(tokens.border_modal)
+            .bg(tokens.l3_modal)
+            .overflow_hidden()
+            .text_size(px(FONT_SM))
+            .line_height(px(17.0))
+            .text_color(tokens.fg_primary)
+            .child(label_str)
+            .into_any_element();
+    }
+
     let mut row = div()
+        .h(px(26.0))
         .px(px(9.0))
         .rounded(px(RADIUS_SM))
         .border_1()
@@ -18,26 +39,16 @@ pub fn tooltip_pill(
         .bg(tokens.l3_modal)
         .flex()
         .items_center()
-        .gap(px(6.0));
-
-    if is_long_text {
-        row = row.max_w(px(360.0)).py(px(5.0)).child(
+        .gap(px(6.0))
+        .child(
             div()
-                .text_size(px(FONT_SM))
-                .line_height(px(16.0))
-                .text_color(tokens.fg_primary)
-                .child(label_str),
-        );
-    } else {
-        row = row.h(px(26.0)).child(
-            div()
+                .whitespace_nowrap()
                 .text_size(px(FONT_SM))
                 .line_height(px(14.0))
                 .pb(px(0.5))
                 .text_color(tokens.fg_primary)
                 .child(label_str),
         );
-    }
 
     if let Some(kbd) = shortcut {
         row = row.child(kbd_badge(kbd, tokens));

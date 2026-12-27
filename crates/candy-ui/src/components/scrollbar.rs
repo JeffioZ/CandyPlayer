@@ -10,7 +10,7 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, div, point, px, rgba,
 };
 
-fn scroll_handle_to_pointer_y(handle: &ScrollHandle, pointer_y: f32) {
+pub fn scroll_handle_to_pointer_y(handle: &ScrollHandle, pointer_y: f32) {
     let b = handle.bounds();
     let h = f32::from(b.size.height).max(40.0);
     let cur_max = f32::from(handle.max_offset().y).max(0.0);
@@ -155,6 +155,7 @@ pub fn render_scrollbar_gutter(
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.ctrl.active_scrollbar = Some(key_for_down.clone());
+                    this.ctrl.active_scrollbar_handle = Some(handle_for_down.clone());
                     scroll_handle_to_pointer_y(&handle_for_down, f32::from(ev.position.y));
                     cx.notify();
                 }),
@@ -164,6 +165,7 @@ pub fn render_scrollbar_gutter(
                 cx.listener(move |this, _: &MouseUpEvent, _, cx| {
                     if this.ctrl.active_scrollbar.as_ref() == Some(&key_for_up) {
                         this.ctrl.active_scrollbar = None;
+                        this.ctrl.active_scrollbar_handle = None;
                         cx.notify();
                     }
                 }),
@@ -174,6 +176,7 @@ pub fn render_scrollbar_gutter(
                     cx.notify();
                 } else if this.ctrl.active_scrollbar.is_some() {
                     this.ctrl.active_scrollbar = None;
+                    this.ctrl.active_scrollbar_handle = None;
                     cx.notify();
                 }
             }))

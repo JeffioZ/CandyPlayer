@@ -504,6 +504,13 @@ pub fn render_control_bar(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.ctrl.control_bar_hovered = *hovered;
+                    if *hovered {
+                        this.ctrl.last_pointer_activity = std::time::Instant::now();
+                    }
+                    cx.notify();
+                }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(render_timeline_row(shell, win_width, cx))
                 .child(

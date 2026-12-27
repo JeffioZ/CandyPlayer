@@ -367,6 +367,13 @@ pub fn render_titlebar(
         .flex()
         .items_center()
         .justify_between()
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            this.ctrl.titlebar_hovered = *hovered;
+            if *hovered {
+                this.ctrl.last_pointer_activity = std::time::Instant::now();
+            }
+            cx.notify();
+        }))
         .child(drag_region)
         .child(right);
 

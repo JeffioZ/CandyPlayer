@@ -24,7 +24,7 @@ use gpui::{
 };
 use std::time::{Duration, Instant};
 
-fn loop_mode_meta(mode: LoopMode) -> (IconKind, &'static str) {
+pub fn loop_mode_meta(mode: LoopMode) -> (IconKind, &'static str) {
     match mode {
         LoopMode::Sequential => (IconKind::ListOrdered, "顺序连播"),
         LoopMode::LoopPlaylist => (IconKind::Repeat, "列表循环"),
@@ -32,6 +32,116 @@ fn loop_mode_meta(mode: LoopMode) -> (IconKind, &'static str) {
         LoopMode::Shuffle => (IconKind::Shuffle, "随机播放"),
         LoopMode::PauseAfterCurrent => (IconKind::PauseCircle, "播完暂停"),
     }
+}
+
+/// Shared floating Play Mode (`LoopMode`) popover used by both the full Playlist Drawer and the Mini Playlist Dock.
+#[allow(clippy::too_many_arguments)]
+pub fn render_loop_mode_popover(
+    shell: &PlayerShell,
+    popover_id: &'static str,
+    anim_id: &'static str,
+    top_px: f32,
+    right_px: f32,
+    width_px: f32,
+    row_height_px: f32,
+    icon_size_px: f32,
+    is_mini: bool,
+    cx: &mut Context<PlayerShell>,
+) -> AnyElement {
+    let ctrl = &shell.ctrl;
+    let tokens = ctrl.tokens();
+    let modes = [
+        LoopMode::Sequential,
+        LoopMode::LoopPlaylist,
+        LoopMode::LoopSingle,
+        LoopMode::Shuffle,
+        LoopMode::PauseAfterCurrent,
+    ];
+    let mut menu = div()
+        .id(popover_id)
+        .absolute()
+        .right(px(right_px))
+        .w(px(width_px))
+        .p(px(if is_mini { 4.0 } else { 5.0 }))
+        .rounded(px(if is_mini { 10.0 } else { 12.0 }))
+        .border_1()
+        .border_color(tokens.border_glass)
+        .bg(tokens.l3_modal)
+        .flex()
+        .flex_col()
+        .gap(px(if is_mini { 1.0 } else { 2.0 }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    for (idx, mode) in modes.into_iter().enumerate() {
+        let (icon, label) = loop_mode_meta(mode);
+        let active = ctrl.loop_mode == mode;
+        let fg = if active {
+            tokens.accent_primary_hover
+        } else {
+            tokens.fg_primary
+        };
+        menu = menu.child(
+            div()
+                .id(SharedString::from(format!("{popover_id}-opt-{idx}")))
+                .w_full()
+                .h(px(row_height_px))
+                .px(px(if is_mini { 8.0 } else { 9.0 }))
+                .rounded(px(if is_mini { 6.0 } else { 8.0 }))
+                .bg(if active {
+                    tokens.selected_row_bg
+                } else {
+                    rgba(0x00000000)
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(|s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(tokens.control_hover)
+                    }
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.ctrl.loop_mode = mode;
+                        if is_mini {
+                            this.ctrl.mini_loop_menu_open = false;
+                        } else {
+                            this.ctrl.playlist_loop_menu_open = false;
+                            this.ctrl.show_hud(format!("播放顺序 · {label}"), None, false);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(if is_mini { 11.5 } else { 12.0 }))
+                        .font_weight(if active {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .text_color(fg)
+                        .child(render_icon(icon, icon_size_px, fg))
+                        .child(label),
+                )
+                .children(active.then(|| {
+                    render_icon(
+                        IconKind::Check,
+                        if is_mini { 13.5 } else { 14.0 },
+                        tokens.accent_primary,
+                    )
+                })),
+        );
+    }
+    animate_card_drop(anim_id, top_px, menu)
 }
 
 pub fn render_playlist_drawer(
@@ -147,6 +257,13 @@ pub fn render_playlist_drawer(
                         list = list.child(div().w_full().h(px(top_h)).flex_shrink_0());
                     }
 
+                    let square_audio_mode = ctrl.playlist_filter.media_type
+                        == candy_core::playlist::filter::PlaylistTypeFilter::AudioOnlySkipVideo
+                        || (!filtered.is_empty()
+                            && filtered
+                                .iter()
+                                .all(|it| it.media_kind == candy_core::state::MediaKind::Audio));
+
                     for (idx, item) in filtered
                         .into_iter()
                         .enumerate()
@@ -184,6 +301,7 @@ pub fn render_playlist_drawer(
                                 is_cur,
                                 is_sel,
                                 show_checkbox,
+                                square_audio_mode,
                                 std::sync::Arc::clone(&visible_paths),
                                 drag_payload,
                                 thumb,
@@ -337,88 +455,18 @@ pub fn render_playlist_drawer(
     let (cur_loop_icon, _) = loop_mode_meta(ctrl.loop_mode);
 
     let loop_popover = ctrl.playlist_loop_menu_open.then(|| {
-        let modes = [
-            LoopMode::Sequential,
-            LoopMode::LoopPlaylist,
-            LoopMode::LoopSingle,
-            LoopMode::Shuffle,
-            LoopMode::PauseAfterCurrent,
-        ];
-        let mut menu = div()
-            .id("pl-loop-mode-popover")
-            .absolute()
-            .right(px(12.0))
-            .w(px(158.0))
-            .p(px(5.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(tokens.border_glass)
-            .bg(tokens.l3_modal)
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
-        for (idx, mode) in modes.into_iter().enumerate() {
-            let (icon, label) = loop_mode_meta(mode);
-            let active = ctrl.loop_mode == mode;
-            let fg = if active {
-                tokens.accent_primary_hover
-            } else {
-                tokens.fg_primary
-            };
-            menu = menu.child(
-                div()
-                    .id(SharedString::from(format!("pl-loop-opt-{idx}")))
-                    .w_full()
-                    .h(px(30.0))
-                    .px(px(9.0))
-                    .rounded(px(8.0))
-                    .bg(if active {
-                        tokens.selected_row_bg
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(|s| {
-                        if active {
-                            s
-                        } else {
-                            s.bg(tokens.control_hover)
-                        }
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.ctrl.loop_mode = mode;
-                            this.ctrl.playlist_loop_menu_open = false;
-                            this.ctrl.show_hud(format!("播放顺序 · {label}"), None, false);
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .text_size(px(12.0))
-                            .font_weight(if active {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(fg)
-                            .child(render_icon(icon, 13.5, fg))
-                            .child(label),
-                    )
-                    .children(active.then(|| render_icon(IconKind::Check, 13.0, tokens.accent_primary))),
-            );
-        }
-        animate_card_drop("pl-loop-pop-anim", 44.0, menu)
+        render_loop_mode_popover(
+            shell,
+            "pl-loop-mode-popover",
+            "pl-loop-pop-anim",
+            44.0,
+            12.0,
+            158.0,
+            30.0,
+            15.5,
+            false,
+            cx,
+        )
     });
 
     let filter_popover = ctrl.playlist_filter_menu_open.then(|| {
@@ -815,7 +863,7 @@ pub fn render_playlist_drawer(
                                         "pl-loop-toggle",
                                         cur_loop_icon,
                                         26.0,
-                                        14.0,
+                                        16.0,
                                         tokens,
                                         ctrl.playlist_loop_menu_open
                                             || ctrl.loop_mode != LoopMode::Sequential,

@@ -2,11 +2,13 @@
 //! 1px real-bounds scrubber, unified 1.5px stroke icons, slim lyrics dock, and collapsible mini queue.
 
 use crate::app_shell::PlayerShell;
+use crate::chrome::control_bar::with_tip;
 use crate::components::button::icon_button;
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::components::media_cover::{CoverArtKind, render_default_cover};
 use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::format_timecode;
+use crate::playlist::drawer::{loop_mode_meta, render_loop_mode_popover};
 use candy_core::audio_meta::cover::CoverSource;
 use candy_core::state::LoopMode;
 use gpui::{
@@ -109,7 +111,11 @@ pub fn render_mini_audio_bar(
                         .gap(px(1.0))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, _| {
+                            cx.listener(|this, _, _, cx| {
+                                if this.ctrl.mini_loop_menu_open {
+                                    this.ctrl.mini_loop_menu_open = false;
+                                    cx.notify();
+                                }
                                 this.begin_native_drag();
                             }),
                         )
@@ -274,6 +280,7 @@ pub fn render_mini_audio_bar(
                 ),
         );
 
+    let main_tip_below = !ctrl.mini_lyrics_dock_open && ctrl.mini_playlist_dock_open;
     let main_bar = div()
         .id("mini-audio-main-bar")
         .w_full()
@@ -300,6 +307,10 @@ pub fn render_mini_audio_bar(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                if this.ctrl.mini_loop_menu_open {
+                    this.ctrl.mini_loop_menu_open = false;
+                    cx.notify();
+                }
                 if ev.click_count == 2 {
                     this.ctrl.pending_window_drag = None;
                     this.ctrl.snapshot.mini_audio_mode = false;
@@ -374,20 +385,35 @@ pub fn render_mini_audio_bar(
                 .items_center()
                 .gap(px(2.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(icon_button(
+                .child(with_tip(
                     "mini-prev",
-                    IconKind::Prev,
-                    24.0,
-                    12.0,
-                    tokens,
-                    false,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.step_playlist(-1);
-                        cx.notify();
-                    }),
+                    "上一曲".into(),
+                    None,
+                    main_tip_below,
+                    icon_button(
+                        "mini-prev",
+                        IconKind::Prev,
+                        24.0,
+                        12.0,
+                        tokens,
+                        false,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.step_playlist(-1);
+                            cx.notify();
+                        }),
+                    ),
+                    cx,
                 ))
-                .child(
+                .child(with_tip(
+                    "mini-play",
+                    if ctrl.snapshot.is_playing {
+                        "暂停".into()
+                    } else {
+                        "播放".into()
+                    },
+                    None,
+                    main_tip_below,
                     div()
                         .id("mini-play")
                         .w(px(28.0))
@@ -414,20 +440,29 @@ pub fn render_mini_audio_bar(
                             },
                             12.0,
                             tokens.fg_inverse,
-                        )),
-                )
-                .child(icon_button(
+                        ))
+                        .into_any_element(),
+                    cx,
+                ))
+                .child(with_tip(
                     "mini-next",
-                    IconKind::Next,
-                    24.0,
-                    12.0,
-                    tokens,
-                    false,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.step_playlist(1);
-                        cx.notify();
-                    }),
+                    "下一曲".into(),
+                    None,
+                    main_tip_below,
+                    icon_button(
+                        "mini-next",
+                        IconKind::Next,
+                        24.0,
+                        12.0,
+                        tokens,
+                        false,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.step_playlist(1);
+                            cx.notify();
+                        }),
+                    ),
+                    cx,
                 ))
                 .child(
                     div()
@@ -436,58 +471,92 @@ pub fn render_mini_audio_bar(
                         .mx(px(2.0))
                         .bg(tokens.border_subtle),
                 )
-                .child(icon_button(
+                .child(with_tip(
                     "mini-lrc-toggle",
-                    IconKind::LyricsNote,
-                    24.0,
-                    13.0,
-                    tokens,
-                    ctrl.mini_lyrics_dock_open,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ctrl.mini_lyrics_dock_open;
-                        this.ctrl.mini_lyrics_dock_open = next;
-                        this.ctrl.mini_lyrics_seq = this.ctrl.mini_lyrics_seq.wrapping_add(1);
-                        this.ctrl.mini_lyrics_closing_until = if next {
-                            None
-                        } else {
-                            Some(std::time::Instant::now() + Duration::from_millis(145))
-                        };
-                        cx.notify();
-                    }),
+                    if ctrl.mini_lyrics_dock_open {
+                        "收起歌词".into()
+                    } else {
+                        "展开歌词".into()
+                    },
+                    None,
+                    main_tip_below,
+                    icon_button(
+                        "mini-lrc-toggle",
+                        IconKind::LyricsNote,
+                        24.0,
+                        13.0,
+                        tokens,
+                        ctrl.mini_lyrics_dock_open,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ctrl.mini_lyrics_dock_open;
+                            this.ctrl.mini_lyrics_dock_open = next;
+                            this.ctrl.mini_lyrics_seq = this.ctrl.mini_lyrics_seq.wrapping_add(1);
+                            this.ctrl.mini_lyrics_closing_until = if next {
+                                None
+                            } else {
+                                Some(std::time::Instant::now() + Duration::from_millis(145))
+                            };
+                            cx.notify();
+                        }),
+                    ),
+                    cx,
                 ))
-                .child(icon_button(
+                .child(with_tip(
                     "mini-queue-toggle",
-                    IconKind::Playlist,
-                    24.0,
-                    13.0,
-                    tokens,
-                    ctrl.mini_playlist_dock_open,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ctrl.mini_playlist_dock_open;
-                        this.ctrl.mini_playlist_dock_open = next;
-                        this.ctrl.mini_playlist_seq = this.ctrl.mini_playlist_seq.wrapping_add(1);
-                        this.ctrl.mini_playlist_closing_until = if next {
-                            None
-                        } else {
-                            Some(std::time::Instant::now() + Duration::from_millis(145))
-                        };
-                        cx.notify();
-                    }),
+                    if ctrl.mini_playlist_dock_open {
+                        "收起播放列表".into()
+                    } else {
+                        "展开播放列表".into()
+                    },
+                    None,
+                    main_tip_below,
+                    icon_button(
+                        "mini-queue-toggle",
+                        IconKind::Playlist,
+                        24.0,
+                        13.0,
+                        tokens,
+                        ctrl.mini_playlist_dock_open,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ctrl.mini_playlist_dock_open;
+                            this.ctrl.mini_playlist_dock_open = next;
+                            if !next {
+                                this.ctrl.mini_loop_menu_open = false;
+                            }
+                            this.ctrl.mini_playlist_seq =
+                                this.ctrl.mini_playlist_seq.wrapping_add(1);
+                            this.ctrl.mini_playlist_closing_until = if next {
+                                None
+                            } else {
+                                Some(std::time::Instant::now() + Duration::from_millis(145))
+                            };
+                            cx.notify();
+                        }),
+                    ),
+                    cx,
                 ))
-                .child(icon_button(
+                .child(with_tip(
                     "mini-restore-btn",
-                    IconKind::ExpandWindow,
-                    24.0,
-                    12.5,
-                    tokens,
-                    false,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.snapshot.mini_audio_mode = false;
-                        cx.notify();
-                    }),
+                    "返回主窗口".into(),
+                    None,
+                    main_tip_below,
+                    icon_button(
+                        "mini-restore-btn",
+                        IconKind::ExpandWindow,
+                        24.0,
+                        12.5,
+                        tokens,
+                        false,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.mini_loop_menu_open = false;
+                            this.ctrl.snapshot.mini_audio_mode = false;
+                            cx.notify();
+                        }),
+                    ),
+                    cx,
                 )),
         )
         .child(progress_scrubber);
@@ -509,12 +578,14 @@ pub fn render_mini_audio_bar(
             .flex_col()
             .gap(px(2.0));
 
-        for (i, item) in ctrl
+        let audio_items: Vec<_> = ctrl
             .playlist_items
             .iter()
             .filter(|it| it.media_kind == candy_core::state::MediaKind::Audio)
-            .enumerate()
-        {
+            .collect();
+        let audio_count = audio_items.len();
+
+        for (i, item) in audio_items.into_iter().enumerate() {
             let p = PathBuf::from(&item.path);
             let is_cur = item.path == active_path;
             let row_bg = if is_cur {
@@ -544,6 +615,7 @@ pub fn render_mini_audio_bar(
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
+                            this.ctrl.mini_loop_menu_open = false;
                             this.ctrl.open_path(p.clone(), true);
                             cx.notify();
                         }),
@@ -584,6 +656,22 @@ pub fn render_mini_audio_bar(
             );
         }
 
+        let (cur_loop_icon, cur_loop_lbl) = loop_mode_meta(ctrl.loop_mode);
+        let mini_loop_popover = (ctrl.mini_loop_menu_open && !playlist_closing).then(|| {
+            render_loop_mode_popover(
+                shell,
+                "mini-loop-mode-popover",
+                "mini-loop-pop-anim",
+                35.0,
+                9.0,
+                152.0,
+                24.0,
+                15.0,
+                true,
+                cx,
+            )
+        });
+
         let scroll_list = with_vertical_scrollbar(
             "mini-pl-scrollbar",
             list,
@@ -594,9 +682,12 @@ pub fn render_mini_audio_bar(
         rig = rig.child(
             div()
                 .id("mini-playlist-dock")
+                .relative()
                 .w_full()
                 .h(px(172.0))
-                .p(px(9.0))
+                .px(px(9.0))
+                .pt(px(7.0))
+                .pb(px(8.0))
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(tokens.border_glass)
@@ -604,6 +695,15 @@ pub fn render_mini_audio_bar(
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if this.ctrl.mini_loop_menu_open {
+                            this.ctrl.mini_loop_menu_open = false;
+                            cx.notify();
+                        }
+                    }),
+                )
                 .child(
                     div()
                         .px(px(4.0))
@@ -618,33 +718,32 @@ pub fn render_mini_audio_bar(
                                 .text_size(px(11.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(tokens.fg_secondary)
-                                .child(format!("播放列表 · {} 项", ctrl.playlist_items.len())),
+                                .child(format!("播放列表 · {audio_count} 项")),
                         )
-                        .child(icon_button(
+                        .child(with_tip(
                             "mini-loop-btn",
-                            match ctrl.loop_mode {
-                                LoopMode::LoopPlaylist => IconKind::Repeat,
-                                LoopMode::LoopSingle => IconKind::RepeatOne,
-                                LoopMode::Shuffle => IconKind::Shuffle,
-                                _ => IconKind::ListOrdered,
-                            },
-                            22.0,
-                            12.5,
-                            tokens,
-                            ctrl.loop_mode != LoopMode::Sequential,
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.ctrl.loop_mode = match this.ctrl.loop_mode {
-                                    LoopMode::Sequential => LoopMode::LoopPlaylist,
-                                    LoopMode::LoopPlaylist => LoopMode::LoopSingle,
-                                    LoopMode::LoopSingle => LoopMode::Shuffle,
-                                    _ => LoopMode::Sequential,
-                                };
-                                cx.notify();
-                            }),
+                            format!("播放顺序 · {cur_loop_lbl}"),
+                            None,
+                            true,
+                            icon_button(
+                                "mini-loop-btn",
+                                cur_loop_icon,
+                                26.0,
+                                16.0,
+                                tokens,
+                                ctrl.mini_loop_menu_open || ctrl.loop_mode != LoopMode::Sequential,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.ctrl.mini_loop_menu_open = !this.ctrl.mini_loop_menu_open;
+                                    cx.notify();
+                                }),
+                            ),
+                            cx,
                         )),
                 )
                 .child(div().flex_1().min_h(px(0.0)).child(scroll_list))
+                .children(mini_loop_popover)
                 .with_animation(
                     SharedString::from(format!(
                         "mini-playlist-dock-{}-{}",

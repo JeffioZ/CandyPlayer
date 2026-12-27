@@ -1,10 +1,15 @@
-//! Default Cinema Thumbnail Row (`80x45` 16:9 keyframe slot + duration badge + vinyl audio fallback).
+//! Adaptive Cinema Thumbnail Row:
+//! - Video / Disc items: `80x45` 16:9 keyframe slot + bottom-right duration pill.
+//! - Audio-only tab (or pure-audio queue): `46x46` uncropped 1:1 square album cover + right-aligned duration.
+//! - Mixed All tab (`Video + Audio`): locked `80x45` left slot so title edges stay laser-aligned, framing audio
+//!   as a centered `41x41` uncropped square cover over a soft color-matched matte backdrop.
 
 use crate::app_shell::PlayerShell;
 use crate::components::media_cover::{CoverArtKind, render_default_cover};
 use crate::controller::format_timecode;
 use crate::playlist::{DragPlaylistGhost, DragPlaylistPayload, playlist_checkbox};
 use crate::theme::tokens::ThemeTokens;
+use candy_core::state::MediaKind;
 use candy_core::storage::playlist_repo::PlaylistItem;
 use gpui::{
     AnyElement, AppContext as _, Context, ImageSource, InteractiveElement, IntoElement,
@@ -21,6 +26,7 @@ pub fn render_thumb_row(
     is_active: bool,
     is_selected: bool,
     show_checkbox: bool,
+    square_audio_mode: bool,
     visible_paths: Arc<Vec<String>>,
     drag_payload: DragPlaylistPayload,
     thumb: Option<Arc<RenderImage>>,
@@ -34,48 +40,103 @@ pub fn render_thumb_row(
     let missing = false;
     let row_id = SharedString::from(format!("pl-thumb-row-{idx}"));
     let highlighted = is_active || is_selected;
+    let is_audio = item.media_kind == MediaKind::Audio;
+    let cover_kind = CoverArtKind::from_path_and_kind(target.as_path(), item.media_kind);
+    let show_right_duration = is_audio && item.duration_sec > 0.5;
 
-    let thumb_visual = if let Some(image) = thumb {
-        img(ImageSource::Render(image))
-            .size_full()
-            .rounded(px(6.0))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element()
+    let thumb_border = if is_active {
+        tokens.selected_row_border
     } else {
-        let kind = CoverArtKind::from_path_and_kind(target.as_path(), item.media_kind);
-        render_default_cover(kind, 6.0)
+        tokens.border_subtle
     };
 
-    let thumb_box = div()
-        .w(px(80.0))
-        .h(px(45.0))
-        .flex_shrink_0()
-        .rounded(px(7.0))
-        .border_1()
-        .border_color(if is_active {
-            tokens.selected_row_border
+    let thumb_box = if is_audio && square_audio_mode {
+        // Pure-audio list / Audio tab -> full 46x46 1:1 uncropped square album cover (+34px more text width!)
+        let cover = if let Some(image) = thumb {
+            img(ImageSource::Render(image))
+                .size_full()
+                .rounded(px(6.0))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
         } else {
-            tokens.border_subtle
-        })
-        .bg(tokens.l0_stage)
-        .overflow_hidden()
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(thumb_visual)
-        .children((item.duration_sec > 0.5).then(|| {
-            div()
-                .absolute()
-                .right(px(3.0))
-                .bottom(px(3.0))
-                .px(px(4.0))
-                .rounded(px(4.0))
-                .bg(rgba(0x090b0fd9))
-                .text_size(px(10.0))
-                .text_color(tokens.fg_secondary)
-                .child(format_timecode(item.duration_sec, false))
-        }));
+            render_default_cover(cover_kind, 6.0)
+        };
+        div()
+            .w(px(46.0))
+            .h(px(46.0))
+            .flex_shrink_0()
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(thumb_border)
+            .bg(tokens.l0_stage)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(cover)
+    } else if is_audio {
+        // Mixed "All" tab -> quiet dark 80x45 cinema pillarbox (keeps text column aligned with 16:9 videos)
+        // with a clean full-height 45x45 uncropped 1:1 square cover centered inside (zero nested border/shadow,
+        // zero duplicate-image clutter, zero rounded-corner bleed).
+        let square_art = if let Some(image) = thumb {
+            img(ImageSource::Render(image))
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            render_default_cover(cover_kind, 0.0)
+        };
+        div()
+            .w(px(80.0))
+            .h(px(45.0))
+            .flex_shrink_0()
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(thumb_border)
+            .bg(tokens.l0_stage)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(45.0)).h(px(45.0)).flex_shrink_0().child(square_art))
+    } else {
+        // Video / Disc item -> classic 80x45 16:9 keyframe + bottom-right duration pill
+        let thumb_visual = if let Some(image) = thumb {
+            img(ImageSource::Render(image))
+                .size_full()
+                .rounded(px(6.0))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            render_default_cover(cover_kind, 6.0)
+        };
+        div()
+            .w(px(80.0))
+            .h(px(45.0))
+            .flex_shrink_0()
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(thumb_border)
+            .bg(tokens.l0_stage)
+            .overflow_hidden()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(thumb_visual)
+            .children((item.duration_sec > 0.5).then(|| {
+                div()
+                    .absolute()
+                    .right(px(3.0))
+                    .bottom(px(3.0))
+                    .px(px(4.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(0x090b0fd9))
+                    .text_size(px(10.0))
+                    .text_color(tokens.fg_secondary)
+                    .child(format_timecode(item.duration_sec, false))
+            }))
+    };
 
     let sub_meta = if missing {
         "文件丢失".to_string()
@@ -263,5 +324,13 @@ pub fn render_thumb_row(
                         .child(sub_meta),
                 ),
         )
+        .children(show_right_duration.then(|| {
+            div()
+                .flex_shrink_0()
+                .pl(px(4.0))
+                .text_size(px(10.5))
+                .text_color(tokens.fg_muted)
+                .child(format_timecode(item.duration_sec, false))
+        }))
         .into_any_element()
 }

@@ -18,16 +18,18 @@ use crate::overlays::{
 use crate::settings::modal::render_settings_window_content;
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, BoxShadow, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement,
-    Pixels, Render, SharedString, Size, Styled, TitlebarOptions, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, SharedString, Size, Styled, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, ease_out_quint, hsla,
     point, px, rgba, size,
 };
 use std::time::Duration;
 
-const SHADOW_PAD_X: f32 = 22.0;
-const SHADOW_PAD_TOP: f32 = 16.0;
-const SHADOW_PAD_BOTTOM: f32 = 28.0;
+// Generous transparent canvas margins (>= 2.25 * blur_radius + |offset|) so the Gaussian drop shadow
+// decays smoothly to 0% alpha before reaching the OS window boundary (zero clipped rectangular halo).
+const SHADOW_PAD_X: f32 = 36.0;
+const SHADOW_PAD_TOP: f32 = 28.0;
+const SHADOW_PAD_BOTTOM: f32 = 44.0;
 
 pub const CHILD_CLOSE_ANIM_MS: u64 = 140;
 
@@ -90,13 +92,22 @@ impl ChildWindowKind {
 }
 
 fn child_window_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.56),
-        offset: point(px(0.0), px(8.0)),
-        blur_radius: px(22.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.30),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(6.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.42),
+            offset: point(px(0.0), px(8.0)),
+            blur_radius: px(16.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
 }
 
 pub fn build_child_window_options(
@@ -365,6 +376,7 @@ impl Render for ChildModalWindow {
         });
 
         let shell_for_keys = self.shell.clone();
+        let shell_for_move = self.shell.clone();
         let shell_for_up = self.shell.clone();
         let anim_id = SharedString::from(if is_closing {
             format!("child-win-exit-{}", kind as usize)
@@ -382,11 +394,30 @@ impl Render for ChildModalWindow {
             .pb(px(SHADOW_PAD_BOTTOM))
             .text_color(tokens.fg_primary)
             .track_focus(&self.focus_handle)
+            .on_mouse_move(move |ev: &MouseMoveEvent, _: &mut Window, cx: &mut App| {
+                shell_for_move.update(cx, |shell, shell_cx| {
+                    if let Some(ref handle) = shell.ctrl.active_scrollbar_handle {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            crate::components::scrollbar::scroll_handle_to_pointer_y(
+                                handle,
+                                f32::from(ev.position.y),
+                            );
+                            shell_cx.notify();
+                        } else {
+                            shell.ctrl.active_scrollbar = None;
+                            shell.ctrl.active_scrollbar_handle = None;
+                            shell_cx.notify();
+                        }
+                    }
+                });
+            })
             .on_mouse_up(
                 MouseButton::Left,
                 move |_: &MouseUpEvent, _: &mut Window, cx: &mut App| {
                     shell_for_up.update(cx, |shell, shell_cx| {
-                        if shell.ctrl.active_scrollbar.take().is_some() {
+                        if shell.ctrl.active_scrollbar.take().is_some()
+                            || shell.ctrl.active_scrollbar_handle.take().is_some()
+                        {
                             shell_cx.notify();
                         }
                     });
