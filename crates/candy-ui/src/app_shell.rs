@@ -65,6 +65,8 @@ pub struct PlayerShell {
     pub last_synced_pinned: Option<bool>,
     pub child_windows: HashMap<ChildWindowKind, AnyWindowHandle>,
     pub opening_child_windows: HashSet<ChildWindowKind>,
+    pub closing_child_windows: HashSet<ChildWindowKind>,
+    pub skip_child_window_observe: bool,
     pub last_main_bounds: Option<Bounds<Pixels>>,
     pub last_viewport_size: (f32, f32),
     pub video_layer_shown_at: Option<Instant>,
@@ -94,6 +96,8 @@ impl PlayerShell {
             last_synced_pinned: Some(initial_pin),
             child_windows: HashMap::new(),
             opening_child_windows: HashSet::new(),
+            closing_child_windows: HashSet::new(),
+            skip_child_window_observe: false,
             last_main_bounds: None,
             last_viewport_size: (0.0, 0.0),
             video_layer_shown_at: None,
@@ -149,7 +153,11 @@ impl PlayerShell {
 
     pub fn clear_hover_transients(&mut self) {
         self.ctrl.hovered_tooltip = None;
+        self.ctrl.tooltip_ready_at = None;
         self.ctrl.volume_hover_open = false;
+        self.ctrl.volume_btn_hovered = false;
+        self.ctrl.volume_card_hovered = false;
+        self.ctrl.volume_leave_close_at = None;
         self.ctrl.timeline_hovered = false;
         self.ctrl.timeline_hover_ratio = None;
         self.ctrl.control_bar_hovered = false;
@@ -208,15 +216,27 @@ impl PlayerShell {
         }
         for (kind, handle) in to_close {
             self.child_windows.remove(&kind);
+            self.closing_child_windows.insert(kind);
             // Trigger repaint on the closing child window so its GPU exit animation starts immediately,
             // then remove the OS window right after `CHILD_CLOSE_ANIM_MS` completes.
             let _ = handle.update(cx, |_, win, _| win.refresh());
-            cx.spawn(async move |_weak, cx| {
+            cx.spawn(async move |weak, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(CHILD_CLOSE_ANIM_MS + 15))
                     .await;
                 cx.update(|cx| {
                     let _ = handle.update(cx, |_, win, _| win.remove_window());
+                });
+                let _ = weak.update(cx, |this, cx| {
+                    this.closing_child_windows.remove(&kind);
+                    if kind == ChildWindowKind::FolderImport
+                        && !this.ctrl.open_child_windows.contains(&kind)
+                    {
+                        this.ctrl.pending_folder_import = None;
+                    }
+                    if this.ctrl.open_child_windows.contains(&kind) {
+                        this.sync_child_windows(cx);
+                    }
                 });
             })
             .detach();
@@ -243,7 +263,9 @@ impl PlayerShell {
                 }
             }
 
-            if self.opening_child_windows.contains(&kind) {
+            if self.opening_child_windows.contains(&kind)
+                || self.closing_child_windows.contains(&kind)
+            {
                 continue;
             }
             self.opening_child_windows.insert(kind);
@@ -290,6 +312,9 @@ impl PlayerShell {
                 if !keep_going {
                     break;
                 }
+                let _ = weak.update(cx, |this, _cx| {
+                    this.skip_child_window_observe = false;
+                });
             }
         })
         .detach();
@@ -297,6 +322,7 @@ impl PlayerShell {
 
     fn on_periodic_tick(&mut self, cx: &mut Context<Self>) {
         let mut dirty = false;
+        let mut child_dirty = false;
 
         if self.ctrl.snapshot.media_path.is_some() && self.ctrl.sync_from_engine() {
             dirty = true;
@@ -477,6 +503,39 @@ impl PlayerShell {
         if self.ctrl.factory_reset_confirm_until.is_some_and(|u| now >= u) {
             self.ctrl.factory_reset_confirm_until = None;
             dirty = true;
+            child_dirty = true;
+        }
+        if self.ctrl.playlist_clear_confirm_until.is_some_and(|u| now >= u) {
+            self.ctrl.playlist_clear_confirm_until = None;
+            dirty = true;
+        }
+        if self
+            .ctrl
+            .audio_backdrop_fade_started_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(460))
+        {
+            self.ctrl.prev_audio_backdrop = None;
+            self.ctrl.audio_backdrop_fade_started_at = None;
+            dirty = true;
+        }
+        if self.ctrl.volume_leave_close_at.is_some_and(|u| now >= u) {
+            self.ctrl.volume_leave_close_at = None;
+            if self.ctrl.volume_hover_open {
+                self.ctrl.volume_hover_open = false;
+                self.ctrl.volume_closing_until = Some(now + Duration::from_millis(135));
+                dirty = true;
+            }
+        }
+        if self.ctrl.volume_closing_until.is_some_and(|u| now >= u) {
+            self.ctrl.volume_closing_until = None;
+            dirty = true;
+        }
+        if self.ctrl.tooltip_ready_at.is_some_and(|u| now >= u) {
+            self.ctrl.tooltip_ready_at = None;
+            if self.ctrl.hovered_tooltip.is_some() {
+                self.ctrl.tooltip_last_visible_at = Some(now);
+                dirty = true;
+            }
         }
         if self.ctrl.undo_banner.as_ref().is_some_and(|u| now >= u.expires_at) {
             self.ctrl.undo_banner = None;
@@ -498,6 +557,7 @@ impl PlayerShell {
             if slot.is_some_and(|t| t.elapsed() >= Duration::from_millis(180)) {
                 *slot = None;
                 dirty = true;
+                child_dirty = true;
             }
         }
         if self.ctrl.closing_specs_until.is_some_and(|u| now >= u) {
@@ -608,6 +668,13 @@ impl PlayerShell {
         }
 
         if dirty {
+            // Avoid waking Settings / modal child windows at 8.3Hz during normal playback telemetry
+            // when no child-window-relevant async job or timer expired.
+            let child_relevant = child_dirty
+                || self.ctrl.gif_exporting
+                || self.ctrl.factory_reset_confirm_until.is_some()
+                || self.ctrl.assoc_cat_closing_at.iter().any(|s| s.is_some());
+            self.skip_child_window_observe = !child_relevant;
             cx.notify();
         }
     }
@@ -1183,9 +1250,10 @@ impl Render for PlayerShell {
                     if this.ctrl.has_modal_open() {
                         return;
                     }
-                    this.ctrl.active_popover = None;
+                    this.ctrl.close_active_popover();
                     this.ctrl.playlist_row_menu = None;
                     this.ctrl.timeline_menu = None;
+                    this.ctrl.context_menu_seq = this.ctrl.context_menu_seq.wrapping_add(1);
                     this.ctrl.context_menu_pos =
                         Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                     cx.notify();
@@ -1327,6 +1395,7 @@ impl Render for PlayerShell {
                 .flex().items_center().justify_center()
                 .text_size(px(12.0)).text_color(tokens.fg_secondary).cursor_pointer()
                 .hover(|s| s.bg(tokens.l2_popover).text_color(tokens.fg_primary))
+                .active(|s| s.bg(tokens.icon_pressed))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.ctrl.toggle_popover(ActivePopover::Playlist);
@@ -1431,7 +1500,12 @@ impl Render for PlayerShell {
             && self.ctrl.timeline_menu.is_none()
             && (self.ctrl.active_popover.is_none()
                 || self.ctrl.active_popover == Some(ActivePopover::Playlist));
-        if allow_tip && let Some(tip) = self.ctrl.hovered_tooltip.as_ref() {
+        let now_tip = Instant::now();
+        let tip_ready = self.ctrl.tooltip_ready_at.is_none_or(|u| now_tip >= u);
+        if allow_tip
+            && tip_ready
+            && let Some(tip) = self.ctrl.hovered_tooltip.as_ref()
+        {
             let pill = crate::components::tooltip::tooltip_pill(
                 tip.label.clone(),
                 tip.shortcut.clone().map(SharedString::from),
@@ -1457,22 +1531,29 @@ impl Render for PlayerShell {
                 (None, false) => (win_h - 132.0).max(8.0),
             };
             let below = tip.below;
+            let reduced = crate::components::motion::is_reduced_motion();
             let anim_id = SharedString::from(format!("tip-fade-{}", tip.seq));
             let animated = div()
                 .id(anim_id.clone())
                 .absolute()
                 .left(px(left_px))
-                .top(px(top_px))
                 .max_w(px(max_est))
                 .shadow(crate::components::motion::elevated_popover_shadow())
                 .rounded(px(8.0))
                 .child(pill)
                 .with_animation(
                     anim_id,
-                    Animation::new(Duration::from_millis(145)).with_easing(ease_out_quint()),
+                    Animation::new(crate::components::motion::motion_duration(140))
+                        .with_easing(ease_out_quint()),
                     move |el, t| {
-                        let dy = if below { -4.0 * (1.0 - t) } else { 4.0 * (1.0 - t) };
-                        el.opacity(t).mt(px(dy))
+                        let dy = if reduced {
+                            0.0
+                        } else if below {
+                            -4.0 * (1.0 - t)
+                        } else {
+                            4.0 * (1.0 - t)
+                        };
+                        el.opacity(t).top(px(top_px + dy))
                     },
                 );
             root = root.child(animated);
@@ -1485,7 +1566,8 @@ impl Render for PlayerShell {
             return root
                 .with_animation(
                     SharedString::from(format!("fullscreen-settle-{fs_seq}")),
-                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                    Animation::new(crate::components::motion::motion_duration(160))
+                        .with_easing(ease_out_quint()),
                     move |el, t| el.opacity((0.88 + 0.12 * t) * close_opacity),
                 )
                 .into_any_element();

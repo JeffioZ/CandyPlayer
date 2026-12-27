@@ -144,6 +144,10 @@ impl IconKind {
     }
 }
 
+pub fn icon_svg_bytes(kind: IconKind) -> &'static [u8] {
+    kind.svg_bytes()
+}
+
 pub fn render_icon(kind: IconKind, size_px: f32, color: Rgba) -> impl IntoElement {
     svg()
         .data(kind.svg_bytes())

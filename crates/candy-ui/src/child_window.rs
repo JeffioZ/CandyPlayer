@@ -7,6 +7,7 @@
 //! zero hollow-border residue and zero taskbar clutter.
 
 use crate::app_shell::PlayerShell;
+use crate::components::motion::{is_reduced_motion, motion_duration};
 use crate::controller::ActivePopover;
 use crate::overlays::{
     contact_sheet::render_contact_sheet_window_content,
@@ -23,7 +24,6 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, ease_out_quint, hsla,
     point, px, rgba, size,
 };
-use std::time::Duration;
 
 // Generous transparent canvas margins (>= 2.25 * blur_radius + |offset|) so the Gaussian drop shadow
 // decays smoothly to 0% alpha before reaching the OS window boundary (zero clipped rectangular halo).
@@ -312,7 +312,12 @@ impl ChildModalWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shell, |_, shell, cx| {
+            if !shell.read(cx).skip_child_window_observe {
+                cx.notify();
+            }
+        })
+        .detach();
 
         let shell_for_close = shell.clone();
         window.on_window_should_close(cx, move |_win, cx| {
@@ -384,6 +389,7 @@ impl Render for ChildModalWindow {
             format!("child-win-enter-{}", kind as usize)
         });
         let dur_ms = if is_closing { CHILD_CLOSE_ANIM_MS } else { 185 };
+        let reduced = is_reduced_motion();
 
         div()
             .id(("child-modal-window", kind as usize))
@@ -442,12 +448,14 @@ impl Render for ChildModalWindow {
                     .child(content)
                     .with_animation(
                         anim_id,
-                        Animation::new(Duration::from_millis(dur_ms)).with_easing(ease_out_quint()),
+                        Animation::new(motion_duration(dur_ms)).with_easing(ease_out_quint()),
                         move |el, t| {
                             if is_closing {
-                                el.opacity((1.0 - t).max(0.0)).mt(px(8.0 * t))
+                                let dy = if reduced { 0.0 } else { 8.0 * t };
+                                el.opacity((1.0 - t).max(0.0)).mt(px(dy))
                             } else {
-                                el.opacity(t).mt(px(10.0 * (1.0 - t)))
+                                let dy = if reduced { 0.0 } else { 10.0 * (1.0 - t) };
+                                el.opacity(t).mt(px(dy))
                             }
                         },
                     ),

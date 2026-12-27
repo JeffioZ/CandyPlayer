@@ -193,7 +193,15 @@ pub fn render_gif_snap_window_content(
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
                                     .gap(px(8.0))
+                                    .children(busy.then(|| {
+                                        crate::components::spinner::spinner_arc(
+                                            "gif-export-spinner",
+                                            crate::components::spinner::SpinnerSize::Small13,
+                                            tokens,
+                                        )
+                                    }))
                                     .child(secondary_button(
                                         "gif-cancel-btn",
                                         "取消",

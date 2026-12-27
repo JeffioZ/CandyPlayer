@@ -196,6 +196,11 @@ pub struct AppController {
     pub scrub_thumb_pending_bucket: Option<u32>,
     pub scrub_thumb_cache: HashMap<(String, u32), Arc<RenderImage>>,
     pub volume_hover_open: bool,
+    pub volume_btn_hovered: bool,
+    pub volume_card_hovered: bool,
+    pub volume_leave_close_at: Option<Instant>,
+    pub volume_closing_until: Option<Instant>,
+    pub volume_seq: u32,
     pub active_popover: Option<ActivePopover>,
     pub closing_popover: Option<(ActivePopover, Instant)>,
     pub open_child_windows: HashSet<ChildWindowKind>,
@@ -207,6 +212,10 @@ pub struct AppController {
     pub mini_playlist_seq: u32,
     pub popover_sibling_switch: bool,
     pub popover_seq: u32,
+    pub popover_tab_switch_seq: u32,
+    pub settings_tab_seq: u32,
+    pub format_osd_seq: u32,
+    pub context_menu_seq: u32,
     pub window_scale_preset: Option<u8>,
     pub video_source_size: (u32, u32),
     pub fit_video_pending: bool,
@@ -222,6 +231,8 @@ pub struct AppController {
     pub bounds_cache: InteractiveBoundsCache,
     pub hovered_tooltip: Option<ActiveTooltip>,
     pub tooltip_seq: u32,
+    pub tooltip_ready_at: Option<Instant>,
+    pub tooltip_last_visible_at: Option<Instant>,
     pub hovered_scrollbar: Option<gpui::SharedString>,
     pub active_scrollbar: Option<gpui::SharedString>,
     pub active_scrollbar_handle: Option<gpui::ScrollHandle>,
@@ -258,8 +269,10 @@ pub struct AppController {
     pub current_audio_backdrop: Option<Arc<RenderImage>>,
     pub prev_audio_backdrop: Option<Arc<RenderImage>>,
     pub audio_backdrop_seq: u32,
+    pub audio_backdrop_fade_started_at: Option<Instant>,
     pub current_lyrics: Option<LyricDocument>,
     pub last_auto_scrolled_lyric_idx: Option<usize>,
+    pub lyrics_user_scroll_until: Option<Instant>,
     pub status_hud: Option<StatusHudToast>,
     pub hud_seq: u32,
     pub closing_hold_speed_until: Option<Instant>,
@@ -366,6 +379,11 @@ impl AppController {
             scrub_thumb_pending_bucket: None,
             scrub_thumb_cache: HashMap::new(),
             volume_hover_open: false,
+            volume_btn_hovered: false,
+            volume_card_hovered: false,
+            volume_leave_close_at: None,
+            volume_closing_until: None,
+            volume_seq: 0,
             active_popover: None,
             closing_popover: None,
             open_child_windows: HashSet::new(),
@@ -377,6 +395,10 @@ impl AppController {
             mini_playlist_seq: 0,
             popover_sibling_switch: false,
             popover_seq: 0,
+            popover_tab_switch_seq: 0,
+            settings_tab_seq: 0,
+            format_osd_seq: 0,
+            context_menu_seq: 0,
             window_scale_preset: None,
             video_source_size: (0, 0),
             fit_video_pending: false,
@@ -392,6 +414,8 @@ impl AppController {
             bounds_cache: InteractiveBoundsCache::default(),
             hovered_tooltip: None,
             tooltip_seq: 0,
+            tooltip_ready_at: None,
+            tooltip_last_visible_at: None,
             hovered_scrollbar: None,
             active_scrollbar: None,
             active_scrollbar_handle: None,
@@ -428,8 +452,10 @@ impl AppController {
             current_audio_backdrop: None,
             prev_audio_backdrop: None,
             audio_backdrop_seq: 0,
+            audio_backdrop_fade_started_at: None,
             current_lyrics: None,
             last_auto_scrolled_lyric_idx: None,
+            lyrics_user_scroll_until: None,
             status_hud: None,
             hud_seq: 0,
             closing_hold_speed_until: None,
@@ -554,7 +580,8 @@ impl AppController {
                 self.hotkey_conflict_notice = None;
             }
             ChildWindowKind::FolderImport => {
-                self.pending_folder_import = None;
+                // Keep `pending_folder_import` intact while the 140ms child-window close fade plays;
+                // `sync_child_windows` clears it right after the OS window is removed.
             }
             _ => {}
         }
@@ -587,8 +614,12 @@ impl AppController {
             self.closing_popover = None;
         } else if let Some(old) = prev {
             self.closing_popover = Some((old, Instant::now()));
+        } else if next.is_some_and(is_bottom_bar_popover) {
+            // Avoid colliding with a still-fading bottom popover if re-opened within 150ms.
+            self.closing_popover = None;
         }
         self.popover_seq = self.popover_seq.wrapping_add(1);
+        self.popover_tab_switch_seq = 0;
         self.active_popover = next;
         match self.active_popover {
             Some(ActivePopover::QuickSearch) => {
@@ -733,6 +764,7 @@ impl AppController {
             != candy_core::config::settings::OpenWindowBehavior::KeepWindow;
         self.cached_mediainfo_text = format!("Stream URL: {url}");
         self.loading_latch.set_active(false);
+        self.format_osd_seq = self.format_osd_seq.wrapping_add(1);
         self.format_osd_until = Some(Instant::now() + Duration::from_millis(4600));
         self.platform.set_keep_screen_awake(true);
         self.show_hud("正在连接流媒体…", None, false);
@@ -835,6 +867,7 @@ impl AppController {
                 palette,
             ));
             self.audio_backdrop_seq = self.audio_backdrop_seq.wrapping_add(1);
+            self.audio_backdrop_fade_started_at = self.prev_audio_backdrop.as_ref().map(|_| Instant::now());
             self.current_lyrics = find_companion_lyric_file(&path)
                 .and_then(|p| load_lyrics_from_file(&p))
                 .or_else(|| {
@@ -847,6 +880,7 @@ impl AppController {
             self.current_audio_meta = None;
             self.current_audio_backdrop = None;
             self.prev_audio_backdrop = None;
+            self.audio_backdrop_fade_started_at = None;
             self.current_lyrics = None;
             self.snapshot.mini_audio_mode = false;
         }
@@ -882,6 +916,7 @@ impl AppController {
         self.cached_mediainfo_text = inspect_mediainfo_report(&path);
         self.loading_latch.set_active(false);
         self.sync_from_engine();
+        self.format_osd_seq = self.format_osd_seq.wrapping_add(1);
         self.format_osd_until = Some(Instant::now() + Duration::from_millis(4600));
         self.record_history_entry(&path);
         self.platform

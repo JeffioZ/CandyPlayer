@@ -108,6 +108,11 @@ pub fn render_titlebar(
             .gap(px(5.0))
             .cursor_pointer()
             .hover(|s| s.bg(tokens.control_fill))
+            .active(|s| {
+                s.bg(tokens.icon_pressed)
+                    .border_color(tokens.border_control_pressed)
+                    .pt(px(1.5))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -247,19 +252,39 @@ pub fn render_titlebar(
                 "最小化".into(),
                 None,
                 true,
-                icon_button(
-                    "win-min-btn",
-                    IconKind::Minimize,
-                    30.0,
-                    11.0,
-                    tokens,
-                    false,
-                    false,
-                    cx.listener(|this, _, win, cx| {
+                div()
+                    .id("win-min-btn")
+                    .group("win-min-btn")
+                    .w(px(30.0))
+                    .h(px(30.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgba(0x00000000))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.icon_hover))
+                    .active(|s| {
+                        s.bg(tokens.icon_pressed)
+                            .border_color(tokens.border_control_pressed)
+                            .shadow(crate::components::motion::pressed_inset_shadow())
+                            .pt(px(2.5))
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // Trigger on mouse-up (`on_click`) so GPUI clears `.active()` BEFORE Win32 minimizes the window!
+                    .on_click(cx.listener(|this, _, win, cx| {
                         cx.stop_propagation();
                         this.minimize_host(win);
-                    }),
-                ),
+                    }))
+                    .child(crate::components::svg_icon::render_icon_hoverable(
+                        IconKind::Minimize,
+                        11.0,
+                        tokens.fg_icon,
+                        Some(tokens.fg_icon_hover),
+                        "win-min-btn",
+                    ))
+                    .into_any_element(),
                 cx,
             ))
             .child(with_tip(
@@ -271,23 +296,42 @@ pub fn render_titlebar(
                 },
                 None,
                 true,
-                icon_button(
-                    "win-max-btn",
-                    if is_max {
-                        IconKind::Restore
-                    } else {
-                        IconKind::Maximize
-                    },
-                    30.0,
-                    11.0,
-                    tokens,
-                    false,
-                    false,
-                    cx.listener(|this, _, win, cx| {
+                div()
+                    .id("win-max-btn")
+                    .group("win-max-btn")
+                    .w(px(30.0))
+                    .h(px(30.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgba(0x00000000))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.icon_hover))
+                    .active(|s| {
+                        s.bg(tokens.icon_pressed)
+                            .border_color(tokens.border_control_pressed)
+                            .shadow(crate::components::motion::pressed_inset_shadow())
+                            .pt(px(2.5))
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, win, cx| {
                         cx.stop_propagation();
                         this.maximize_host(win);
-                    }),
-                ),
+                    }))
+                    .child(crate::components::svg_icon::render_icon_hoverable(
+                        if is_max {
+                            IconKind::Restore
+                        } else {
+                            IconKind::Maximize
+                        },
+                        11.0,
+                        tokens.fg_icon,
+                        Some(tokens.fg_icon_hover),
+                        "win-max-btn",
+                    ))
+                    .into_any_element(),
                 cx,
             ))
             .child(with_tip(
@@ -306,14 +350,16 @@ pub fn render_titlebar(
                     .justify_center()
                     .cursor_pointer()
                     .hover(|s| s.bg(tokens.danger_surface))
-                    .active(|s| s.bg(tokens.danger_surface_active))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.begin_graceful_window_close(cx);
-                        }),
-                    )
+                    .active(|s| {
+                        s.bg(tokens.danger_surface_active)
+                            .shadow(crate::components::motion::pressed_inset_shadow())
+                            .pt(px(2.5))
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.begin_graceful_window_close(cx);
+                    }))
                     .child(crate::components::svg_icon::render_icon_hoverable(
                         IconKind::Close,
                         12.0,

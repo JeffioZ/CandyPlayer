@@ -9,7 +9,7 @@ use crate::controller::ActivePopover;
 use candy_core::state::MediaKind;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, Window, div, px, rgba,
+    StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 
 fn place_menu_in_bounds(raw_x: f32, raw_y: f32, menu_w: f32, menu_h: f32, win_w: f32, win_h: f32) -> (f32, f32, f32) {
@@ -353,7 +353,7 @@ pub fn render_context_menu(
     let body = with_vertical_scrollbar("ctx-menu-scrollbar", menu_items, &ctrl.scrolls.context_menu, ctrl, cx);
 
     Some(animate_card_drop(
-        "ctx-menu-drop",
+        gpui::SharedString::from(format!("ctx-menu-drop-{}", ctrl.context_menu_seq)),
         y,
         div()
             .id("canvas-context-menu")
@@ -412,6 +412,7 @@ fn ctx_item(
         row = row
             .cursor_pointer()
             .hover(|s| s.bg(tokens.control_hover))
+            .active(|s| s.bg(tokens.row_pressed))
             .on_mouse_down(MouseButton::Left, on_click);
     }
     row.into_any_element()
@@ -438,7 +439,7 @@ pub fn render_playlist_row_menu(
     let is_local = p_reveal.exists();
 
     Some(animate_card_drop(
-        "pl-row-ctx-drop",
+        gpui::SharedString::from(format!("pl-row-ctx-drop-{}", shell.ctrl.context_menu_seq)),
         y,
         div()
             .id("playlist-row-context-menu")
@@ -550,7 +551,7 @@ pub fn render_timeline_context_menu(
     let tc = crate::controller::format_timecode(target_sec, false);
 
     Some(animate_card_drop(
-        "tl-ctx-drop",
+        gpui::SharedString::from(format!("tl-ctx-drop-{}", shell.ctrl.context_menu_seq)),
         y,
         div()
             .id("timeline-context-menu")

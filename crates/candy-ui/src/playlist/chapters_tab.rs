@@ -5,7 +5,7 @@ use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::controller::format_timecode;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px, rgba,
+    StatefulInteractiveElement, Styled, div, px, rgba,
 };
 
 pub fn render_chapters_tab(
@@ -57,7 +57,14 @@ pub fn render_chapters_tab(
                 .justify_between()
                 .gap(px(10.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(tokens.control_fill))
+                .hover(|s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(tokens.control_fill)
+                    }
+                })
+                .active(|s| s.bg(tokens.row_pressed))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {

@@ -384,6 +384,7 @@ pub fn render_timeline_row(
             dur_el = dur_el
                 .cursor_pointer()
                 .hover(|s| s.text_color(tokens.fg_primary))
+                .active(|s| s.opacity(0.75))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {

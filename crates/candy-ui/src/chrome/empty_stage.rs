@@ -10,7 +10,6 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div,
     ease_out_quint, hsla, img, point, px, rgba,
 };
-use std::time::Duration;
 
 pub fn render_empty_stage(
     shell: &mut PlayerShell,
@@ -18,10 +17,22 @@ pub fn render_empty_stage(
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
     let tokens = shell.ctrl.tokens();
+    let reduced = crate::components::motion::is_reduced_motion();
     let (cadence_image, anim_active) = shell.ctrl.cadence.render_frame();
 
     // Wake VSync & mark view dirty ONLY while CadenceAura pulse/ripples/press are active -> strict 0fps standby at rest!
-    if anim_active {
+    // During the initial 180ms settle delay, schedule a single timer wakeup instead of spinning at 120Hz.
+    if let Some((wait, should_spawn)) = shell.ctrl.cadence.pending_intro_delay() {
+        if should_spawn {
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(wait + std::time::Duration::from_millis(4))
+                    .await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+    } else if anim_active {
         cx.on_next_frame(window, |_, _, cx| cx.notify());
     }
 
@@ -30,48 +41,51 @@ pub fn render_empty_stage(
     let split_open = shell.ctrl.active_popover == Some(ActivePopover::OpenSplitMenu);
 
     // 80x80 static hit area + 20px symmetric vertical optical margin; 168x168 unclipped vector canvas pinned at (-24, -24)!
-    let logo_stage = div()
+    let mut logo_stage = div()
         .id("empty-v3b-cadence-logo")
         .w(px(120.0))
         .h(px(120.0))
         .flex_shrink_0()
-        .relative()
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.ctrl.cadence.set_pressed(true);
-                cx.notify();
-            }),
-        )
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                if this.ctrl.cadence.is_pressed() {
-                    this.ctrl.cadence.set_pressed(false);
-                    this.ctrl.cadence.trigger_tap();
+        .relative();
+    if !reduced {
+        logo_stage = logo_stage
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.cadence.set_pressed(true);
                     cx.notify();
-                }
-            }),
-        )
-        .on_mouse_up_out(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                if this.ctrl.cadence.is_pressed() {
-                    this.ctrl.cadence.set_pressed(false);
-                    cx.notify();
-                }
-            }),
-        )
-        .child(
-            img(ImageSource::Render(cadence_image))
-                .absolute()
-                .left(px(-24.0))
-                .top(px(-24.0))
-                .w(px(168.0))
-                .h(px(168.0)),
-        );
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.ctrl.cadence.is_pressed() {
+                        this.ctrl.cadence.set_pressed(false);
+                        this.ctrl.cadence.trigger_tap();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.ctrl.cadence.is_pressed() {
+                        this.ctrl.cadence.set_pressed(false);
+                        cx.notify();
+                    }
+                }),
+            );
+    }
+    let logo_stage = logo_stage.child(
+        img(ImageSource::Render(cadence_image))
+            .absolute()
+            .left(px(-24.0))
+            .top(px(-24.0))
+            .w(px(168.0))
+            .h(px(168.0)),
+    );
 
     let split_shadow = vec![BoxShadow {
         color: hsla(0.0, 0.0, 0.0, 0.44),
@@ -104,15 +118,17 @@ pub fn render_empty_stage(
                 .gap(px(8.0))
                 .cursor_pointer()
                 .hover(|s| s.bg(tokens.accent_primary_hover))
-                .active(|s| s.bg(tokens.accent_primary_active))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.open_files_async(cx);
-                        cx.notify();
-                    }),
-                )
+                .active(|s| {
+                    s.bg(tokens.accent_primary_active)
+                        .shadow(crate::components::motion::pressed_inset_shadow())
+                        .pt(px(1.0))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_files_async(cx);
+                    cx.notify();
+                }))
                 .child(render_icon(IconKind::Plus, 14.0, tokens.fg_inverse))
                 .child(open_label),
         )
@@ -129,16 +145,38 @@ pub fn render_empty_stage(
                 .justify_center()
                 .cursor_pointer()
                 .hover(|s| s.bg(tokens.accent_primary_hover))
-                .active(|s| s.bg(tokens.accent_primary_active))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.ctrl.toggle_popover(ActivePopover::OpenSplitMenu);
-                        cx.notify();
-                    }),
-                )
-                .child(render_icon(IconKind::ChevronDown, 13.0, tokens.fg_inverse)),
+                .active(|s| {
+                    s.bg(tokens.accent_primary_active)
+                        .shadow(crate::components::motion::pressed_inset_shadow())
+                        .pt(px(1.0))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.toggle_popover(ActivePopover::OpenSplitMenu);
+                    cx.notify();
+                }))
+                .child(
+                    gpui::svg()
+                        .data(crate::components::svg_icon::icon_svg_bytes(
+                            IconKind::ChevronDown,
+                        ))
+                        .size(px(13.0))
+                        .text_color(tokens.fg_inverse)
+                        .with_spring(
+                            "empty-open-caret-rot",
+                            crate::components::motion::snappy_spring(if split_open {
+                                std::f32::consts::PI
+                            } else {
+                                0.0
+                            }),
+                            |el, rad| {
+                                el.with_transformation(gpui::Transformation::rotate(
+                                    gpui::radians(rad),
+                                ))
+                            },
+                        ),
+                ),
         );
 
     if split_open {
@@ -148,11 +186,9 @@ pub fn render_empty_stage(
 
         let dropdown = div()
             .id("open-split-dropdown")
-            .absolute()
-            .top(px(46.0))
-            .left(px(-22.0))
-            .w(px(214.0))
-            .p(px(6.0))
+            .w(px(184.0))
+            .flex_shrink_0()
+            .p(px(5.0))
             .rounded(px(12.0))
             .border_1()
             .border_color(tokens.border_glass)
@@ -200,14 +236,26 @@ pub fn render_empty_stage(
                     this.open_files_async(cx);
                     cx.notify();
                 }),
-            ))
+            ));
+
+        let dropdown_wrap = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(dropdown)
             .with_animation(
                 "open-split-pop",
-                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t).top(px(42.0 + 4.0 * t)),
+                Animation::new(crate::components::motion::motion_duration(160))
+                    .with_easing(ease_out_quint()),
+                move |el, t| {
+                    let y = if reduced { 46.0 } else { 42.0 + 4.0 * t };
+                    el.opacity(t).top(px(y))
+                },
             );
 
-        split_wrap = split_wrap.child(dropdown);
+        split_wrap = split_wrap.child(dropdown_wrap);
     }
 
     div()
@@ -278,6 +326,7 @@ fn menu_item_row(
         .text_color(tokens.fg_primary)
         .cursor_pointer()
         .hover(|s| s.bg(tokens.control_hover))
+        .active(|s| s.bg(tokens.row_pressed).pt(px(1.0)))
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label);
 

@@ -15,6 +15,7 @@ use crate::playlist::compact_row::render_compact_row;
 use crate::playlist::menus::render_playlist_toolbar;
 use crate::playlist::recent_groups::render_recent_groups;
 use crate::playlist::thumb_row::render_thumb_row;
+use gpui::StatefulInteractiveElement as _;
 use candy_core::playlist::filter::PlaylistWatchFilter;
 use candy_core::playlist::sort::PlaylistSortMode;
 use candy_core::state::LoopMode;
@@ -518,6 +519,7 @@ pub fn render_playlist_drawer(
                     .justify_between()
                     .cursor_pointer()
                     .hover(|s| if active { s } else { s.bg(tokens.control_hover) })
+                    .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -571,6 +573,7 @@ pub fn render_playlist_drawer(
                     .justify_between()
                     .cursor_pointer()
                     .hover(|s| if active { s } else { s.bg(tokens.control_hover) })
+                    .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -947,6 +950,7 @@ fn more_menu_row(
         el = el
             .cursor_pointer()
             .hover(|s| s.bg(tokens.control_hover))
+            .active(|s| s.bg(tokens.row_pressed))
             .on_mouse_down(MouseButton::Left, on_click);
     }
     el.into_any_element()

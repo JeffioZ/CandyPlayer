@@ -82,6 +82,7 @@ impl CadenceSample {
 pub struct CadenceAuraState {
     entered_at: Instant,
     intro_played: bool,
+    intro_timer_scheduled: bool,
     intro_started_at: Option<Instant>,
     last_tap_at: Option<Instant>,
     ripples: [Option<RippleSlot>; 5],
@@ -96,6 +97,7 @@ impl Default for CadenceAuraState {
         Self {
             entered_at: Instant::now(),
             intro_played: false,
+            intro_timer_scheduled: false,
             intro_started_at: None,
             last_tap_at: None,
             ripples: [None; 5],
@@ -117,6 +119,7 @@ impl CadenceAuraState {
     pub fn reset_entrance_clock(&mut self) {
         self.entered_at = Instant::now();
         self.intro_played = false;
+        self.intro_timer_scheduled = false;
         self.intro_started_at = None;
     }
 
@@ -161,15 +164,33 @@ impl CadenceAuraState {
             return self.press_scale;
         };
         let t = (now.duration_since(t0).as_secs_f32() / 0.08).clamp(0.0, 1.0);
-        self.press_scale = from + (to - from) * t;
+        let eased = ease_out_cubic(t);
+        self.press_scale = from + (to - from) * eased;
         if t >= 1.0 {
             self.press_anim = None;
         }
         self.press_scale
     }
 
+    /// Remaining wait before the 180ms settle intro begins.
+    /// Returns `(remaining, should_spawn_timer)` so callers spawn strictly one timer even across mouse-move repaints.
+    pub fn pending_intro_delay(&mut self) -> Option<(Duration, bool)> {
+        if self.intro_played || crate::components::motion::is_reduced_motion() {
+            return None;
+        }
+        let elapsed = self.entered_at.elapsed();
+        let wait = Duration::from_millis(180).checked_sub(elapsed)?;
+        let should_spawn = !self.intro_timer_scheduled;
+        self.intro_timer_scheduled = true;
+        Some((wait, should_spawn))
+    }
+
     /// Sample the current vector frame (`168x168` logical @ `2x` HiDPI) and report whether future VSync frames are needed.
     pub fn render_frame(&mut self) -> (Arc<RenderImage>, bool) {
+        if crate::components::motion::is_reduced_motion() {
+            self.intro_played = true;
+            return (Arc::clone(&STATIC_REST_FRAME), false);
+        }
         let now = Instant::now();
         if !self.intro_played && now.duration_since(self.entered_at) >= Duration::from_millis(180) {
             self.intro_played = true;

@@ -1,11 +1,12 @@
 //! Reusable Mineral Cobalt Dropdown / Select component with L3 floating menu and checkmark indicator.
 
-use crate::components::motion::{animate_card_drop, elevated_popover_shadow};
+use crate::components::motion::{animate_card_drop, snappy_spring};
 use crate::components::svg_icon::{IconKind, render_icon};
 use crate::theme::tokens::{FONT_SM, RADIUS_MD, RADIUS_SM, ThemeTokens};
 use gpui::{
-    AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, Styled, Window, deferred, div, px, rgba,
+    AnimationExt as _, AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Transformation, Window, deferred, div, px, radians, rgba, svg,
 };
 use std::rc::Rc;
 
@@ -45,7 +46,16 @@ pub fn dropdown_select<T: Copy + PartialEq + 'static>(
         .justify_between()
         .gap(px(6.0))
         .cursor_pointer()
-        .hover(|s| s.bg(tokens.control_hover))
+        .hover(|s| {
+            s.bg(tokens.control_hover)
+                .border_color(tokens.border_control_hover)
+        })
+        .active(|s| {
+            s.bg(tokens.control_pressed)
+                .border_color(tokens.border_control_pressed)
+                .shadow(crate::components::motion::pressed_inset_shadow())
+                .pt(px(1.0))
+        })
         .on_mouse_down(MouseButton::Left, on_toggle)
         .child(
             div()
@@ -58,11 +68,17 @@ pub fn dropdown_select<T: Copy + PartialEq + 'static>(
                 .text_color(tokens.fg_primary)
                 .child(current_label),
         )
-        .child(render_icon(
-            IconKind::ChevronDown,
-            12.0,
-            tokens.fg_secondary,
-        ));
+        .child(
+            svg()
+                .data(crate::components::svg_icon::icon_svg_bytes(IconKind::ChevronDown))
+                .size(px(12.0))
+                .text_color(tokens.fg_secondary)
+                .with_spring(
+                    SharedString::from(format!("{id_prefix}-chevron-rot")),
+                    snappy_spring(if is_open { std::f32::consts::PI } else { 0.0 }),
+                    |el, rad| el.with_transformation(Transformation::rotate(radians(rad))),
+                ),
+        );
 
     let menu = is_open.then(|| {
         let on_sel = Rc::new(on_select);
@@ -76,7 +92,6 @@ pub fn dropdown_select<T: Copy + PartialEq + 'static>(
             .border_1()
             .border_color(tokens.border_modal)
             .bg(tokens.l3_modal)
-            .shadow(elevated_popover_shadow())
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -111,6 +126,7 @@ pub fn dropdown_select<T: Copy + PartialEq + 'static>(
                             s.bg(tokens.control_hover)
                         }
                     })
+                    .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(MouseButton::Left, move |_, win, cx| {
                         cx.stop_propagation();
                         cb(&val, win, cx);

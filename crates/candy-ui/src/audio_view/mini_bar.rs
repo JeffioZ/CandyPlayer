@@ -14,7 +14,8 @@ use candy_core::state::LoopMode;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Bounds, Context, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, SharedString,
-    Styled, StyledImage as _, canvas, div, ease_out_quint, img, px, rgba,
+    StatefulInteractiveElement, Styled, StyledImage as _, canvas, div, ease_out_quint, img, px,
+    rgba,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -223,6 +224,7 @@ pub fn render_mini_audio_bar(
 
     let progress_scrubber = div()
         .id("mini-progress-scrubber")
+        .group("mini-scrub")
         .absolute()
         .left(px(12.0))
         .right(px(12.0))
@@ -268,6 +270,7 @@ pub fn render_mini_audio_bar(
             div()
                 .w_full()
                 .h(px(2.0))
+                .group_hover("mini-scrub", |s| s.h(px(4.0)))
                 .rounded(px(999.0))
                 .overflow_hidden()
                 .bg(tokens.slider_track)
@@ -425,13 +428,16 @@ pub fn render_mini_audio_bar(
                         .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.bg(tokens.accent_primary_hover))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.ctrl.toggle_play_pause();
-                                cx.notify();
-                            }),
-                        )
+                        .active(|s| {
+                            s.bg(tokens.accent_primary_active)
+                                .shadow(crate::components::motion::pressed_inset_shadow())
+                                .pt(px(1.0))
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ctrl.toggle_play_pause();
+                            cx.notify();
+                        }))
                         .child(render_icon(
                             if ctrl.snapshot.is_playing {
                                 IconKind::Pause
@@ -611,7 +617,14 @@ pub fn render_mini_audio_bar(
                     .justify_between()
                     .gap(px(8.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(tokens.control_fill))
+                    .hover(|s| {
+                        if is_cur {
+                            s
+                        } else {
+                            s.bg(tokens.control_fill)
+                        }
+                    })
+                    .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {

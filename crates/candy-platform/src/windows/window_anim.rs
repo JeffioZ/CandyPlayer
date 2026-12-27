@@ -19,8 +19,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, KillTimer, PostMessageW,
-    SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_APP,
-    WM_CLOSE,
+    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, WM_APP, WM_CLOSE,
 };
 
 pub const WIN_GEOM_TIMER_ID: usize = 0xCA4D;
@@ -71,6 +72,30 @@ struct ActiveGeomAnim {
 
 static PENDING_GOAL: Mutex<Option<PendingGeomGoal>> = Mutex::new(None);
 static ACTIVE_GEOM: Mutex<Option<ActiveGeomAnim>> = Mutex::new(None);
+static REDUCED_MOTION_CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+/// Query Windows `SPI_GETCLIENTAREAANIMATION` (Accessibility -> Animation effects) with a 3s cache.
+pub fn query_os_reduced_motion() -> bool {
+    let mut guard = REDUCED_MOTION_CACHE.lock();
+    if let Some((checked_at, cached)) = *guard
+        && checked_at.elapsed().as_secs() < 3
+    {
+        return cached;
+    }
+    let mut animations_enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut animations_enabled as *mut i32 as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    let reduced = ok && animations_enabled == 0;
+    *guard = Some((Instant::now(), reduced));
+    reduced
+}
 
 /// Schedule a non-reentrant smooth centered client resize (safe to call from inside any GPUI listener/tick/render).
 pub fn schedule_client_centered_resize(

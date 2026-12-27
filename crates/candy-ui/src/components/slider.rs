@@ -3,7 +3,8 @@
 use crate::theme::tokens::{FONT_SM, FONT_XS, ThemeTokens};
 use gpui::{
     AnyElement, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, SharedString, Styled, Window, canvas, div, px,
+    MouseMoveEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -162,6 +163,7 @@ pub fn tune_slider_row_with_reset(
             .bg(tokens.accent_hdr_bg)
             .cursor_pointer()
             .hover(|s| s.bg(tokens.accent_hdr_bg_hover))
+            .active(|s| s.bg(tokens.control_pressed).pt(px(1.0)))
             .on_mouse_down(MouseButton::Left, move |ev, win, cx| {
                 cx.stop_propagation();
                 reset_cb(ev, win, cx);

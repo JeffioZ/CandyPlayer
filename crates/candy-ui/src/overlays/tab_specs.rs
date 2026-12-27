@@ -378,7 +378,11 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                                 is_mi,
                                 tokens,
                                 cx.listener(|this, &tab, _, cx| {
-                                    this.ctrl.specs_mediainfo_tab = tab;
+                                    if this.ctrl.specs_mediainfo_tab != tab {
+                                        this.ctrl.specs_mediainfo_tab = tab;
+                                        this.ctrl.popover_tab_switch_seq =
+                                            this.ctrl.popover_tab_switch_seq.wrapping_add(1);
+                                    }
                                     cx.notify();
                                 }),
                             ))
@@ -397,14 +401,18 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             )),
                     ),
             )
-            .child(animate_pane_reveal(
-                if is_mi {
-                    "specs-pane-mi"
-                } else {
-                    "specs-pane-overview"
-                },
-                div().w_full().child(body),
-            )),
+            .child(if shell.ctrl.popover_tab_switch_seq > 0 {
+                animate_pane_reveal(
+                    gpui::SharedString::from(format!(
+                        "specs-pane-{}-{}",
+                        if is_mi { "mi" } else { "overview" },
+                        shell.ctrl.popover_tab_switch_seq
+                    )),
+                    div().w_full().child(body),
+                )
+            } else {
+                div().w_full().child(body).into_any_element()
+            }),
     ))
 }
 

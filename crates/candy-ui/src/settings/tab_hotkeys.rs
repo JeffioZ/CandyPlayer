@@ -8,7 +8,7 @@ use candy_core::config::keymaps::KeymapPreset;
 use candy_core::config::settings::{MouseClickAction, MouseWheelAction};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 pub fn render_tab_hotkeys(
@@ -177,8 +177,8 @@ pub fn render_tab_hotkeys(
             chord
         };
 
-        let rec_btn = div()
-            .id(btn_id)
+        let rec_btn_base = div()
+            .id(btn_id.clone())
             .h(px(30.0))
             .px(px(11.0))
             .rounded(px(8.0))
@@ -202,7 +202,16 @@ pub fn render_tab_hotkeys(
             .flex()
             .items_center()
             .cursor_pointer()
-            .hover(|s| s.bg(tokens.control_hover))
+            .hover(|s| {
+                s.bg(tokens.control_hover)
+                    .border_color(tokens.border_control_hover)
+            })
+            .active(|s| {
+                s.bg(tokens.control_pressed)
+                    .border_color(tokens.border_control_pressed)
+                    .shadow(crate::components::motion::pressed_inset_shadow())
+                    .pt(px(1.0))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -211,14 +220,30 @@ pub fn render_tab_hotkeys(
                     cx.notify();
                 }),
             )
-            .child(display_text)
-            .into_any_element();
+            .child(display_text);
+
+        let rec_btn = if is_recording && !crate::components::motion::is_reduced_motion() {
+            use gpui::AnimationExt as _;
+            rec_btn_base
+                .with_animation(
+                    SharedString::from(format!("hotkey-rec-pulse-{idx}")),
+                    gpui::Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+                    |el, delta| {
+                        let wave = 0.5 - 0.5 * (delta * std::f32::consts::TAU).cos();
+                        el.opacity(0.68 + 0.32 * wave)
+                    },
+                )
+                .into_any_element()
+        } else {
+            rec_btn_base.into_any_element()
+        };
 
         action_rows.push(settings_row(spec.label_zh, false, rec_btn, tokens));
     }
 
     let mut col = div().w_full().flex().flex_col().child(mouse_group).child(preset_group);
     if let Some(conflict) = &ctrl.hotkey_conflict_notice {
+        use gpui::AnimationExt as _;
         col = col.child(
             div()
                 .mt(px(8.0))
@@ -229,7 +254,13 @@ pub fn render_tab_hotkeys(
                 .bg(tokens.accent_hdr_bg)
                 .text_size(px(12.0))
                 .text_color(tokens.accent_hdr)
-                .child(conflict.clone()),
+                .child(conflict.clone())
+                .with_animation(
+                    "hotkey-conflict-fade",
+                    gpui::Animation::new(crate::components::motion::motion_duration(150))
+                        .with_easing(gpui::ease_out_quint()),
+                    |el, t| el.opacity(t),
+                ),
         );
     }
     col.child(settings_group(i18n.tr("set_grp_keymap_list"), action_rows, tokens))

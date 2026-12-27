@@ -3,11 +3,13 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
+use crate::components::motion::is_reduced_motion;
 use crate::components::scrollbar::with_vertical_scrollbar;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, canvas, div, point, px,
 };
+use std::time::{Duration, Instant};
 
 pub fn render_lrc_scroller(
     shell: &PlayerShell,
@@ -57,7 +59,15 @@ pub fn render_lrc_scroller(
         .py(px(28.0))
         .flex()
         .flex_col()
-        .gap(px(14.0));
+        .gap(px(14.0))
+        .on_scroll(cx.listener(|this, _ev: &ScrollEvent, _, _| {
+            // Pause auto-follow for 3.5s when user manually scrolls lyrics.
+            this.ctrl.lyrics_user_scroll_until =
+                Some(Instant::now() + Duration::from_millis(3500));
+        }));
+
+    let shell_entity = cx.entity().clone();
+    let reduced = is_reduced_motion();
 
     for (idx, line) in doc.lines.iter().enumerate() {
         let dist = active_idx.map_or(0, |a| a.abs_diff(idx));
@@ -74,6 +84,7 @@ pub fn render_lrc_scroller(
 
         let mut row = div()
             .id(SharedString::from(format!("lrc-line-{idx}")))
+            .relative()
             .w_full()
             .px(px(12.0))
             .py(px(4.0))
@@ -84,7 +95,9 @@ pub fn render_lrc_scroller(
             .gap(px(3.0))
             .child(
                 div()
-                    .text_size(px(if is_current { main_px } else { (main_px - 3.0).max(14.0) }))
+                    // Uniform `main_px` size across lines prevents vertical reflow jitter on line advance;
+                    // visual hierarchy is carried cleanly by weight, color, and focal depth opacity.
+                    .text_size(px(main_px))
                     .font_weight(if is_current {
                         gpui::FontWeight::SEMIBOLD
                     } else {
@@ -97,6 +110,52 @@ pub fn render_lrc_scroller(
                     })
                     .child(line.text.clone()),
             );
+
+        // Smooth damped auto-scroll to center the active timed lyric line (drops to 0fps once settled).
+        if doc.is_timed && is_current {
+            let handle = ctrl.scrolls.lyrics.clone();
+            let shell_for_scroll = shell_entity.clone();
+            row = row.child(
+                canvas(
+                    move |line_bounds, window, cx| {
+                        let viewport = handle.bounds();
+                        let vp_h = f32::from(viewport.size.height);
+                        if vp_h <= 20.0 {
+                            return;
+                        }
+                        let paused = shell_for_scroll
+                            .read(cx)
+                            .ctrl
+                            .lyrics_user_scroll_until
+                            .is_some_and(|u| Instant::now() < u);
+                        if paused {
+                            return;
+                        }
+                        let cur_top = (-f32::from(handle.offset().y)).max(0.0);
+                        let max_top = f32::from(handle.max_offset().y).max(0.0);
+                        let desired_shift =
+                            f32::from(line_bounds.center().y) - f32::from(viewport.center().y);
+                        let target_top = (cur_top + desired_shift).clamp(0.0, max_top);
+                        let diff = target_top - cur_top;
+                        if diff.abs() < 0.75 {
+                            return;
+                        }
+                        let next_top = if reduced || diff.abs() < 1.5 {
+                            target_top
+                        } else {
+                            cur_top + diff * 0.16
+                        };
+                        handle.set_offset(point(px(0.0), px(-next_top)));
+                        if !reduced && (target_top - next_top).abs() >= 0.75 {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
 
         if show_trans
             && let Some(tr) = &line.translation
@@ -115,9 +174,11 @@ pub fn render_lrc_scroller(
             row = row
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.92).bg(tokens.control_fill))
+                .active(|s| s.bg(tokens.row_pressed))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
+                        this.ctrl.lyrics_user_scroll_until = None;
                         let _ = this.ctrl.engine.seek_absolute(seek_sec);
                         this.ctrl.snapshot.position_sec = seek_sec;
                         cx.notify();

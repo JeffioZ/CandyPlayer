@@ -1,12 +1,12 @@
 //! Vertical `44x148px` hover volume micro-popover (`0-100%` continuous rail + seamless hover bridge + `>100%` boost dot).
 
 use crate::app_shell::PlayerShell;
-use crate::components::motion::animate_popover_rise;
+use crate::components::motion::{elevated_popover_shadow, is_reduced_motion, motion_duration};
 use crate::components::svg_icon::{IconKind, render_icon_hoverable};
 use gpui::{
-    AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, canvas, div,
-    px,
+    AnimationExt as _, AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled,
+    Window, canvas, div, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -50,7 +50,20 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
         .items_center()
         .justify_center()
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-            this.ctrl.volume_hover_open = *hovered;
+            let now = std::time::Instant::now();
+            this.ctrl.volume_btn_hovered = *hovered;
+            if this.ctrl.volume_btn_hovered || this.ctrl.volume_card_hovered {
+                this.ctrl.volume_leave_close_at = None;
+                this.ctrl.volume_closing_until = None;
+                if !this.ctrl.volume_hover_open {
+                    this.ctrl.volume_seq = this.ctrl.volume_seq.wrapping_add(1);
+                    this.ctrl.volume_hover_open = true;
+                }
+            } else if this.ctrl.volume_hover_open {
+                // 140ms leave grace covers moving upward from the 32px button into the floating card.
+                this.ctrl.volume_leave_close_at =
+                    Some(now + std::time::Duration::from_millis(140));
+            }
             cx.notify();
         }));
 
@@ -68,20 +81,25 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
         .w(px(32.0))
         .h(px(32.0))
         .rounded(px(8.0))
+        .border_1()
+        .border_color(gpui::rgba(0x00000000))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(tokens.icon_hover))
-        .active(|s| s.bg(tokens.control_hover))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.ctrl.toggle_mute();
-                cx.notify();
-            }),
-        )
+        .active(|s| {
+            s.bg(tokens.icon_pressed)
+                .border_color(tokens.border_control_pressed)
+                .shadow(crate::components::motion::pressed_inset_shadow())
+                .pt(px(2.5))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.ctrl.toggle_mute();
+            cx.notify();
+        }))
         .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
             let dy = ev.delta.pixel_delta(px(20.0)).y;
             let step = if f32::from(dy) > 0.0 { 5 } else { -5 };
@@ -111,7 +129,10 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
 
     wrap = wrap.child(trigger);
 
-    if ctrl.volume_hover_open {
+    let now = std::time::Instant::now();
+    let vol_closing =
+        !ctrl.volume_hover_open && ctrl.volume_closing_until.is_some_and(|u| now < u);
+    if ctrl.volume_hover_open || vol_closing {
         let clamped_pct = if muted {
             0.0
         } else {
@@ -133,6 +154,7 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
             .border_1()
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
+            .shadow(elevated_popover_shadow())
             .flex()
             .flex_col()
             .items_center()
@@ -225,23 +247,60 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
                             .child(
                                 div()
                                     .w_full()
-                                    .h(gpui::relative(clamped_pct))
                                     .rounded(px(999.0))
-                                    .bg(fill_color),
+                                    .bg(fill_color)
+                                    .with_spring(
+                                        "vol-rail-fill-spring",
+                                        crate::components::motion::snappy_spring(clamped_pct),
+                                        |el, p| el.h(gpui::relative(p.clamp(0.0, 1.0))),
+                                    ),
                             ),
                     )
             });
 
-        // Seamless bottom hover-bridge (`pb(px(14.0))` at `bottom(px(30.0))`) so cursor never loses hover moving upward!
+        // Seamless bottom hover-bridge (`bottom: 28px`, `pb: 16px` overlapping top 4px of the 32px button)
+        // with its own `on_hover` so moving upward from the icon into the floating card never closes it!
         let bridge = div()
             .id("vertical-volume-popover")
             .absolute()
-            .bottom(px(30.0))
+            .bottom(px(28.0))
             .left(px(-6.0))
-            .pb(px(14.0))
+            .pb(px(16.0))
+            .bg(gpui::rgba(0x00000001))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                let now = std::time::Instant::now();
+                this.ctrl.volume_card_hovered = *hovered;
+                if this.ctrl.volume_btn_hovered || this.ctrl.volume_card_hovered {
+                    this.ctrl.volume_leave_close_at = None;
+                    this.ctrl.volume_closing_until = None;
+                    this.ctrl.volume_hover_open = true;
+                } else if this.ctrl.volume_hover_open {
+                    this.ctrl.volume_leave_close_at =
+                        Some(now + std::time::Duration::from_millis(140));
+                }
+                cx.notify();
+            }))
             .child(card);
 
-        wrap = wrap.child(animate_popover_rise("vol-popover-rise", 30.0, bridge));
+        let anim_id = gpui::SharedString::from(if vol_closing {
+            format!("vol-popover-exit-{}", ctrl.volume_seq)
+        } else {
+            format!("vol-popover-rise-{}", ctrl.volume_seq)
+        });
+        let reduced = is_reduced_motion();
+        let ms = if vol_closing { 130 } else { 185 };
+        let travel = if reduced { 0.0 } else if vol_closing { 6.0 } else { 8.0 };
+        wrap = wrap.child(bridge.with_animation(
+            anim_id,
+            gpui::Animation::new(motion_duration(ms)).with_easing(gpui::ease_out_quint()),
+            move |d, t| {
+                if vol_closing {
+                    d.opacity((1.0 - t).max(0.0)).bottom(px(28.0 - travel * t))
+                } else {
+                    d.opacity(t).bottom(px(28.0 - travel * (1.0 - t)))
+                }
+            },
+        ));
     }
 
     wrap.into_any_element()

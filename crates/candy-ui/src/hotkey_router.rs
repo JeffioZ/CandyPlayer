@@ -182,9 +182,14 @@ impl PlayerShell {
                     cx.notify();
                     return;
                 }
-                if key == "escape"
-                    || (ctrl_or_cmd && !ks.modifiers.alt && !ks.modifiers.shift && key == ",")
-                {
+                if key == "escape" {
+                    if self.ctrl.lang_dropdown_open {
+                        self.ctrl.lang_dropdown_open = false;
+                    } else {
+                        self.ctrl.close_child_window(ChildWindowKind::Settings);
+                    }
+                    cx.notify();
+                } else if ctrl_or_cmd && !ks.modifiers.alt && !ks.modifiers.shift && key == "," {
                     self.ctrl.close_child_window(ChildWindowKind::Settings);
                     cx.notify();
                 }

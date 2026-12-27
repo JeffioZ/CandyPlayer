@@ -11,7 +11,8 @@ use candy_core::audio_meta::cover::CoverSource;
 use candy_core::config::settings::MouseWheelAction;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, BoxShadow, Context, ImageSource, InteractiveElement,
-    IntoElement, MouseButton, ObjectFit, ParentElement, ScrollEvent, SharedString, Styled,
+    IntoElement, MouseButton, ObjectFit, ParentElement, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled,
     StyledImage as _, div, ease_out_quint, hsla, img, point, px,
 };
 use std::sync::Arc;
@@ -156,6 +157,7 @@ pub fn render_audio_album_stage(
                 .text_color(tokens.fg_muted)
                 .cursor_pointer()
                 .hover(|s| s.bg(tokens.control_fill).text_color(tokens.fg_primary))
+                .active(|s| s.bg(tokens.row_pressed).pt(px(1.5)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {

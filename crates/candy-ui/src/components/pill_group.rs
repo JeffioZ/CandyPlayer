@@ -1,9 +1,10 @@
 //! Segmented `PillGroup` (all `>= 3` option choices show explicit visible pills, never blind-cycling buttons).
 
+use crate::components::motion::snappy_spring;
 use crate::theme::tokens::ThemeTokens;
 use gpui::{
-    AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, Window, div, px, rgba,
+    AnimationExt as _, AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 use std::rc::Rc;
 
@@ -47,22 +48,41 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let cb = Rc::new(on_select);
-    let mut track = div()
-        .p(px(2.5))
-        .rounded(px(9.0))
-        .border_1()
-        .border_color(tokens.border_subtle)
-        .bg(tokens.pill_track)
+    let count = options.len().max(1);
+    let selected_idx = selected.and_then(|s| options.iter().position(|(v, _)| *v == s));
+    let use_sliding_thumb = full_width && selected_idx.is_some() && count >= 2;
+
+    let mut row = div()
+        .relative()
         .flex()
         .items_center()
-        .gap(px(2.0));
+        .gap(px(if use_sliding_thumb { 0.0 } else { 2.0 }));
     if full_width {
-        track = track.w_full();
+        row = row.w_full();
+    }
+
+    if let (true, Some(sel_idx)) = (use_sliding_thumb, selected_idx) {
+        let frac_w = 1.0 / (count as f32);
+        let target_left = (sel_idx as f32) * frac_w;
+        row = row.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(gpui::relative(frac_w))
+                .rounded(px(6.5))
+                .bg(tokens.accent_primary)
+                .with_spring(
+                    SharedString::from(format!("{group_id}-pill-slide")),
+                    snappy_spring(target_left),
+                    |el, left_frac| el.left(gpui::relative(left_frac.clamp(0.0, 1.0))),
+                ),
+        );
     }
 
     for (idx, (val, label)) in options.iter().copied().enumerate() {
         let is_sel = selected == Some(val);
-        let bg = if is_sel {
+        let bg = if is_sel && !use_sliding_thumb {
             tokens.accent_primary
         } else {
             rgba(0x00000000)
@@ -82,6 +102,7 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
 
         let mut item = div()
             .id(item_id)
+            .relative()
             .h(px(if full_width { 26.0 } else { 24.0 }))
             .px(px(10.0))
             .rounded(px(6.5))
@@ -100,6 +121,13 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
                     s.text_color(tokens.fg_primary).bg(tokens.control_fill)
                 }
             })
+            .active(|s| {
+                if is_sel {
+                    s
+                } else {
+                    s.bg(tokens.row_pressed).pt(px(1.0))
+                }
+            })
             .on_mouse_down(MouseButton::Left, move |_ev, win, cx| {
                 handler(&val, win, cx);
             })
@@ -108,7 +136,20 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
             item = item.flex_1();
         }
 
-        track = track.child(item);
+        row = row.child(item);
+    }
+
+    let mut track = div()
+        .p(px(2.5))
+        .rounded(px(9.0))
+        .border_1()
+        .border_color(tokens.border_subtle)
+        .bg(tokens.pill_track)
+        .flex()
+        .items_center()
+        .child(row);
+    if full_width {
+        track = track.w_full();
     }
 
     track.into_any_element()

@@ -1,9 +1,10 @@
 //! Unified multi-state buttons aligned 1:1 with `DESIGN.md` Section 二 & CandyKit `pin_toggle_icon_btn`.
 
+use crate::components::motion::pressed_inset_shadow;
 use crate::components::svg_icon::{IconKind, render_icon_hoverable};
 use crate::theme::tokens::{FONT_SM, RADIUS_SM, ThemeTokens};
 use gpui::{
-    AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    AnyElement, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 
@@ -13,7 +14,7 @@ pub fn primary_button(
     label: impl Into<SharedString>,
     tokens: ThemeTokens,
     disabled: bool,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let mut el = div()
         .id(id)
@@ -35,8 +36,13 @@ pub fn primary_button(
         el = el
             .cursor_pointer()
             .hover(|s| s.bg(tokens.accent_primary_hover))
-            .active(|s| s.bg(tokens.accent_primary_active))
-            .on_mouse_down(MouseButton::Left, on_click);
+            .active(|s| {
+                s.bg(tokens.accent_primary_active)
+                    .shadow(pressed_inset_shadow())
+                    .pt(px(2.5))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_click);
     }
     el.into_any_element()
 }
@@ -48,7 +54,7 @@ pub fn secondary_button(
     tokens: ThemeTokens,
     override_amber: bool,
     disabled: bool,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let fg = if override_amber {
         tokens.accent_hdr
@@ -76,9 +82,18 @@ pub fn secondary_button(
     } else {
         el = el
             .cursor_pointer()
-            .hover(|s| s.bg(tokens.control_hover))
-            .active(|s| s.bg(tokens.control_pressed))
-            .on_mouse_down(MouseButton::Left, on_click);
+            .hover(|s| {
+                s.bg(tokens.control_hover)
+                    .border_color(tokens.border_control_hover)
+            })
+            .active(|s| {
+                s.bg(tokens.control_pressed)
+                    .border_color(tokens.border_control_pressed)
+                    .shadow(pressed_inset_shadow())
+                    .pt(px(2.5))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_click);
     }
     el.into_any_element()
 }
@@ -89,7 +104,7 @@ pub fn secondary_danger_button(
     label: impl Into<SharedString>,
     tokens: ThemeTokens,
     disabled: bool,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let mut el = div()
         .id(id)
@@ -112,9 +127,18 @@ pub fn secondary_danger_button(
     } else {
         el = el
             .cursor_pointer()
-            .hover(|s| s.bg(tokens.control_hover))
-            .active(|s| s.bg(tokens.control_pressed))
-            .on_mouse_down(MouseButton::Left, on_click);
+            .hover(|s| {
+                s.bg(tokens.control_hover)
+                    .border_color(tokens.border_control_hover)
+            })
+            .active(|s| {
+                s.bg(tokens.control_pressed)
+                    .border_color(tokens.border_control_pressed)
+                    .shadow(pressed_inset_shadow())
+                    .pt(px(2.5))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_click);
     }
     el.into_any_element()
 }
@@ -129,7 +153,7 @@ pub fn icon_button(
     tokens: ThemeTokens,
     is_active: bool,
     disabled: bool,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let elem_id: ElementId = id.into();
     let group_name = SharedString::from(format!("ibtn-{elem_id:?}"));
@@ -151,6 +175,8 @@ pub fn icon_button(
         .w(px(box_px))
         .h(px(box_px))
         .rounded(px(8.0))
+        .border_1()
+        .border_color(rgba(0x00000000))
         .bg(bg)
         .flex()
         .items_center()
@@ -163,8 +189,14 @@ pub fn icon_button(
         el = el
             .cursor_pointer()
             .hover(|s| s.bg(tokens.icon_hover))
-            .active(|s| s.bg(tokens.control_hover))
-            .on_mouse_down(MouseButton::Left, on_click);
+            .active(|s| {
+                s.bg(tokens.icon_pressed)
+                    .border_color(tokens.border_control_pressed)
+                    .shadow(pressed_inset_shadow())
+                    .pt(px(2.5))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_click);
     }
     el.into_any_element()
 }
@@ -174,7 +206,7 @@ pub fn pin_toggle_icon_btn(
     id: impl Into<ElementId>,
     pinned: bool,
     tokens: ThemeTokens,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let elem_id: ElementId = id.into();
     let group_name = SharedString::from(format!("pbtn-{elem_id:?}"));
@@ -197,14 +229,22 @@ pub fn pin_toggle_icon_btn(
         .w(px(30.0))
         .h(px(30.0))
         .rounded(px(8.0))
+        .border_1()
+        .border_color(rgba(0x00000000))
         .bg(bg)
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(tokens.icon_hover))
-        .active(|s| s.bg(tokens.control_hover))
-        .on_mouse_down(MouseButton::Left, on_click)
+        .active(|s| {
+            s.bg(tokens.icon_pressed)
+                .border_color(tokens.border_control_pressed)
+                .shadow(pressed_inset_shadow())
+                .pt(px(2.5))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
         .child(render_icon_hoverable(icon, 15.0, fg, hover_fg, group_name))
         .into_any_element()
 }

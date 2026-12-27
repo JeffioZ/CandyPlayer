@@ -6,8 +6,8 @@ use crate::components::motion::{compute_control_popover_left, present_anchored_b
 use crate::components::slider::clickable_slider_bar;
 use crate::controller::ActivePopover;
 use gpui::{
-    AnyElement, Context, InteractiveElement, MouseButton, ParentElement, SharedString, Styled, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, Context, InteractiveElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
 
 const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
@@ -138,6 +138,7 @@ pub fn render_speed_popover(
                             .when((cur - 1.0).abs() > 0.02, |d| {
                                 d.cursor_pointer()
                                     .hover(|s| s.bg(tokens.control_fill))
+                                    .active(|s| s.bg(tokens.row_pressed))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {

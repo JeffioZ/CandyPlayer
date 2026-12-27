@@ -11,6 +11,7 @@ use crate::components::slider::clickable_slider_bar;
 use crate::components::switch::toggle_switch;
 use candy_core::state::SubtitleTrackKind;
 use candy_core::subtitle::font_stack::capabilities_for_track;
+use gpui::StatefulInteractiveElement as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, Window, div, prelude::FluentBuilder as _, px, rgba,
@@ -135,6 +136,7 @@ pub fn render_audio_lyrics_popover(
                             .when(ctrl.lyric_delay_ms != 0, |d| {
                                 d.cursor_pointer()
                                     .hover(|s| s.bg(tokens.control_fill))
+                                .active(|s| s.bg(tokens.row_pressed))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -439,6 +441,7 @@ pub fn render_sub_style_tune_tab(
                         .when(ctrl.snapshot.sub_delay_ms != 0, |d| {
                             d.cursor_pointer()
                                 .hover(|s| s.bg(tokens.control_fill))
+                                .active(|s| s.bg(tokens.row_pressed))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, _, cx| {
@@ -497,7 +500,14 @@ pub fn render_sub_style_tune_tab(
         ));
 
     let scroll_adj = with_vertical_scrollbar("sub-tune-scrollbar", adj, &ctrl.scrolls.sub_tune, ctrl, cx);
-    animate_pane_reveal("sub-pane-tune", div().child(scroll_adj))
+    if ctrl.popover_tab_switch_seq > 0 {
+        animate_pane_reveal(
+            SharedString::from(format!("sub-pane-tune-{}", ctrl.popover_tab_switch_seq)),
+            div().child(scroll_adj),
+        )
+    } else {
+        div().child(scroll_adj).into_any_element()
+    }
 }
 
 pub fn sub_row(
@@ -527,6 +537,12 @@ pub fn dashed_add_btn(
         .flex().items_center().justify_center()
         .text_size(px(12.0)).text_color(tokens.fg_secondary).cursor_pointer()
         .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
+        .active(|s| {
+            s.bg(tokens.control_pressed)
+                .border_color(tokens.border_control_pressed)
+                .shadow(crate::components::motion::pressed_inset_shadow())
+                .pt(px(2.5))
+        })
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label)
         .into_any_element()

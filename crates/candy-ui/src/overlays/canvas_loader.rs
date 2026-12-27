@@ -1,8 +1,12 @@
 //! Centered Canvas Media Loader (`>= 420ms` minimum display duration preventing 1-frame flicker).
 
 use crate::app_shell::PlayerShell;
+use crate::components::motion::motion_duration;
 use crate::components::spinner::{SpinnerSize, spinner_arc};
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled, Window, div,
+    ease_out_quint, px,
+};
 
 pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Option<AnyElement> {
     if !shell.ctrl.loading_latch.is_visible() {
@@ -34,7 +38,7 @@ pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Opt
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(spinner_arc(SpinnerSize::Large26, tokens))
+                    .child(spinner_arc("canvas-loader-spinner", SpinnerSize::Large26, tokens))
                     .child(
                         div()
                             .flex()
@@ -53,6 +57,11 @@ pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Opt
                                     .text_color(tokens.fg_muted)
                                     .child(sub),
                             ),
+                    )
+                    .with_animation(
+                        "canvas-loader-fade-in",
+                        Animation::new(motion_duration(150)).with_easing(ease_out_quint()),
+                        |el, t| el.opacity(t),
                     ),
             )
             .into_any_element(),

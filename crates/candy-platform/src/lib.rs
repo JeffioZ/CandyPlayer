@@ -116,6 +116,29 @@ pub trait PlatformServices: Send + Sync {
     }
 }
 
+/// Query whether the OS user prefers reduced motion (cached with a lightweight 3s refresh on Windows).
+pub fn prefers_reduced_motion() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::window_anim::query_os_reduced_motion();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::OnceLock;
+        static REDUCED: OnceLock<bool> = OnceLock::new();
+        return *REDUCED.get_or_init(|| {
+            std::process::Command::new("/usr/bin/defaults")
+                .args(["read", "com.apple.universalaccess", "reduceMotion"])
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .is_some_and(|s| s.trim() == "1")
+        });
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
 /// Attempt to acquire the single-instance OS mutex. Returns `false` if another instance is already active.
 pub fn acquire_single_instance_lock() -> bool {
     #[cfg(target_os = "windows")]

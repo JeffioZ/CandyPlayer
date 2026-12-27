@@ -12,7 +12,7 @@ use crate::controller::ActivePopover;
 use candy_core::state::{AudioScene, ChannelMode, MediaKind};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px, rgba,
+    StatefulInteractiveElement, Styled, div, px, rgba,
 };
 
 pub fn render_audio_popover(
@@ -84,6 +84,7 @@ pub fn render_audio_popover(
                         .gap(px(10.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(tokens.control_fill))
+                        .active(|s| s.bg(tokens.row_pressed))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -144,38 +145,49 @@ pub fn render_audio_popover(
         let scroll_list =
             with_vertical_scrollbar("audio-trk-scrollbar", list, &ctrl.scrolls.audio_tracks, ctrl, cx);
 
-        animate_pane_reveal(
-            "audio-pane-tracks",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(scroll_list)
-                .child(
-                    div()
-                        .id("audio-add-ext-btn")
-                        .w_full()
-                        .h(px(30.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(tokens.border_glass)
-                        .bg(rgba(0xffffff08))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(12.0))
-                        .text_color(tokens.fg_secondary)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.load_external_audio_async(cx);
-                            }),
-                        )
-                        .child("+ 添加音轨"),
-                ),
-        )
+        let pane = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(scroll_list)
+            .child(
+                div()
+                    .id("audio-add-ext-btn")
+                    .w_full()
+                    .h(px(30.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(tokens.border_glass)
+                    .bg(rgba(0xffffff08))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(tokens.fg_secondary)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
+                    .active(|s| {
+                        s.bg(tokens.control_pressed)
+                            .border_color(tokens.border_control_pressed)
+                            .shadow(crate::components::motion::pressed_inset_shadow())
+                            .pt(px(1.0))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.load_external_audio_async(cx);
+                        }),
+                    )
+                    .child("+ 添加音轨"),
+            );
+        if ctrl.popover_tab_switch_seq > 0 {
+            animate_pane_reveal(
+                SharedString::from(format!("audio-pane-tracks-{}", ctrl.popover_tab_switch_seq)),
+                pane,
+            )
+        } else {
+            pane.into_any_element()
+        }
     } else {
         let delay = ctrl.snapshot.audio_delay_ms;
         let is_pure_audio = ctrl.snapshot.media_kind == MediaKind::Audio;
@@ -185,14 +197,12 @@ pub fn render_audio_popover(
             "headphone" => 3,
             _ => 0,
         };
-        animate_pane_reveal(
-            "audio-pane-tune",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(adj_row(
-                    "输出设备",
+        let tune_pane = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(adj_row(
+                "输出设备",
                     pill_group(
                         "aud-dev-seg",
                         &[
@@ -372,8 +382,15 @@ pub fn render_audio_popover(
                         }),
                     ),
                     tokens,
-                )),
-        )
+                ));
+        if ctrl.popover_tab_switch_seq > 0 {
+            animate_pane_reveal(
+                SharedString::from(format!("audio-pane-tune-{}", ctrl.popover_tab_switch_seq)),
+                tune_pane,
+            )
+        } else {
+            tune_pane.into_any_element()
+        }
     };
 
     Some(present_anchored_bottom_popover(
@@ -402,7 +419,11 @@ pub fn render_audio_popover(
                 tune_tab,
                 tokens,
                 cx.listener(|this, &tab, _, cx| {
-                    this.ctrl.audio_popover_tune_tab = tab;
+                    if this.ctrl.audio_popover_tune_tab != tab {
+                        this.ctrl.audio_popover_tune_tab = tab;
+                        this.ctrl.popover_tab_switch_seq =
+                            this.ctrl.popover_tab_switch_seq.wrapping_add(1);
+                    }
                     cx.notify();
                 }),
             ))

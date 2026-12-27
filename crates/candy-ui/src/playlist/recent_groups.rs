@@ -4,7 +4,7 @@ use crate::app_shell::PlayerShell;
 use crate::components::scrollbar::with_vertical_scrollbar;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use std::path::PathBuf;
 
@@ -74,6 +74,7 @@ pub fn render_recent_groups(
                     .justify_between()
                     .cursor_pointer()
                     .hover(|s| s.bg(tokens.control_fill))
+                    .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {

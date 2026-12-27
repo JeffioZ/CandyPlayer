@@ -4,7 +4,7 @@
 use crate::theme::tokens::ThemeTokens;
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 pub fn popover_labeled_row(
@@ -57,7 +57,17 @@ pub fn popover_dashed_add_btn(
         .text_size(px(12.0))
         .text_color(tokens.fg_secondary)
         .cursor_pointer()
-        .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
+        .hover(|s| {
+            s.bg(tokens.control_hover)
+                .border_color(tokens.border_control_hover)
+                .text_color(tokens.fg_primary)
+        })
+        .active(|s| {
+            s.bg(tokens.control_pressed)
+                .border_color(tokens.border_control_pressed)
+                .shadow(crate::components::motion::pressed_inset_shadow())
+                .pt(px(2.5))
+        })
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label.into())
         .into_any_element()

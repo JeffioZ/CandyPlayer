@@ -11,10 +11,11 @@ use crate::controller::ActivePopover;
 use crate::overlays::sub_tune_pane::{
     dashed_add_btn, render_audio_lyrics_popover, render_sub_style_tune_tab, sub_row,
 };
+use gpui::StatefulInteractiveElement as _;
 use candy_core::state::{MediaKind, SubtitleTrackKind};
 use gpui::{
-    AnyElement, Context, InteractiveElement, MouseButton, ParentElement, SharedString, Styled, div,
-    px, rgba,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    Styled, div, px, rgba,
 };
 
 pub fn render_sub_popover(
@@ -80,6 +81,7 @@ pub fn render_sub_popover(
                     })
                     .cursor_pointer()
                     .hover(|s| s.bg(tokens.control_fill))
+                    .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -126,6 +128,7 @@ pub fn render_sub_popover(
                     .gap(px(8.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(tokens.control_fill))
+                    .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -184,57 +187,62 @@ pub fn render_sub_popover(
         let scroll_list =
             with_vertical_scrollbar("sub-trk-scrollbar", list, &ctrl.scrolls.sub_tracks, ctrl, cx);
 
-        animate_pane_reveal(
-            "sub-pane-tracks",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(scroll_list)
-                .child(sub_row(
-                    "第二字幕",
+        let pane = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(scroll_list)
+            .child(sub_row(
+                "第二字幕",
+                ctrl.snapshot.sub_tracks.len() < 2,
+                secondary_button(
+                    "sub-sec-cycle",
+                    sec_label,
+                    tokens,
+                    ctrl.snapshot.secondary_sub_id.is_some(),
                     ctrl.snapshot.sub_tracks.len() < 2,
-                    secondary_button(
-                        "sub-sec-cycle",
-                        sec_label,
-                        tokens,
-                        ctrl.snapshot.secondary_sub_id.is_some(),
-                        ctrl.snapshot.sub_tracks.len() < 2,
-                        cx.listener(|this, _, _, cx| {
-                            let candidates: Vec<i64> = this
-                                .ctrl
-                                .snapshot
-                                .sub_tracks
-                                .iter()
-                                .map(|t| t.id)
-                                .filter(|&id| Some(id) != this.ctrl.snapshot.active_sub_id)
-                                .collect();
-                            let next_sec = match this.ctrl.snapshot.secondary_sub_id {
-                                None => candidates.first().copied(),
-                                Some(cur) => candidates
-                                    .iter()
-                                    .position(|&x| x == cur)
-                                    .and_then(|i| candidates.get(i + 1).copied()),
-                            };
-                            this.ctrl.snapshot.secondary_sub_id = next_sec;
-                            let _ = this
-                                .ctrl
-                                .engine
-                                .select_subtitles(this.ctrl.snapshot.active_sub_id, next_sec);
-                            cx.notify();
-                        }),
-                    ),
-                    tokens,
-                ))
-                .child(dashed_add_btn(
-                    "sub-add-ext-btn",
-                    "+ 添加字幕",
-                    tokens,
                     cx.listener(|this, _, _, cx| {
-                        this.load_external_subtitle_async(cx);
+                        let candidates: Vec<i64> = this
+                            .ctrl
+                            .snapshot
+                            .sub_tracks
+                            .iter()
+                            .map(|t| t.id)
+                            .filter(|&id| Some(id) != this.ctrl.snapshot.active_sub_id)
+                            .collect();
+                        let next_sec = match this.ctrl.snapshot.secondary_sub_id {
+                            None => candidates.first().copied(),
+                            Some(cur) => candidates
+                                .iter()
+                                .position(|&x| x == cur)
+                                .and_then(|i| candidates.get(i + 1).copied()),
+                        };
+                        this.ctrl.snapshot.secondary_sub_id = next_sec;
+                        let _ = this
+                            .ctrl
+                            .engine
+                            .select_subtitles(this.ctrl.snapshot.active_sub_id, next_sec);
+                        cx.notify();
                     }),
-                )),
-        )
+                ),
+                tokens,
+            ))
+            .child(dashed_add_btn(
+                "sub-add-ext-btn",
+                "+ 添加字幕",
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.load_external_subtitle_async(cx);
+                }),
+            ));
+        if ctrl.popover_tab_switch_seq > 0 {
+            animate_pane_reveal(
+                SharedString::from(format!("sub-pane-tracks-{}", ctrl.popover_tab_switch_seq)),
+                pane,
+            )
+        } else {
+            pane.into_any_element()
+        }
     } else {
         render_sub_style_tune_tab(shell, max_body_h, active_kind, cx)
     };
@@ -265,7 +273,11 @@ pub fn render_sub_popover(
                 tune_tab,
                 tokens,
                 cx.listener(|this, &tab, _, cx| {
-                    this.ctrl.sub_popover_tune_tab = tab;
+                    if this.ctrl.sub_popover_tune_tab != tab {
+                        this.ctrl.sub_popover_tune_tab = tab;
+                        this.ctrl.popover_tab_switch_seq =
+                            this.ctrl.popover_tab_switch_seq.wrapping_add(1);
+                    }
                     cx.notify();
                 }),
             ))

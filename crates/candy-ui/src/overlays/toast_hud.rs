@@ -2,7 +2,7 @@
 //! + Top-Center `2.0x 长按加速中` hold-to-speed capsule.
 
 use crate::app_shell::PlayerShell;
-use crate::components::motion::soft_chrome_spring;
+use crate::components::motion::{is_reduced_motion, motion_duration, snappy_spring, soft_chrome_spring};
 use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::HudKind;
 use candy_core::state::OsdStyle;
@@ -10,7 +10,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, SharedString, Styled,
     div, ease_out_quint, px, rgba,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
     let style = shell.ctrl.settings.playback.osd_style;
@@ -88,6 +88,7 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
         } else {
             tokens.accent_primary
         };
+        let target_ratio = ratio.clamp(0.0, 1.0);
         pill = pill.child(
             div()
                 .w(px(54.0))
@@ -95,15 +96,15 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
                 .rounded(px(999.0))
                 .bg(rgba(0xffffff26))
                 .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(ratio.clamp(0.0, 1.0)))
-                        .bg(fill_c),
-                ),
+                .child(div().h_full().bg(fill_c).with_spring(
+                    "status-hud-meter-spring",
+                    snappy_spring(target_ratio),
+                    |el, r| el.w(gpui::relative(r.clamp(0.0, 1.0))),
+                )),
         );
     }
 
+    let reduced = is_reduced_motion();
     let anim_id = SharedString::from(if is_exiting {
         format!("status-hud-out-{}", toast.seq)
     } else {
@@ -111,13 +112,15 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
     });
     let animated_pill = pill.with_animation(
         anim_id,
-        Animation::new(Duration::from_millis(if is_exiting { 175 } else { 170 }))
+        Animation::new(motion_duration(if is_exiting { 175 } else { 170 }))
             .with_easing(ease_out_quint()),
         move |el, t| {
             if is_exiting {
-                el.opacity((1.0 - t).max(0.0)).mt(px(-4.0 * t))
+                let dy = if reduced { 0.0 } else { -4.0 * t };
+                el.opacity((1.0 - t).max(0.0)).mt(px(dy))
             } else {
-                el.opacity(t).mt(px(-5.0 * (1.0 - t)))
+                let dy = if reduced { 0.0 } else { -5.0 * (1.0 - t) };
+                el.opacity(t).mt(px(dy))
             }
         },
     );
@@ -155,10 +158,10 @@ pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
         return None;
     };
     let tokens = shell.ctrl.tokens();
+    let reduced = is_reduced_motion();
     Some(
         div()
             .absolute()
-            .top(px(48.0))
             .left_0()
             .right_0()
             .flex()
@@ -182,13 +185,15 @@ pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
             )
             .with_animation(
                 if is_exiting { "hold-speed-exit" } else { "hold-speed-slide" },
-                Animation::new(Duration::from_millis(if is_exiting { 135 } else { 160 }))
+                Animation::new(motion_duration(if is_exiting { 135 } else { 160 }))
                     .with_easing(ease_out_quint()),
                 move |el, t| {
                     if is_exiting {
-                        el.opacity((1.0 - t).max(0.0)).top(px(58.0 - 6.0 * t))
+                        let y = if reduced { 58.0 } else { 58.0 - 6.0 * t };
+                        el.opacity((1.0 - t).max(0.0)).top(px(y))
                     } else {
-                        el.opacity(t).top(px(52.0 + 6.0 * t))
+                        let y = if reduced { 58.0 } else { 52.0 + 6.0 * t };
+                        el.opacity(t).top(px(y))
                     }
                 },
             )

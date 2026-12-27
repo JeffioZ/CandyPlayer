@@ -10,6 +10,7 @@ use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::ActivePopover;
 use candy_core::config::settings::OpenWindowBehavior;
 use candy_core::state::{AspectRatio, EphemeralVideoTuning, FitMode, MediaKind, VideoMode};
+use gpui::StatefulInteractiveElement as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, Window, div, px, rgba,
@@ -453,6 +454,12 @@ fn transform_btn(
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(tokens.control_hover))
+        .active(|s| {
+            s.bg(tokens.control_pressed)
+                .border_color(tokens.border_control_pressed)
+                .shadow(crate::components::motion::pressed_inset_shadow())
+                .pt(px(2.5))
+        })
         .on_mouse_down(MouseButton::Left, on_click)
         .child(render_icon(
             icon,

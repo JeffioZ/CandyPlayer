@@ -9,10 +9,9 @@ use crate::settings::{settings_group, settings_row, settings_row_with_hint};
 use candy_core::associations::{AssocCategory, ExtensionMediaRole, FORMAT_CATALOG};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, Styled, div, ease_out_quint,
-    prelude::FluentBuilder as _, px, rgba,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    ease_out_quint, prelude::FluentBuilder as _, px, rgba,
 };
-use std::time::Duration;
 
 const CATEGORIES: &[AssocCategory] = &[
     AssocCategory::MainVideo,
@@ -225,18 +224,19 @@ pub fn render_tab_assoc(
                     .w_full()
                     .px(px(14.0))
                     .py(px(10.0))
-                    .when(is_open, |d| {
+                    .when(body_visible, |d| {
                         d.rounded_tl(px(11.0))
                             .rounded_tr(px(11.0))
                             .border_b_1()
                             .border_color(tokens.border_subtle)
                     })
-                    .when(!is_open, |d| d.rounded(px(11.0)))
+                    .when(!body_visible, |d| d.rounded(px(11.0)))
                     .flex()
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
                     .hover(|s| s.bg(tokens.control_fill))
+                    .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -276,15 +276,27 @@ pub fn render_tab_assoc(
                                     .child(format!("{cat_sel} / {}", cat_entries.len())),
                             ),
                     )
-                    .child(render_icon(
-                        if is_open {
-                            IconKind::ChevronUp
-                        } else {
-                            IconKind::ChevronDown
-                        },
-                        13.0,
-                        tokens.fg_muted,
-                    )),
+                    .child(
+                        gpui::svg()
+                            .data(crate::components::svg_icon::icon_svg_bytes(
+                                IconKind::ChevronDown,
+                            ))
+                            .size(px(13.0))
+                            .text_color(tokens.fg_muted)
+                            .with_spring(
+                                SharedString::from(format!("assoc-chev-rot-{cat_idx}")),
+                                crate::components::motion::snappy_spring(if is_open {
+                                    std::f32::consts::PI
+                                } else {
+                                    0.0
+                                }),
+                                |el, rad| {
+                                    el.with_transformation(gpui::Transformation::rotate(
+                                        gpui::radians(rad),
+                                    ))
+                                },
+                            ),
+                    ),
             );
 
         if body_visible {
@@ -388,7 +400,8 @@ pub fn render_tab_assoc(
                     .child(chips)
                     .with_animation(
                         anim_id,
-                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        Animation::new(crate::components::motion::motion_duration(180))
+                            .with_easing(ease_out_quint()),
                         move |el, t| {
                             let k = if is_closing { (1.0 - t).max(0.0) } else { t };
                             el.max_h(px(target_h * k)).opacity(k)

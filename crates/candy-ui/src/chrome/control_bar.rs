@@ -33,12 +33,14 @@ pub fn with_tip(
         .id(gpui::SharedString::from(format!("tip-wrap-{id}")))
         .relative()
         .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+            this.ctrl.tooltip_ready_at = None;
             if this.ctrl.hovered_tooltip.is_some() {
                 this.ctrl.hovered_tooltip = None;
                 cx.notify();
             }
         }))
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            let now = std::time::Instant::now();
             if *hovered {
                 let (ax, ay) = if let Some(b) = read.get() {
                     let cx_pos = f32::from(b.origin.x) + f32::from(b.size.width) * 0.5;
@@ -56,8 +58,21 @@ pub fn with_tip(
                     .hovered_tooltip
                     .as_ref()
                     .is_some_and(|t| t.anchor_id.as_ref() == id);
+                let warm_handoff = this.ctrl.hovered_tooltip.is_some()
+                    || this
+                        .ctrl
+                        .tooltip_last_visible_at
+                        .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(350));
                 if !is_same {
                     this.ctrl.tooltip_seq = this.ctrl.tooltip_seq.wrapping_add(1);
+                    if warm_handoff {
+                        this.ctrl.tooltip_ready_at = None;
+                        this.ctrl.tooltip_last_visible_at = Some(now);
+                    } else {
+                        // 160ms hover-intent delay prevents flashing tips while sweeping across toolbar.
+                        this.ctrl.tooltip_ready_at =
+                            Some(now + std::time::Duration::from_millis(160));
+                    }
                 }
                 this.ctrl.hovered_tooltip = Some(ActiveTooltip {
                     label: label.clone(),
@@ -74,6 +89,10 @@ pub fn with_tip(
                 .as_ref()
                 .is_some_and(|t| t.anchor_id.as_ref() == id)
             {
+                if this.ctrl.tooltip_ready_at.is_none() {
+                    this.ctrl.tooltip_last_visible_at = Some(now);
+                }
+                this.ctrl.tooltip_ready_at = None;
                 this.ctrl.hovered_tooltip = None;
             }
             cx.notify();
@@ -123,21 +142,23 @@ pub fn render_control_bar(
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(tokens.accent_primary_hover))
-        .active(|s| s.bg(tokens.accent_primary_active))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                if this.ctrl.snapshot.media_path.is_none() {
-                    if !this.ctrl.resume_last_played_media() {
-                        this.open_files_async(cx);
-                    }
-                } else {
-                    this.ctrl.toggle_play_pause();
+        .active(|s| {
+            s.bg(tokens.accent_primary_active)
+                .shadow(crate::components::motion::pressed_inset_shadow())
+                .pt(px(2.5))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            if this.ctrl.snapshot.media_path.is_none() {
+                if !this.ctrl.resume_last_played_media() {
+                    this.open_files_async(cx);
                 }
-                cx.notify();
-            }),
-        )
+            } else {
+                this.ctrl.toggle_play_pause();
+            }
+            cx.notify();
+        }))
         .child(render_icon(play_icon, 15.0, tokens.fg_inverse));
 
     let tip_prev = ctrl.i18n.tr("tip_prev").to_string();
@@ -267,6 +288,8 @@ pub fn render_control_bar(
         .h(px(32.0))
         .px(px(9.0))
         .rounded(px(8.0))
+        .border_1()
+        .border_color(rgba(0x00000000))
         .bg(if speed_active {
             tokens.pin_active_bg
         } else {
@@ -296,15 +319,18 @@ pub fn render_control_bar(
                     s.bg(tokens.icon_hover).text_color(tokens.fg_icon_hover)
                 }
             })
-            .active(|s| s.bg(tokens.control_hover))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ctrl.toggle_popover(ActivePopover::Speed);
-                    cx.notify();
-                }),
-            );
+            .active(|s| {
+                s.bg(tokens.icon_pressed)
+                    .border_color(tokens.border_control_pressed)
+                    .shadow(crate::components::motion::pressed_inset_shadow())
+                    .pt(px(2.5))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.ctrl.toggle_popover(ActivePopover::Speed);
+                cx.notify();
+            }));
     }
 
     let mut right_cluster = div().flex().items_center().gap(px(4.0)).child(with_tip(
@@ -543,7 +569,7 @@ fn tagged_icon_btn(
     is_active: bool,
     disabled: bool,
     tokens: crate::theme::tokens::ThemeTokens,
-    on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let fg = if is_active {
         tokens.accent_primary_hover
@@ -557,6 +583,8 @@ fn tagged_icon_btn(
         .h(px(32.0))
         .px(px(8.0))
         .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(rgba(0x00000000))
         .bg(if is_active {
             tokens.pin_active_bg
         } else {
@@ -587,8 +615,14 @@ fn tagged_icon_btn(
         el = el
             .cursor_pointer()
             .hover(|s| s.bg(tokens.icon_hover))
-            .active(|s| s.bg(tokens.control_hover))
-            .on_mouse_down(MouseButton::Left, on_click);
+            .active(|s| {
+                s.bg(tokens.icon_pressed)
+                    .border_color(tokens.border_control_pressed)
+                    .shadow(crate::components::motion::pressed_inset_shadow())
+                    .pt(px(2.5))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_click);
     }
     el.into_any_element()
 }

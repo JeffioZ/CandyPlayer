@@ -3,7 +3,7 @@
 use crate::app_shell::PlayerShell;
 use crate::child_window::ChildWindowKind;
 use crate::components::button::icon_button;
-use crate::components::motion::animate_pane_reveal;
+use crate::components::motion::{animate_pane_reveal, snappy_spring};
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::SettingsTab;
@@ -13,8 +13,9 @@ use crate::settings::{
     tab_playback::render_tab_playback,
 };
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, WindowControlArea, div, px, rgba,
+    AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, WindowControlArea, div, px,
+    rgba,
 };
 
 pub fn render_settings_window_content(
@@ -49,20 +50,31 @@ pub fn render_settings_window_content(
         .flex_col()
         .justify_between();
 
-    let mut nav_col = div()
+    let active_idx = nav_items
+        .iter()
+        .position(|&(tab, _, _)| tab == cur_tab)
+        .unwrap_or(0);
+    // Stride = 36px item height + 4px gap = 40px; full rounded pill (zero one-sided border per craft-floor).
+    let mut nav_list = div()
+        .relative()
         .flex()
         .flex_col()
         .gap(px(4.0))
         .child(
             div()
-                .window_control_area(WindowControlArea::Drag)
-                .mb(px(10.0))
-                .px(px(10.0))
-                .py(px(2.0))
-                .text_size(px(14.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(tokens.fg_primary)
-                .child(ctrl.i18n.tr("settings_title").to_string()),
+                .absolute()
+                .left_0()
+                .right_0()
+                .h(px(36.0))
+                .rounded(px(9.0))
+                .border_1()
+                .border_color(tokens.selected_row_border)
+                .bg(tokens.selected_row_bg)
+                .with_spring(
+                    "settings-nav-active-pill",
+                    snappy_spring((active_idx as f32) * 40.0),
+                    |el, y| el.top(px(y)),
+                ),
         );
 
     for (idx, &(tab, icon, label)) in nav_items.iter().enumerate() {
@@ -73,18 +85,15 @@ pub fn render_settings_window_content(
         } else {
             tokens.fg_secondary
         };
-        nav_col = nav_col.child(
+        nav_list = nav_list.child(
             div()
                 .id(id)
+                .relative()
                 .w_full()
                 .h(px(36.0))
                 .px(px(11.0))
                 .rounded(px(9.0))
-                .bg(if active {
-                    tokens.selected_row_bg
-                } else {
-                    rgba(0x00000000)
-                })
+                .bg(rgba(0x00000000))
                 .flex()
                 .items_center()
                 .gap(px(9.0))
@@ -103,10 +112,21 @@ pub fn render_settings_window_content(
                         s.bg(tokens.control_fill).text_color(tokens.fg_primary)
                     }
                 })
+                .active(|s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(tokens.row_pressed)
+                    }
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
-                        this.ctrl.settings_tab = tab;
+                        if this.ctrl.settings_tab != tab {
+                            this.ctrl.settings_tab = tab;
+                            this.ctrl.settings_tab_seq =
+                                this.ctrl.settings_tab_seq.wrapping_add(1);
+                        }
                         this.ctrl.lang_dropdown_open = false;
                         this.ctrl.recording_hotkey_action = None;
                         if tab == SettingsTab::Advanced {
@@ -120,6 +140,22 @@ pub fn render_settings_window_content(
                 .child(label.to_string()),
         );
     }
+
+    let nav_col = div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .window_control_area(WindowControlArea::Drag)
+                .mb(px(10.0))
+                .px(px(10.0))
+                .py(px(2.0))
+                .text_size(px(14.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(tokens.fg_primary)
+                .child(ctrl.i18n.tr("settings_title").to_string()),
+        )
+        .child(nav_list);
 
     let ver = env!("CARGO_PKG_VERSION");
     let mode_tag = if ctrl.paths.is_portable {
@@ -239,10 +275,21 @@ pub fn render_settings_window_content(
                         .min_w(px(0.0))
                         .px(px(20.0))
                         .pb(px(22.0))
-                        .child(animate_pane_reveal(
-                            SharedString::from(format!("settings-pane-{}", cur_tab as usize)),
-                            div().w_full().min_w(px(0.0)).child(pane_body),
-                        )),
+                        .child(if ctrl.settings_tab_seq > 0 {
+                            animate_pane_reveal(
+                                SharedString::from(format!(
+                                    "settings-pane-{}-{}",
+                                    cur_tab as usize, ctrl.settings_tab_seq
+                                )),
+                                div().w_full().min_w(px(0.0)).child(pane_body),
+                            )
+                        } else {
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .child(pane_body)
+                                .into_any_element()
+                        }),
                     &ctrl.scrolls.settings,
                     ctrl,
                     cx,

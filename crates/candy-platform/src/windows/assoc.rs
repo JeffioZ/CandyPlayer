@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use std::env;
 use std::path::Path;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
@@ -169,22 +170,33 @@ pub fn set_hkcu_explorer_context_menu(enabled: bool) -> Result<()> {
     Ok(())
 }
 
+/// Launch a Windows protocol URI (`ms-settings:`, `ms-windows-store:`) on a detached STA thread.
+/// Calling `ShellExecuteW` synchronously on the GPUI UI thread for UWP/modern protocol URIs pumps
+/// COM/RPC messages re-entrantly into GPUI's `wnd_proc` while `App` is mutably borrowed, causing an
+/// immediate freeze + `RefCell` abort crash.
 fn shell_open_uri(uri: &str) -> Result<()> {
-    let op: Vec<u16> = "open\0".encode_utf16().collect();
-    let target: Vec<u16> = format!("{uri}\0").encode_utf16().collect();
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(op.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
-        anyhow::bail!("ShellExecuteW failed for {uri} (code={})", res.0 as isize);
-    }
+    let uri_owned = uri.to_string();
+    std::thread::Builder::new()
+        .name("candy-shell-open".into())
+        .spawn(move || {
+            let op: Vec<u16> = "open\0".encode_utf16().collect();
+            let target: Vec<u16> = format!("{uri_owned}\0").encode_utf16().collect();
+            unsafe {
+                let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let _ = ShellExecuteW(
+                    None,
+                    PCWSTR(op.as_ptr()),
+                    PCWSTR(target.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                );
+                if hr.is_ok() {
+                    CoUninitialize();
+                }
+            }
+        })
+        .context("failed to spawn shell-open thread")?;
     Ok(())
 }
 

@@ -200,7 +200,8 @@ pub fn render_thumb_row(
             } else {
                 s.bg(tokens.control_fill)
             }
-        });
+        })
+        .active(|s| s.bg(tokens.row_pressed));
 
     if let Some(full_tip) = overflow_tip {
         let anchor_id = tip_anchor.clone();

@@ -1,11 +1,11 @@
 //! Right-Top (`top: 58px; right: 22px`) unified Cinema Format Certification OSD (`VISION | ATMOS` joint Double-D lockup).
 
 use crate::app_shell::PlayerShell;
-use crate::components::motion::elevated_popover_shadow;
+use crate::components::motion::{elevated_popover_shadow, is_reduced_motion, motion_duration};
 use crate::components::svg_icon::{IconKind, render_icon};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled, div,
-    ease_out_quint, px,
+    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, SharedString, Styled,
+    div, ease_out_quint, linear_color_stop, linear_gradient, px, rgba,
 };
 use std::time::{Duration, Instant};
 
@@ -51,11 +51,12 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
 
     let mut plaque = div()
         .absolute()
-        .top(px(48.0))
+        .top(px(58.0))
         .right(px(22.0))
         .h(px(48.0))
         .px(px(14.0))
         .rounded(px(12.0))
+        .overflow_hidden()
         .border_1()
         .border_color(tokens.border_osd)
         .bg(tokens.l_osd_badge)
@@ -98,18 +99,61 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
         }
     }
 
+    let reduced = is_reduced_motion();
+    let seq = shell.ctrl.format_osd_seq;
+    // Single-pass 110deg symmetric feathered sheen sweep (DESIGN.md Section 五; skipped under Reduced Motion).
+    // Two adjacent 2-stop gradients (`0 -> peak -> 0`) avoid the hard trailing edge of a single 2-stop gradient.
+    if !reduced && !is_exiting {
+        plaque = plaque.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(72.0))
+                .flex()
+                .child(div().w(px(36.0)).h_full().bg(linear_gradient(
+                    110.0,
+                    linear_color_stop(rgba(0xffffff00), 0.0),
+                    linear_color_stop(rgba(0xffffff22), 1.0),
+                )))
+                .child(div().w(px(36.0)).h_full().bg(linear_gradient(
+                    110.0,
+                    linear_color_stop(rgba(0xffffff22), 0.0),
+                    linear_color_stop(rgba(0xffffff00), 1.0),
+                )))
+                .with_animation(
+                    SharedString::from(format!("format-osd-sheen-{seq}")),
+                    Animation::new(Duration::from_millis(1150)).with_easing(ease_out_quint()),
+                    |el, t| {
+                        let alpha = if t < 0.85 {
+                            (t * std::f32::consts::PI).sin().max(0.0)
+                        } else {
+                            0.0
+                        };
+                        el.left(px(-80.0 + 360.0 * t)).opacity(alpha)
+                    },
+                ),
+        );
+    }
+
     Some(
         plaque
             .shadow(elevated_popover_shadow())
             .with_animation(
-                if is_exiting { "format-osd-exit" } else { "format-osd-slide" },
-                Animation::new(Duration::from_millis(if is_exiting { 230 } else { 420 }))
+                SharedString::from(if is_exiting {
+                    format!("format-osd-exit-{seq}")
+                } else {
+                    format!("format-osd-slide-{seq}")
+                }),
+                Animation::new(motion_duration(if is_exiting { 230 } else { 420 }))
                     .with_easing(ease_out_quint()),
                 move |el, t| {
                     if is_exiting {
-                        el.opacity((1.0 - t).max(0.0)).right(px(22.0 - 14.0 * t))
+                        let rx = if reduced { 22.0 } else { 22.0 - 14.0 * t };
+                        el.opacity((1.0 - t).max(0.0)).right(px(rx))
                     } else {
-                        el.opacity(t).right(px(4.0 + 18.0 * t))
+                        let rx = if reduced { 22.0 } else { 4.0 + 18.0 * t };
+                        el.opacity(t).right(px(rx))
                     }
                 },
             )

@@ -1,8 +1,9 @@
 //! Shared Mineral Cobalt vector arc Spinner (`13px / 22px / 26px`) & `>= 420ms` anti-flicker loading latch.
 
+use crate::components::motion::is_reduced_motion;
 use crate::theme::tokens::ThemeTokens;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled,
+    Animation, AnimationExt as _, AnyElement, ElementId, IntoElement, ParentElement, Styled,
     Transformation, div, px, radians, svg,
 };
 use std::time::{Duration, Instant};
@@ -28,22 +29,42 @@ impl SpinnerSize {
 
 const SPINNER_ARC_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none"><circle cx="14" cy="14" r="10.5" stroke="currentColor" stroke-opacity="0.20" stroke-width="2.5"/><path d="M14 3.5A10.5 10.5 0 0 1 24.5 14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>"#;
 
-pub fn spinner_arc(size: SpinnerSize, tokens: ThemeTokens) -> AnyElement {
+pub fn spinner_arc(
+    id: impl Into<ElementId>,
+    size: SpinnerSize,
+    tokens: ThemeTokens,
+) -> AnyElement {
     let s = size.px();
+    let icon = svg()
+        .data(SPINNER_ARC_SVG)
+        .size(px(s))
+        .text_color(tokens.accent_primary);
+    let animated = if is_reduced_motion() {
+        icon.with_animation(
+            id,
+            Animation::new(Duration::from_millis(1800)).repeat(),
+            |el, delta| {
+                let wave = 0.5 - 0.5 * (delta * std::f32::consts::TAU).cos();
+                el.opacity(0.42 + 0.58 * wave)
+            },
+        )
+        .into_any_element()
+    } else {
+        icon.with_animation(
+            id,
+            Animation::new(Duration::from_millis(820)).repeat(),
+            |el, delta| {
+                el.with_transformation(Transformation::rotate(radians(
+                    delta * std::f32::consts::TAU,
+                )))
+            },
+        )
+        .into_any_element()
+    };
     div()
         .w(px(s))
         .h(px(s))
-        .child(
-            svg()
-                .data(SPINNER_ARC_SVG)
-                .size(px(s))
-                .text_color(tokens.accent_primary)
-                .with_animation(
-                    "candy-spinner-rotate",
-                    Animation::new(Duration::from_millis(820)).repeat(),
-                    |el, delta| el.with_transformation(Transformation::rotate(radians(delta * std::f32::consts::TAU))),
-                ),
-        )
+        .child(animated)
         .into_any_element()
 }
 
