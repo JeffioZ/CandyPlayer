@@ -187,12 +187,12 @@ pub fn animate_card_drop_state(
         .into_any_element()
 }
 
-/// Sub-tab content `paneReveal` (`160ms ease_out_quint` cross-fade while outer card stays stationary).
+/// Sub-tab content `paneReveal` (`175ms ease_out_quint` cross-fade + subtle `4px` settle while outer card stays stationary).
 pub fn animate_pane_reveal(anim_id: impl Into<ElementId>, el: Div) -> AnyElement {
     el.with_animation(
         anim_id,
-        Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-        |d, t| d.opacity(t),
+        Animation::new(Duration::from_millis(175)).with_easing(ease_out_quint()),
+        |d, t| d.opacity(t).mt(px(4.0 * (1.0 - t))),
     )
     .into_any_element()
 }

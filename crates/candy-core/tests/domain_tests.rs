@@ -262,3 +262,25 @@ fn window_sizing_three_modes_preserve_zero_black_bars_and_clamp_oversized_4k_8k(
     let (s20_w, s20_h, c20) = compute_manual_scaled_client_px(2.0, 3840, 2160, 3836, 2076, 1.5);
     assert!(c20 && ((s20_w as f64 / s20_h as f64) - (16.0 / 9.0)).abs() < 0.01);
 }
+
+#[test]
+fn adaptive_default_window_size_scales_cleanly_across_resolutions_and_dpi() {
+    use candy_core::config::settings::compute_default_window_logical_size;
+
+    let cases = [
+        // (name, work_w, work_h, expected_w, expected_h)
+        ("1366x768@100%", 1366.0, 728.0, 896.0, 504.0),
+        ("1080p@150%", 1280.0, 680.0, 896.0, 504.0),
+        ("1080p@125%", 1536.0, 824.0, 928.0, 522.0),
+        ("1080p@100%", 1920.0, 1032.0, 1184.0, 666.0),
+        ("2K/4K@150%", 2560.0, 1392.0, 1440.0, 810.0),
+        ("4K@100%", 3840.0, 2112.0, 1440.0, 810.0),
+        ("Portrait 1080x1920", 1080.0, 1872.0, 864.0, 486.0),
+    ];
+    for (name, ww, wh, ew, eh) in cases {
+        let (w, h) = compute_default_window_logical_size(ww, wh);
+        assert_eq!((w, h), (ew, eh), "mismatch for {name}");
+        assert!(((w / h) - (16.0 / 9.0)).abs() < 0.001, "16:9 violated for {name}");
+        assert!(w <= ww * 0.81 && h <= wh * 0.83, "overflowed work area for {name}");
+    }
+}

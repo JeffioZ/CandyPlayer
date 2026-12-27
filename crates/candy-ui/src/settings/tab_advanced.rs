@@ -163,16 +163,35 @@ pub fn render_tab_advanced(
                             .factory_reset_confirm_until
                             .is_some_and(|u| now < u)
                         {
+                            let had_ctx_menu = this.ctrl.settings.associations.explorer_context_menu;
                             this.ctrl.factory_reset_confirm_until = None;
                             this.ctrl.settings = Settings::default();
-                            this.ctrl.i18n =
-                                crate::theme::loader::I18nDict::load(this.ctrl.settings.general.language);
+                            this.ctrl.i18n = crate::theme::loader::I18nDict::load(
+                                this.ctrl.settings.general.language,
+                            );
                             this.ctrl.keymaps.reset_all();
+                            this.ctrl.after_play_action = candy_core::state::AfterPlayAction::None;
+                            this.ctrl.sleep_timer_deadline = None;
+                            this.ctrl.lang_dropdown_open = false;
+                            this.ctrl.recording_hotkey_action = None;
+                            this.ctrl.hotkey_conflict_notice = None;
                             this.ctrl.logger.set_enabled(false);
+                            this.sync_host_pin_state();
+                            #[cfg(target_os = "windows")]
+                            candy_platform::windows::video_host::DualLayerHdrHost::set_edge_snap(
+                                this.ctrl.settings.general.edge_snap,
+                            );
+                            if had_ctx_menu {
+                                let _ = this.ctrl.platform.set_explorer_context_menu(false);
+                            }
                             let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
                             let _ = this.ctrl.keymaps.save_atomic(&this.ctrl.paths.keymaps_toml);
                             this.ctrl.apply_engine_smart_policy();
-                            this.ctrl.show_hud("已恢复全部默认设置", None, false);
+                            this.ctrl.show_hud(
+                                "已恢复默认设置（播放列表与观看进度已保留）",
+                                None,
+                                false,
+                            );
                         } else {
                             this.ctrl.factory_reset_confirm_until =
                                 Some(now + Duration::from_secs(3));

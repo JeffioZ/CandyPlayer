@@ -1,30 +1,33 @@
-//! AirPlay 3-inspired Magnetic Translucent Mini Music Bar (`492x64px` main capsule + optional top lyrics dock + bottom mini queue).
-//! Outer stage is 100% transparent (`rgba(0x00000000)`) and OS window shrinks tightly around the active capsules!
+//! Compact Floating Mini Music Capsule (`416px` wide, zero clipped shadow halo):
+//! 1px real-bounds scrubber, unified 1.5px stroke icons, slim lyrics dock, and collapsible mini queue.
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::icon_button;
-use crate::components::motion::elevated_popover_shadow;
 use crate::components::scrollbar::with_vertical_scrollbar;
-use crate::components::svg_icon::{IconKind, render_icon, render_vinyl_cover};
+use crate::components::media_cover::{CoverArtKind, render_default_cover};
+use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::format_timecode;
 use candy_core::audio_meta::cover::CoverSource;
 use candy_core::state::LoopMode;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, img, px, rgba,
+    AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ObjectFit, ParentElement, Pixels, SharedString, Styled, StyledImage as _,
+    canvas, div, img, px, rgba,
 };
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// Compute exact logical window `(width, height)` required for the currently active Mini Audio capsules.
 pub fn desired_mini_window_logical_size(lyrics_open: bool, playlist_open: bool) -> (f32, f32) {
-    let mut h = 76.0; // 64px main bar + 6px top/bottom breathing margin
+    let mut h = 58.0; // 54px main bar + 2px top/bottom inset
     if lyrics_open {
-        h += 66.0; // 58px 2-line lyrics dock + 8px gap
+        h += 50.0; // 44px slim lyrics dock + 6px gap
     }
     if playlist_open {
-        h += 188.0; // 180px mini tracklist dock + 8px gap
+        h += 178.0; // 172px mini tracklist dock + 6px gap
     }
-    (504.0, h)
+    (416.0, h)
 }
 
 pub fn render_mini_audio_bar(
@@ -50,37 +53,39 @@ pub fn render_mini_audio_bar(
                 .unwrap_or_default();
             Some((curr, next))
         })
-        .unwrap_or_else(|| ("纯享无损音乐模式 · 双击封面返回标准窗口".into(), String::new()));
+        .unwrap_or_else(|| ("暂无歌词".into(), String::new()));
 
-    // 100% transparent backdrop: ONLY the floating rounded glass capsules exist on screen!
+    // Zero outer box-shadow on capsules so Win32 transparent window never shows a clipped gray halo!
     let mut rig = div()
         .size_full()
         .bg(rgba(0x00000000))
-        .px(px(6.0))
-        .py(px(6.0))
+        .p(px(2.0))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(8.0));
+        .gap(px(6.0));
 
     if ctrl.mini_lyrics_dock_open {
+        let has_real_lyrics = ctrl
+            .current_lyrics
+            .as_ref()
+            .is_some_and(|d| !d.lines.is_empty());
         rig = rig.child(
             div()
                 .id("mini-lyrics-dock")
                 .w_full()
-                .h(px(58.0))
-                .px(px(16.0))
-                .rounded(px(14.0))
+                .h(px(44.0))
+                .px(px(14.0))
+                .rounded(px(12.0))
                 .border_1()
                 .border_color(tokens.border_glass)
-                .bg(rgba(0x12161ed8))
-                .shadow(elevated_popover_shadow())
+                .bg(tokens.l2_popover)
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(2.0))
+                .gap(px(1.0))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| {
@@ -91,16 +96,28 @@ pub fn render_mini_audio_bar(
                     div()
                         .max_w_full()
                         .overflow_hidden()
-                        .text_size(px(14.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(tokens.fg_primary)
-                        .child(curr_lyric.clone()),
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .font_weight(if has_real_lyrics {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .text_color(if has_real_lyrics {
+                            tokens.fg_primary
+                        } else {
+                            tokens.fg_muted
+                        })
+                        .child(curr_lyric),
                 )
                 .children((!next_lyric.is_empty()).then(|| {
                     div()
                         .max_w_full()
                         .overflow_hidden()
-                        .text_size(px(12.0))
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(10.5))
                         .text_color(tokens.fg_muted)
                         .child(next_lyric)
                 })),
@@ -122,13 +139,7 @@ pub fn render_mini_audio_bar(
         .current_audio_meta
         .as_ref()
         .and_then(|m| m.artist.clone())
-        .unwrap_or_else(|| {
-            if !ctrl.mini_lyrics_dock_open {
-                curr_lyric
-            } else {
-                "Lossless Audio".into()
-            }
-        });
+        .unwrap_or_else(|| "本地音频".into());
     let time_str = format!(
         "{} / {}",
         format_timecode(ctrl.snapshot.position_sec, false),
@@ -136,59 +147,109 @@ pub fn render_mini_audio_bar(
     );
 
     let cover_el = match &ctrl.current_cover {
-        CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => {
-            img(p.clone()).size_full().rounded(px(10.0)).into_any_element()
+        CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => img(p.clone())
+            .size_full()
+            .rounded(px(8.0))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        CoverSource::VinylVectorFallback => {
+            let kind = ctrl
+                .snapshot
+                .media_path
+                .as_deref()
+                .map(|p| CoverArtKind::from_path_and_kind(p, ctrl.snapshot.media_kind))
+                .unwrap_or(CoverArtKind::StandardAudio);
+            render_default_cover(kind, 7.0)
         }
-        CoverSource::VinylVectorFallback => render_vinyl_cover(30.0).into_any_element(),
     };
 
-    let mut progress_hits = div()
+    let scrub_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let capture_scrub = Rc::clone(&scrub_bounds);
+    let down_scrub = Rc::clone(&scrub_bounds);
+    let move_scrub = Rc::clone(&scrub_bounds);
+
+    let scrub_ratio = |x: Pixels, cell: &Rc<Cell<Option<Bounds<Pixels>>>>| -> Option<f32> {
+        let b = cell.get()?;
+        let w = f32::from(b.size.width).max(1.0);
+        Some(((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0))
+    };
+
+    let progress_scrubber = div()
+        .id("mini-progress-scrubber")
         .absolute()
-        .left(px(14.0))
-        .right(px(14.0))
+        .left(px(12.0))
+        .right(px(12.0))
         .bottom_0()
         .h(px(8.0))
-        .flex();
-    for i in 0..=24 {
-        let r = i as f32 / 24.0;
-        let seg_id = SharedString::from(format!("mini-prog-seg-{i}"));
-        progress_hits = progress_hits.child(
+        .flex()
+        .items_end()
+        .pb(px(2.0))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(r) = scrub_ratio(ev.position.x, &down_scrub) {
+                    let target = f64::from(r) * this.ctrl.snapshot.duration_sec;
+                    let _ = this.ctrl.engine.seek_absolute(target);
+                    this.ctrl.snapshot.position_sec = target;
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+            if ev.pressed_button == Some(MouseButton::Left)
+                && let Some(r) = scrub_ratio(ev.position.x, &move_scrub)
+            {
+                let target = f64::from(r) * this.ctrl.snapshot.duration_sec;
+                let _ = this.ctrl.engine.seek_absolute(target);
+                this.ctrl.snapshot.position_sec = target;
+                cx.notify();
+            }
+        }))
+        .child(
+            canvas(
+                move |b, _, _| {
+                    capture_scrub.set(Some(b));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
             div()
-                .id(seg_id)
-                .flex_1()
-                .h_full()
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let target = f64::from(r) * this.ctrl.snapshot.duration_sec;
-                        let _ = this.ctrl.engine.seek_absolute(target);
-                        this.ctrl.snapshot.position_sec = target;
-                        cx.notify();
-                    }),
+                .w_full()
+                .h(px(2.0))
+                .rounded(px(999.0))
+                .overflow_hidden()
+                .bg(rgba(0xffffff1a))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(progress))
+                        .rounded(px(999.0))
+                        .bg(tokens.accent_primary),
                 ),
         );
-    }
 
     let main_bar = div()
         .id("mini-audio-main-bar")
         .w_full()
-        .h(px(64.0))
-        .pl(px(10.0))
-        .pr(px(12.0))
+        .h(px(54.0))
+        .pl(px(9.0))
+        .pr(px(10.0))
         .pb(px(3.0))
-        .rounded(px(16.0))
+        .rounded(px(13.0))
         .border_1()
         .border_color(tokens.border_glass)
         .bg(tokens.l2_popover)
-        .shadow(elevated_popover_shadow())
         .relative()
         .overflow_hidden()
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(px(9.0))
         .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
             let dy = ev.delta.pixel_delta(px(20.0)).y;
             let step = if f32::from(dy) > 0.0 { 5 } else { -5 };
@@ -197,7 +258,7 @@ pub fn render_mini_audio_bar(
         }))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 if ev.click_count == 2 {
                     this.ctrl.pending_window_drag = None;
                     this.ctrl.snapshot.mini_audio_mode = false;
@@ -210,10 +271,10 @@ pub fn render_mini_audio_bar(
         )
         .child(
             div()
-                .id("mini-cover-restore")
-                .w(px(42.0))
-                .h(px(42.0))
-                .rounded(px(10.0))
+                .w(px(36.0))
+                .h(px(36.0))
+                .flex_shrink_0()
+                .rounded(px(8.0))
                 .border_1()
                 .border_color(tokens.border_subtle)
                 .bg(tokens.l0_stage)
@@ -221,15 +282,6 @@ pub fn render_mini_audio_bar(
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.ctrl.snapshot.mini_audio_mode = false;
-                        cx.notify();
-                    }),
-                )
                 .child(cover_el),
         )
         .child(
@@ -242,33 +294,13 @@ pub fn render_mini_audio_bar(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(13.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(tokens.fg_primary)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(rgba(0x4dd19d5c))
-                                .bg(rgba(0x4dd19d24))
-                                .text_size(px(10.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(tokens.accent_ok)
-                                .child(ctrl.snapshot.specs_anchor_label.clone()),
-                        ),
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(tokens.fg_primary)
+                        .child(title),
                 )
                 .child(
                     div()
@@ -282,13 +314,14 @@ pub fn render_mini_audio_bar(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(11.0))
+                                .text_size(px(10.5))
                                 .text_color(tokens.fg_secondary)
                                 .child(artist),
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .flex_shrink_0()
+                                .text_size(px(10.5))
                                 .text_color(tokens.fg_muted)
                                 .child(time_str),
                         ),
@@ -298,13 +331,13 @@ pub fn render_mini_audio_bar(
             div()
                 .flex()
                 .items_center()
-                .gap(px(3.0))
+                .gap(px(2.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(icon_button(
                     "mini-prev",
                     IconKind::Prev,
-                    26.0,
-                    13.0,
+                    24.0,
+                    12.0,
                     tokens,
                     false,
                     false,
@@ -316,8 +349,8 @@ pub fn render_mini_audio_bar(
                 .child(
                     div()
                         .id("mini-play")
-                        .w(px(30.0))
-                        .h(px(30.0))
+                        .w(px(28.0))
+                        .h(px(28.0))
                         .rounded(px(999.0))
                         .bg(tokens.accent_primary)
                         .flex()
@@ -338,15 +371,15 @@ pub fn render_mini_audio_bar(
                             } else {
                                 IconKind::Play
                             },
-                            13.0,
+                            12.0,
                             tokens.fg_inverse,
                         )),
                 )
                 .child(icon_button(
                     "mini-next",
                     IconKind::Next,
-                    26.0,
-                    13.0,
+                    24.0,
+                    12.0,
                     tokens,
                     false,
                     false,
@@ -355,65 +388,31 @@ pub fn render_mini_audio_bar(
                         cx.notify();
                     }),
                 ))
-                .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(tokens.border_subtle))
+                .child(
+                    div()
+                        .w(px(1.0))
+                        .h(px(12.0))
+                        .mx(px(2.0))
+                        .bg(tokens.border_subtle),
+                )
                 .child(icon_button(
-                    "mini-loop-btn",
-                    match ctrl.loop_mode {
-                        LoopMode::LoopPlaylist => IconKind::Repeat,
-                        LoopMode::LoopSingle => IconKind::RepeatOne,
-                        LoopMode::Shuffle => IconKind::Shuffle,
-                        _ => IconKind::ListOrdered,
-                    },
-                    26.0,
+                    "mini-lrc-toggle",
+                    IconKind::LyricsNote,
+                    24.0,
                     13.0,
                     tokens,
-                    ctrl.loop_mode != LoopMode::Sequential,
+                    ctrl.mini_lyrics_dock_open,
                     false,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.loop_mode = match this.ctrl.loop_mode {
-                            LoopMode::Sequential => LoopMode::LoopPlaylist,
-                            LoopMode::LoopPlaylist => LoopMode::LoopSingle,
-                            LoopMode::LoopSingle => LoopMode::Shuffle,
-                            _ => LoopMode::Sequential,
-                        };
+                        this.ctrl.mini_lyrics_dock_open = !this.ctrl.mini_lyrics_dock_open;
                         cx.notify();
                     }),
                 ))
-                .child(
-                    div()
-                        .id("mini-lrc-toggle")
-                        .px(px(7.0))
-                        .h(px(23.0))
-                        .rounded(px(6.0))
-                        .bg(if ctrl.mini_lyrics_dock_open {
-                            tokens.accent_primary
-                        } else {
-                            tokens.control_fill
-                        })
-                        .text_size(px(11.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(if ctrl.mini_lyrics_dock_open {
-                            tokens.fg_inverse
-                        } else {
-                            tokens.fg_secondary
-                        })
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.ctrl.mini_lyrics_dock_open = !this.ctrl.mini_lyrics_dock_open;
-                                cx.notify();
-                            }),
-                        )
-                        .child("词"),
-                )
                 .child(icon_button(
                     "mini-queue-toggle",
                     IconKind::Playlist,
-                    26.0,
-                    13.5,
+                    24.0,
+                    13.0,
                     tokens,
                     ctrl.mini_playlist_dock_open,
                     false,
@@ -424,8 +423,8 @@ pub fn render_mini_audio_bar(
                 ))
                 .child(icon_button(
                     "mini-restore-btn",
-                    IconKind::Maximize,
-                    26.0,
+                    IconKind::ExpandWindow,
+                    24.0,
                     12.5,
                     tokens,
                     false,
@@ -436,25 +435,7 @@ pub fn render_mini_audio_bar(
                     }),
                 )),
         )
-        .child(
-            div()
-                .absolute()
-                .left(px(14.0))
-                .right(px(14.0))
-                .bottom(px(2.0))
-                .h(px(2.5))
-                .rounded(px(999.0))
-                .overflow_hidden()
-                .bg(rgba(0xffffff1a))
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(progress))
-                        .rounded(px(999.0))
-                        .bg(tokens.accent_primary),
-                ),
-        )
-        .child(progress_hits);
+        .child(progress_scrubber);
 
     rig = rig.child(main_bar);
 
@@ -471,34 +452,138 @@ pub fn render_mini_audio_bar(
             .pr(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(3.0));
+            .gap(px(2.0));
 
         for (i, item) in ctrl.playlist_items.iter().enumerate() {
             let p = PathBuf::from(&item.path);
             let is_cur = item.path == active_path;
-            let row_bg = if is_cur { tokens.selected_row_bg } else { rgba(0x00000000) };
-            let row_fg = if is_cur { tokens.fg_primary } else { tokens.fg_secondary };
+            let row_bg = if is_cur {
+                tokens.selected_row_bg
+            } else {
+                rgba(0x00000000)
+            };
+            let row_fg = if is_cur {
+                tokens.fg_primary
+            } else {
+                tokens.fg_secondary
+            };
             list = list.child(
                 div()
                     .id(SharedString::from(format!("mini-pl-item-{i}")))
-                    .w_full().px(px(10.0)).py(px(5.5)).rounded(px(7.0))
-                    .bg(row_bg).text_size(px(12.0)).text_color(row_fg).cursor_pointer()
-                    .hover(|s| s.bg(tokens.control_fill).text_color(tokens.fg_primary))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                        this.ctrl.open_path(p.clone(), true);
-                        cx.notify();
-                    }))
-                    .child(item.title.clone()),
+                    .w_full()
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(row_bg)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.control_fill))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.ctrl.open_path(p.clone(), true);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .children(is_cur.then(|| {
+                                div()
+                                    .w(px(5.0))
+                                    .h(px(5.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(999.0))
+                                    .bg(tokens.accent_primary)
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(11.5))
+                                    .text_color(row_fg)
+                                    .child(item.title.clone()),
+                            ),
+                    )
+                    .children((item.duration_sec > 0.5).then(|| {
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .text_color(tokens.fg_muted)
+                            .child(format_timecode(item.duration_sec, false))
+                    })),
             );
         }
 
-        let scroll_list = with_vertical_scrollbar("mini-pl-scrollbar", list, &ctrl.scrolls.playlist_queue, cx);
+        let scroll_list = with_vertical_scrollbar(
+            "mini-pl-scrollbar",
+            list,
+            &ctrl.scrolls.playlist_queue,
+            cx,
+        );
         rig = rig.child(
             div()
-                .id("mini-playlist-dock").w_full().h(px(180.0)).p(px(10.0)).rounded(px(14.0))
-                .border_1().border_color(tokens.border_glass).bg(rgba(0x141821eb))
-                .shadow(elevated_popover_shadow())
-                .child(scroll_list),
+                .id("mini-playlist-dock")
+                .w_full()
+                .h(px(172.0))
+                .p(px(9.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(tokens.border_glass)
+                .bg(tokens.l2_popover)
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .px(px(4.0))
+                        .pb(px(4.0))
+                        .border_b_1()
+                        .border_color(tokens.border_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(tokens.fg_secondary)
+                                .child(format!("播放列表 · {} 项", ctrl.playlist_items.len())),
+                        )
+                        .child(icon_button(
+                            "mini-loop-btn",
+                            match ctrl.loop_mode {
+                                LoopMode::LoopPlaylist => IconKind::Repeat,
+                                LoopMode::LoopSingle => IconKind::RepeatOne,
+                                LoopMode::Shuffle => IconKind::Shuffle,
+                                _ => IconKind::ListOrdered,
+                            },
+                            22.0,
+                            12.5,
+                            tokens,
+                            ctrl.loop_mode != LoopMode::Sequential,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.ctrl.loop_mode = match this.ctrl.loop_mode {
+                                    LoopMode::Sequential => LoopMode::LoopPlaylist,
+                                    LoopMode::LoopPlaylist => LoopMode::LoopSingle,
+                                    LoopMode::LoopSingle => LoopMode::Shuffle,
+                                    _ => LoopMode::Sequential,
+                                };
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(div().flex_1().min_h(px(0.0)).child(scroll_list)),
         );
     }
 

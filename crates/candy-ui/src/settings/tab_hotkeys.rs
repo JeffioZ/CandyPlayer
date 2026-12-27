@@ -3,7 +3,7 @@
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
 use crate::components::pill_group::pill_group;
-use crate::settings::{settings_group, settings_row};
+use crate::settings::{settings_group, settings_row, settings_row_with_hint};
 use candy_core::config::keymaps::KeymapPreset;
 use candy_core::config::settings::{MouseClickAction, MouseWheelAction};
 use gpui::{
@@ -120,9 +120,9 @@ pub fn render_tab_hotkeys(
 
     let preset_group = settings_group(
         i18n.tr("set_grp_keymap"),
-        vec![settings_row(
+        vec![settings_row_with_hint(
             i18n.tr("set_keymap_base"),
-            false,
+            "点击下方任意键位即可重新录制，按退格键清空单项绑定",
             div()
                 .flex()
                 .items_center()
@@ -179,9 +179,9 @@ pub fn render_tab_hotkeys(
 
         let rec_btn = div()
             .id(btn_id)
-            .h(px(26.0))
-            .px(px(10.0))
-            .rounded(px(7.0))
+            .h(px(30.0))
+            .px(px(11.0))
+            .rounded(px(8.0))
             .border_1()
             .border_color(if is_recording {
                 tokens.accent_hdr

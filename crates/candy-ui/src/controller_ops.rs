@@ -43,28 +43,161 @@ impl AppController {
     }
 
     pub fn enqueue_directory(&mut self, dir: &Path, play_first: bool) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let scan = candy_core::playlist::scan_folder_media(dir);
+        let direct_n = scan.direct_files.len();
+        let sub_n = scan.subdir_files.len();
+
+        if direct_n == 0 && sub_n == 0 {
+            self.show_hud(
+                format!("文件夹「{}」中未找到可播放的音视频文件", file_name_str(dir)),
+                None,
+                true,
+            );
+            return;
+        }
+
+        if sub_n == 0 {
+            self.enqueue_grouped_paths(&scan.direct_files);
+            if play_first && let Some((first, _)) = scan.direct_files.first() {
+                self.start_single_media(first.clone());
+            } else {
+                self.show_hud(format!("已添加 {direct_n} 项到播放列表"), None, false);
+            }
+            return;
+        }
+
+        use candy_core::config::settings::FolderDropBehavior as B;
+        match self.settings.playback.folder_drop_behavior {
+            B::IncludeSubfolders => {
+                let mut all = scan.direct_files;
+                all.extend(scan.subdir_files);
+                let total = all.len();
+                self.enqueue_grouped_paths(&all);
+                if play_first && let Some((first, _)) = all.first() {
+                    self.start_single_media(first.clone());
+                } else {
+                    self.show_hud(format!("已包含子目录添加 {total} 项"), None, false);
+                }
+            }
+            B::CurrentOnly if direct_n > 0 => {
+                self.enqueue_grouped_paths(&scan.direct_files);
+                if play_first && let Some((first, _)) = scan.direct_files.first() {
+                    self.start_single_media(first.clone());
+                } else {
+                    self.show_hud(format!("已添加 {direct_n} 项到播放列表"), None, false);
+                }
+            }
+            B::Ask | B::CurrentOnly => {
+                self.pending_folder_import = Some(crate::controller::PendingFolderImport {
+                    scan,
+                    play_first,
+                    remember_choice: false,
+                });
+                self.toggle_popover(ActivePopover::FolderImport);
+            }
+        }
+    }
+
+    pub fn confirm_folder_import(&mut self, include_subfolders: bool) {
+        let Some(pending) = self.pending_folder_import.take() else {
             return;
         };
-        let group = file_name_str(dir);
-        let mut files: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && matches!(
-                        classify_path(p),
-                        Some(ExtensionMediaRole::Video | ExtensionMediaRole::Audio)
-                    )
-            })
-            .collect();
-        files.sort_by(|a, b| {
-            candy_core::playlist::sort::natural_cmp(&file_name_str(a), &file_name_str(b))
-        });
-        self.enqueue_paths(&files, &group);
-        if play_first && let Some(first) = files.first() {
+        if pending.remember_choice {
+            self.settings.playback.folder_drop_behavior = if include_subfolders {
+                candy_core::config::settings::FolderDropBehavior::IncludeSubfolders
+            } else {
+                candy_core::config::settings::FolderDropBehavior::CurrentOnly
+            };
+            let _ = self.settings.save_atomic(&self.paths.config_toml);
+        }
+        self.close_active_popover();
+        let mut items = pending.scan.direct_files;
+        if include_subfolders {
+            items.extend(pending.scan.subdir_files);
+        }
+        if items.is_empty() {
+            return;
+        }
+        let total = items.len();
+        self.enqueue_grouped_paths(&items);
+        if pending.play_first && let Some((first, _)) = items.first() {
             self.start_single_media(first.clone());
         }
+        self.show_hud(format!("已导入 {total} 个媒体文件"), None, false);
+    }
+
+    /// Universal handler for OS drag-and-drop (handles single/multiple files, folders, and mixed drops).
+    pub fn handle_dropped_or_opened_paths(&mut self, paths: &[PathBuf], play_now: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        for p in paths {
+            if p.is_dir() {
+                dirs.push(p.clone());
+            } else {
+                files.push(p.clone());
+            }
+        }
+        let mut played_first = false;
+        if !files.is_empty() {
+            if play_now {
+                self.open_path(files[0].clone(), true);
+                played_first = true;
+                if files.len() > 1 {
+                    self.enqueue_paths(&files[1..], "");
+                }
+            } else {
+                self.enqueue_paths(&files, "");
+                self.show_hud(format!("已加入队列 ({} 项)", files.len()), None, false);
+            }
+        }
+        for dir in dirs {
+            self.enqueue_directory(&dir, play_now && !played_first);
+            played_first = true;
+        }
+    }
+
+    pub fn enqueue_grouped_paths(&mut self, items: &[(PathBuf, String)]) {
+        let now = unix_now();
+        for (p, group) in items {
+            let p_str = p.to_string_lossy().into_owned();
+            if self.playlist_items.iter().any(|i| i.path == p_str) {
+                continue;
+            }
+            let kind = match classify_path(p) {
+                Some(ExtensionMediaRole::Audio) => MediaKind::Audio,
+                _ => MediaKind::Video,
+            };
+            let meta = (kind == MediaKind::Audio)
+                .then(|| read_audio_metadata(p))
+                .flatten();
+            self.playlist_items.push(PlaylistItem {
+                path: p_str,
+                title: file_name_str(p),
+                folder_group: group.clone(),
+                media_kind: kind,
+                origin: MediaOrigin::Local,
+                duration_sec: meta.as_ref().map_or(0.0, |m| m.duration_sec),
+                format_tags: p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_uppercase(),
+                artist: meta
+                    .as_ref()
+                    .and_then(|m| m.artist.clone())
+                    .unwrap_or_default(),
+                album: meta
+                    .as_ref()
+                    .and_then(|m| m.album.clone())
+                    .unwrap_or_default(),
+                added_unix: now,
+            });
+        }
+        sort_playlist_items(&mut self.playlist_items, self.playlist_sort);
+        let _ = self.playlist_repo.replace_all(&self.playlist_items);
     }
 
     pub fn enqueue_paths(&mut self, paths: &[PathBuf], folder_group: &str) {
@@ -193,6 +326,31 @@ impl AppController {
             .flat_map(|(_, items)| items.iter().map(|e| e.path.clone()))
             .collect();
         self.recent_cache_dirty = false;
+    }
+
+    /// Resume the most recently played existing file from history (or playlist head), returning `true` if started.
+    pub fn resume_last_played_media(&mut self) -> bool {
+        self.refresh_recent_groups_if_dirty();
+        for (_, entries) in &self.cached_recent_groups {
+            for entry in entries {
+                let p = PathBuf::from(&entry.path);
+                if p.is_file() {
+                    self.open_path(p, true);
+                    self.show_hud("续播上次内容", None, false);
+                    return true;
+                }
+            }
+        }
+        if let Some(first) = self
+            .playlist_items
+            .iter()
+            .find(|i| Path::new(&i.path).is_file())
+            .map(|i| PathBuf::from(&i.path))
+        {
+            self.open_path(first, true);
+            return true;
+        }
+        false
     }
 
     /// Stop playback completely and return to the clean Empty Welcome Stage (preserving playlist).

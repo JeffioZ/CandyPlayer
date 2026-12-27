@@ -1,7 +1,7 @@
 //! Unified multi-state buttons aligned 1:1 with `DESIGN.md` Section 二 & CandyKit `pin_toggle_icon_btn`.
 
 use crate::components::svg_icon::{IconKind, render_icon};
-use crate::theme::tokens::{FONT_BASE, FONT_SM, RADIUS_SM, ThemeTokens};
+use crate::theme::tokens::{FONT_SM, RADIUS_SM, ThemeTokens};
 use gpui::{
     AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgba,
@@ -17,7 +17,7 @@ pub fn primary_button(
 ) -> AnyElement {
     let mut el = div()
         .id(id)
-        .h(px(32.0))
+        .h(px(30.0))
         .px(px(14.0))
         .rounded(px(RADIUS_SM))
         .flex()
@@ -25,7 +25,7 @@ pub fn primary_button(
         .justify_center()
         .bg(tokens.accent_primary)
         .text_color(tokens.fg_inverse)
-        .text_size(px(FONT_BASE))
+        .text_size(px(FONT_SM))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(label.into());
 
@@ -57,8 +57,8 @@ pub fn secondary_button(
     };
     let mut el = div()
         .id(id)
-        .h(px(28.0))
-        .px(px(10.0))
+        .h(px(30.0))
+        .px(px(12.0))
         .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(tokens.border_control)

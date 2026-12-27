@@ -1,6 +1,7 @@
 //! Right floating Playlist Drawer (`338px`), `[ 列表 | 最近 | 章节(动态) ]` tabs, and zero-item clean empty state.
 
 use crate::app_shell::PlayerShell;
+use crate::chrome::control_bar::with_tip;
 use crate::components::button::{icon_button, primary_button};
 use crate::components::motion::{
     animate_card_drop, animate_drawer_slide_state, animate_pane_reveal,
@@ -14,11 +15,14 @@ use crate::playlist::compact_row::render_compact_row;
 use crate::playlist::menus::render_playlist_toolbar;
 use crate::playlist::recent_groups::render_recent_groups;
 use crate::playlist::thumb_row::render_thumb_row;
+use candy_core::playlist::filter::PlaylistWatchFilter;
+use candy_core::playlist::sort::PlaylistSortMode;
 use candy_core::state::LoopMode;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px, rgba,
+    Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, Styled, div, ease_out_quint, px, rgba,
 };
+use std::time::{Duration, Instant};
 
 fn loop_mode_meta(mode: LoopMode) -> (IconKind, &'static str) {
     match mode {
@@ -112,7 +116,34 @@ pub fn render_playlist_drawer(
                     let visible_paths = std::sync::Arc::new(
                         filtered.iter().map(|i| i.path.clone()).collect::<Vec<_>>(),
                     );
-                    for (idx, item) in filtered.into_iter().enumerate() {
+                    let total_filtered = filtered.len();
+                    let row_stride = if ctrl.settings.general.playlist_thumbnail_view {
+                        63.0f32
+                    } else {
+                        42.0f32
+                    };
+                    let scroll_top =
+                        (-f32::from(ctrl.scrolls.playlist_queue.offset().y)).max(0.0);
+                    let viewport_h =
+                        f32::from(ctrl.scrolls.playlist_queue.bounds().size.height).max(480.0);
+                    let overscan = 5usize;
+                    let start_idx =
+                        ((scroll_top / row_stride).floor() as usize).saturating_sub(overscan);
+                    let visible_count =
+                        (viewport_h / row_stride).ceil() as usize + overscan * 2 + 2;
+                    let end_idx = (start_idx + visible_count).min(total_filtered);
+
+                    if start_idx > 0 {
+                        let top_h = ((start_idx as f32) * row_stride - 4.0).max(0.0);
+                        list = list.child(div().w_full().h(px(top_h)).flex_shrink_0());
+                    }
+
+                    for (idx, item) in filtered
+                        .into_iter()
+                        .enumerate()
+                        .skip(start_idx)
+                        .take(end_idx.saturating_sub(start_idx))
+                    {
                         let is_cur = item.path == active_path;
                         let is_sel = ctrl.playlist_selected.contains(&item.path);
                         let drag_payload = if is_sel && ctrl.playlist_selected.len() > 1 {
@@ -165,6 +196,12 @@ pub fn render_playlist_drawer(
                         };
                         list = list.child(row);
                     }
+
+                    if end_idx < total_filtered {
+                        let bot_h =
+                            (((total_filtered - end_idx) as f32) * row_stride - 4.0).max(0.0);
+                        list = list.child(div().w_full().h(px(bot_h)).flex_shrink_0());
+                    }
                 }
 
                 let scroll_list = with_vertical_scrollbar(
@@ -174,14 +211,112 @@ pub fn render_playlist_drawer(
                     cx,
                 );
 
+                let is_search_closing = ctrl.is_playlist_search_closing();
+                let search_bar = (ctrl.playlist_search_open || is_search_closing).then(|| {
+                    let has_q = !ctrl.playlist_filter.query.is_empty();
+                    let q_display = if has_q {
+                        ctrl.playlist_filter.query.clone()
+                    } else {
+                        "输入关键词筛选列表… (Esc 关闭)".to_string()
+                    };
+                    let search_anim_id = SharedString::from(format!(
+                        "pl-search-bar-{}-{}",
+                        if is_search_closing { "out" } else { "in" },
+                        ctrl.playlist_search_seq
+                    ));
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(30.0))
+                                .px(px(9.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(if has_q {
+                                    tokens.selected_row_border
+                                } else {
+                                    tokens.border_control
+                                })
+                                .bg(tokens.control_fill)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(render_icon(IconKind::Search, 12.5, tokens.fg_muted))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_size(px(12.0))
+                                                .text_color(if has_q {
+                                                    tokens.fg_primary
+                                                } else {
+                                                    tokens.fg_muted
+                                                })
+                                                .child(q_display),
+                                        ),
+                                )
+                                .child(icon_button(
+                                    "pl-search-clear-btn",
+                                    IconKind::Close,
+                                    20.0,
+                                    10.0,
+                                    tokens,
+                                    false,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if this.ctrl.playlist_filter.query.is_empty() {
+                                            this.ctrl.set_playlist_search_open(false);
+                                        } else {
+                                            this.ctrl.playlist_filter.query.clear();
+                                        }
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .with_animation(
+                            search_anim_id,
+                            Animation::new(Duration::from_millis(165))
+                                .with_easing(ease_out_quint()),
+                            move |el, t| {
+                                let k = if is_search_closing {
+                                    (1.0 - t).max(0.0)
+                                } else {
+                                    t
+                                };
+                                el.h(px(30.0 * k)).mb(px(8.0 * k)).opacity(k)
+                            },
+                        )
+                });
+
                 div()
                     .flex_1()
                     .min_h(px(0.0))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .child(render_playlist_toolbar(shell, cx))
-                    .child(div().flex_1().min_h(px(0.0)).child(scroll_list))
+                    .children(search_bar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(render_playlist_toolbar(shell, cx))
+                            .child(div().flex_1().min_h(px(0.0)).child(scroll_list)),
+                    )
                     .into_any_element()
             }
         }
@@ -276,6 +411,250 @@ pub fn render_playlist_drawer(
         animate_card_drop("pl-loop-pop-anim", 44.0, menu)
     });
 
+    let filter_popover = ctrl.playlist_filter_menu_open.then(|| {
+        let sorts = [
+            (PlaylistSortMode::NaturalNameAsc, "按名称升序"),
+            (PlaylistSortMode::NaturalNameDesc, "按名称降序"),
+            (PlaylistSortMode::DurationDesc, "按时长降序"),
+            (PlaylistSortMode::AddedOrder, "按添加顺序"),
+        ];
+        let watches = [
+            (PlaylistWatchFilter::All, "全部状态"),
+            (PlaylistWatchFilter::Unwatched, "仅看未播"),
+            (PlaylistWatchFilter::Watched, "仅看已播"),
+        ];
+        let mut menu = div()
+            .id("pl-filter-sort-popover")
+            .absolute()
+            .right(px(40.0))
+            .w(px(164.0))
+            .p(px(5.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(tokens.border_glass)
+            .bg(tokens.l3_modal)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .text_size(px(10.0))
+                    .text_color(tokens.fg_muted)
+                    .child("排序方式"),
+            );
+        for (idx, (mode, label)) in sorts.into_iter().enumerate() {
+            let active = ctrl.playlist_sort == mode;
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("pl-sort-opt-{idx}")))
+                    .w_full()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(7.0))
+                    .bg(if active { tokens.selected_row_bg } else { rgba(0x00000000) })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| if active { s } else { s.bg(tokens.control_hover) })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ctrl.playlist_sort = mode;
+                            candy_core::playlist::sort::sort_playlist_items(
+                                &mut this.ctrl.playlist_items,
+                                mode,
+                            );
+                            let _ = this.ctrl.playlist_repo.replace_all(&this.ctrl.playlist_items);
+                            this.ctrl.playlist_filter_menu_open = false;
+                            this.ctrl.show_hud(format!("列表排序 · {label}"), None, false);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if active {
+                                tokens.accent_primary_hover
+                            } else {
+                                tokens.fg_primary
+                            })
+                            .child(label),
+                    )
+                    .children(active.then(|| render_icon(IconKind::Check, 12.5, tokens.accent_primary))),
+            );
+        }
+        menu = menu
+            .child(div().h(px(1.0)).my(px(3.0)).mx(px(6.0)).bg(tokens.border_subtle))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .text_size(px(10.0))
+                    .text_color(tokens.fg_muted)
+                    .child("观看状态"),
+            );
+        for (idx, (wf, label)) in watches.into_iter().enumerate() {
+            let active = ctrl.playlist_filter.watch_status == wf;
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("pl-watch-opt-{idx}")))
+                    .w_full()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(7.0))
+                    .bg(if active { tokens.selected_row_bg } else { rgba(0x00000000) })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| if active { s } else { s.bg(tokens.control_hover) })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ctrl.refresh_recent_groups_if_dirty();
+                            this.ctrl.playlist_filter.watch_status = wf;
+                            this.ctrl.playlist_filter_menu_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if active {
+                                tokens.accent_primary_hover
+                            } else {
+                                tokens.fg_primary
+                            })
+                            .child(label),
+                    )
+                    .children(active.then(|| render_icon(IconKind::Check, 12.5, tokens.accent_primary))),
+            );
+        }
+        animate_card_drop("pl-filter-pop-anim", 82.0, menu)
+    });
+
+    let more_popover = ctrl.playlist_more_menu_open.then(|| {
+        let awaiting_clear = ctrl
+            .playlist_clear_confirm_until
+            .is_some_and(|u| Instant::now() < u);
+        let empty_list = ctrl.playlist_items.is_empty();
+        let menu = div()
+            .id("pl-more-actions-popover")
+            .absolute()
+            .right(px(12.0))
+            .w(px(172.0))
+            .p(px(5.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(tokens.border_glass)
+            .bg(tokens.l3_modal)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(more_menu_row(
+                "pl-act-add-files",
+                "添加文件…",
+                false,
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.playlist_more_menu_open = false;
+                    this.open_files_async(cx);
+                    cx.notify();
+                }),
+            ))
+            .child(more_menu_row(
+                "pl-act-add-dir",
+                "添加文件夹…",
+                false,
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.playlist_more_menu_open = false;
+                    this.open_folder_async(cx);
+                    cx.notify();
+                }),
+            ))
+            .child(div().h(px(1.0)).my(px(3.0)).mx(px(6.0)).bg(tokens.border_subtle))
+            .child(more_menu_row(
+                "pl-act-import",
+                "导入列表 (.m3u8)…",
+                false,
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.playlist_more_menu_open = false;
+                    this.import_playlist_async(cx);
+                    cx.notify();
+                }),
+            ))
+            .child(more_menu_row(
+                "pl-act-export",
+                "导出列表 (.m3u8)…",
+                false,
+                empty_list,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.playlist_more_menu_open = false;
+                    this.export_playlist_async(cx);
+                    cx.notify();
+                }),
+            ))
+            .child(div().h(px(1.0)).my(px(3.0)).mx(px(6.0)).bg(tokens.border_subtle))
+            .child(more_menu_row(
+                "pl-act-prune",
+                "清理失效文件",
+                false,
+                empty_list,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.playlist_more_menu_open = false;
+                    this.ctrl.prune_invalid_playlist_items();
+                    cx.notify();
+                }),
+            ))
+            .child(more_menu_row(
+                "pl-act-clear",
+                if awaiting_clear {
+                    "再次点击确认清空"
+                } else {
+                    "清空播放列表"
+                },
+                awaiting_clear,
+                empty_list,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    let now = Instant::now();
+                    if this
+                        .ctrl
+                        .playlist_clear_confirm_until
+                        .is_some_and(|u| now < u)
+                    {
+                        this.ctrl.playlist_more_menu_open = false;
+                        this.ctrl.clear_entire_playlist();
+                    } else {
+                        this.ctrl.playlist_clear_confirm_until =
+                            Some(now + Duration::from_secs(3));
+                    }
+                    cx.notify();
+                }),
+            ));
+        animate_card_drop("pl-more-pop-anim", 82.0, menu)
+    });
+
     Some(animate_drawer_slide_state(
         if is_closing { "playlist-drawer-exit" } else { "playlist-drawer-slide" },
         16.0,
@@ -300,6 +679,14 @@ pub fn render_playlist_drawer(
                     let mut changed = false;
                     if this.ctrl.playlist_loop_menu_open {
                         this.ctrl.playlist_loop_menu_open = false;
+                        changed = true;
+                    }
+                    if this.ctrl.playlist_filter_menu_open {
+                        this.ctrl.playlist_filter_menu_open = false;
+                        changed = true;
+                    }
+                    if this.ctrl.playlist_more_menu_open {
+                        this.ctrl.playlist_more_menu_open = false;
                         changed = true;
                     }
                     if this.ctrl.playlist_row_menu.take().is_some() {
@@ -338,61 +725,121 @@ pub fn render_playlist_drawer(
                             .items_center()
                             .gap(px(2.0))
                             .children((ctrl.playlist_tab == PlaylistTab::Queue).then(|| {
-                                icon_button(
-                                    "pl-layout-toggle",
-                                    if ctrl.settings.general.playlist_thumbnail_view {
-                                        IconKind::ViewThumb
-                                    } else {
-                                        IconKind::ViewCompact
-                                    },
-                                    26.0,
-                                    14.0,
-                                    tokens,
-                                    ctrl.settings.general.playlist_thumbnail_view,
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.ctrl.playlist_loop_menu_open = false;
-                                        this.ctrl.settings.general.playlist_thumbnail_view =
-                                            !this.ctrl.settings.general.playlist_thumbnail_view;
-                                        let _ = this
-                                            .ctrl
-                                            .settings
-                                            .save_atomic(&this.ctrl.paths.config_toml);
-                                        cx.notify();
-                                    }),
+                                with_tip(
+                                    "pl-search-toggle",
+                                    "搜索列表".into(),
+                                    Some("Ctrl+F"),
+                                    true,
+                                    icon_button(
+                                        "pl-search-toggle",
+                                        IconKind::Search,
+                                        26.0,
+                                        13.5,
+                                        tokens,
+                                        ctrl.playlist_search_open
+                                            || !ctrl.playlist_filter.query.is_empty(),
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.ctrl.playlist_loop_menu_open = false;
+                                            this.ctrl.playlist_filter_menu_open = false;
+                                            this.ctrl.playlist_more_menu_open = false;
+                                            let next = !this.ctrl.playlist_search_open;
+                                            this.ctrl.set_playlist_search_open(next);
+                                            cx.notify();
+                                        }),
+                                    ),
+                                    cx,
                                 )
                             }))
                             .children((ctrl.playlist_tab == PlaylistTab::Queue).then(|| {
-                                icon_button(
-                                    "pl-loop-toggle",
-                                    cur_loop_icon,
-                                    26.0,
-                                    14.0,
-                                    tokens,
-                                    ctrl.playlist_loop_menu_open
-                                        || ctrl.loop_mode != LoopMode::Sequential,
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.ctrl.playlist_loop_menu_open =
-                                            !this.ctrl.playlist_loop_menu_open;
-                                        cx.notify();
-                                    }),
+                                with_tip(
+                                    "pl-layout-toggle",
+                                    if ctrl.settings.general.playlist_thumbnail_view {
+                                        "切换紧凑列表".into()
+                                    } else {
+                                        "切换缩略图视图".into()
+                                    },
+                                    None,
+                                    true,
+                                    icon_button(
+                                        "pl-layout-toggle",
+                                        if ctrl.settings.general.playlist_thumbnail_view {
+                                            IconKind::ViewThumb
+                                        } else {
+                                            IconKind::ViewCompact
+                                        },
+                                        26.0,
+                                        14.0,
+                                        tokens,
+                                        ctrl.settings.general.playlist_thumbnail_view,
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.ctrl.playlist_loop_menu_open = false;
+                                            this.ctrl.playlist_filter_menu_open = false;
+                                            this.ctrl.playlist_more_menu_open = false;
+                                            this.ctrl.settings.general.playlist_thumbnail_view =
+                                                !this.ctrl.settings.general.playlist_thumbnail_view;
+                                            let _ = this
+                                                .ctrl
+                                                .settings
+                                                .save_atomic(&this.ctrl.paths.config_toml);
+                                            cx.notify();
+                                        }),
+                                    ),
+                                    cx,
                                 )
                             }))
-                            .child(icon_button(
+                            .children((ctrl.playlist_tab == PlaylistTab::Queue).then(|| {
+                                let (_, loop_lbl) = loop_mode_meta(ctrl.loop_mode);
+                                with_tip(
+                                    "pl-loop-toggle",
+                                    format!("播放顺序 · {loop_lbl}"),
+                                    None,
+                                    true,
+                                    icon_button(
+                                        "pl-loop-toggle",
+                                        cur_loop_icon,
+                                        26.0,
+                                        14.0,
+                                        tokens,
+                                        ctrl.playlist_loop_menu_open
+                                            || ctrl.loop_mode != LoopMode::Sequential,
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.ctrl.playlist_filter_menu_open = false;
+                                            this.ctrl.playlist_more_menu_open = false;
+                                            this.ctrl.playlist_loop_menu_open =
+                                                !this.ctrl.playlist_loop_menu_open;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                    cx,
+                                )
+                            }))
+                            .child(with_tip(
                                 "pl-close-btn",
-                                IconKind::Close,
-                                26.0,
-                                13.0,
-                                tokens,
-                                false,
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ctrl.playlist_loop_menu_open = false;
-                                    this.ctrl.close_active_popover();
-                                    cx.notify();
-                                }),
+                                "关闭列表".into(),
+                                Some("Esc"),
+                                true,
+                                icon_button(
+                                    "pl-close-btn",
+                                    IconKind::Close,
+                                    26.0,
+                                    13.0,
+                                    tokens,
+                                    false,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.ctrl.playlist_loop_menu_open = false;
+                                        this.ctrl.playlist_filter_menu_open = false;
+                                        this.ctrl.playlist_more_menu_open = false;
+                                        this.ctrl.close_active_popover();
+                                        cx.notify();
+                                    }),
+                                ),
+                                cx,
                             )),
                     ),
             )
@@ -403,6 +850,42 @@ pub fn render_playlist_drawer(
                 )),
                 div().flex_1().min_h(px(0.0)).flex().flex_col().child(content),
             ))
-            .children(loop_popover),
+            .children(loop_popover)
+            .children(filter_popover)
+            .children(more_popover),
     ))
+}
+
+fn more_menu_row(
+    id: &'static str,
+    label: &'static str,
+    amber: bool,
+    disabled: bool,
+    tokens: crate::theme::tokens::ThemeTokens,
+    on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let mut el = div()
+        .id(id)
+        .w_full()
+        .h(px(28.0))
+        .px(px(9.0))
+        .rounded(px(7.0))
+        .flex()
+        .items_center()
+        .text_size(px(12.0))
+        .text_color(if amber {
+            tokens.accent_hdr
+        } else {
+            tokens.fg_primary
+        })
+        .child(label);
+    if disabled {
+        el = el.opacity(0.35);
+    } else {
+        el = el
+            .cursor_pointer()
+            .hover(|s| s.bg(tokens.control_hover))
+            .on_mouse_down(MouseButton::Left, on_click);
+    }
+    el.into_any_element()
 }

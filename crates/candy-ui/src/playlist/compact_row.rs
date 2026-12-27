@@ -28,7 +28,7 @@ pub fn render_compact_row(
     let item_path = item.path.clone();
     let rclick_path = item.path.clone();
     let drop_path = item.path.clone();
-    let missing = item.is_missing_local();
+    let missing = false;
     let row_id = SharedString::from(format!("pl-compact-row-{idx}"));
     let highlighted = is_active || is_selected;
 
@@ -76,25 +76,22 @@ pub fn render_compact_row(
                 .reorder_playlist_items(&dragged.paths, &drop_path);
             cx.notify();
         }))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                this.ctrl.playlist_row_menu = None;
-                let mod_select =
-                    ev.modifiers.control || ev.modifiers.platform || ev.modifiers.shift;
-                if show_checkbox || mod_select {
-                    this.ctrl.playlist_select_mode = true;
-                    this.ctrl.toggle_playlist_selection(
-                        &item_path,
-                        ev.modifiers.shift,
-                        &visible_paths,
-                    );
-                } else {
-                    this.ctrl.open_path(target.clone(), true);
-                }
-                cx.notify();
-            }),
-        )
+        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+            this.ctrl.playlist_row_menu = None;
+            let mods = ev.modifiers();
+            let mod_select = mods.control || mods.platform || mods.shift;
+            if show_checkbox || mod_select {
+                this.ctrl.playlist_select_mode = true;
+                this.ctrl.toggle_playlist_selection(
+                    &item_path,
+                    mods.shift,
+                    &visible_paths,
+                );
+            } else {
+                this.ctrl.open_path(target.clone(), true);
+            }
+            cx.notify();
+        }))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {

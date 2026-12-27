@@ -1,8 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="none">
-  <path d="M22 10H66L88 32V90C88 94.418 84.418 98 80 98H22C17.582 98 14 94.418 14 90V18C14 13.582 17.582 10 22 10Z" fill="#131822" stroke="#2D384B" stroke-width="3.5"/>
-  <path d="M66 10V26C66 29.314 68.686 32 72 32H88" fill="#1E2636"/>
-  <path d="M66 10L88 32H72C68.686 32 66 29.314 66 26V10Z" fill="#232D40" stroke="#2D384B" stroke-width="2.5" stroke-linejoin="round"/>
-  <rect x="24" y="84" width="54" height="5" rx="2.5" fill="#F0B44C" fill-opacity="0.88"/>
-  <circle cx="51" cy="56" r="19" fill="#F0B44C" fill-opacity="0.16" stroke="#F0B44C" stroke-width="3.5"/>
-  <circle cx="51" cy="56" r="6" fill="#131822" stroke="#F0B44C" stroke-width="3"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="none" shape-rendering="geometricPrecision">
+  <defs>
+    <linearGradient id="sheet" x1="18" y1="8" x2="90" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2D3C"/>
+      <stop offset="52%" stop-color="#121C27"/>
+      <stop offset="100%" stop-color="#0B1119"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="34" cy="30" r="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#56CCF2" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#56CCF2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fold" x1="64" y1="8" x2="92" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2A4054"/>
+      <stop offset="100%" stop-color="#192838"/>
+    </linearGradient>
+    <linearGradient id="disc" x1="34" y1="40" x2="74" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8CE8FF" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#276280" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#48BFE8" stop-opacity="0.44"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="34" y1="40" x2="74" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A6F0FF"/>
+      <stop offset="100%" stop-color="#38B2E6"/>
+    </linearGradient>
+  </defs>
+  <!-- Document base -->
+  <path d="M27 8H64L92 36V89C92 95.075 87.075 100 81 100H27C20.925 100 16 95.075 16 89V19C16 12.925 20.925 8 27 8Z" fill="url(#sheet)"/>
+  <path d="M27 8H64L92 36V89C92 95.075 87.075 100 81 100H27C20.925 100 16 95.075 16 89V19C16 12.925 20.925 8 27 8Z" fill="url(#glow)"/>
+  <path d="M27 8H64L92 36V89C92 95.075 87.075 100 81 100H27C20.925 100 16 95.075 16 89V19C16 12.925 20.925 8 27 8Z" stroke="#2C4459" stroke-width="2"/>
+  <path d="M27 9.5H63.4L90.5 36.6V89C90.5 94.247 86.247 98.5 81 98.5H27C21.753 98.5 17.5 94.247 17.5 89V19C17.5 13.753 21.753 9.5 27 9.5Z" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1"/>
+  <!-- Dog-ear fold + cast shadow -->
+  <path d="M64 31L92 36V43L67 36C65.2 35.5 64 33.8 64 31Z" fill="#03070C" fill-opacity="0.40"/>
+  <path d="M64 8L92 36H73C68.029 36 64 31.971 64 27V8Z" fill="url(#fold)" stroke="#35526B" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- Soft drop shadow -->
+  <g transform="translate(0,2.5)" opacity="0.28">
+    <circle cx="54" cy="61" r="23" fill="#03080F"/>
+  </g>
+  <!-- Precision Blu-ray Optical Disc -->
+  <circle cx="54" cy="61" r="22.5" fill="url(#disc)" stroke="url(#rim)" stroke-width="2.8"/>
+  <path d="M39.5 48.5 A19 19 0 0 1 65 45.5" stroke="#C2F6FF" stroke-opacity="0.72" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M68.5 73.5 A19 19 0 0 1 43 76.5" stroke="#56CCF2" stroke-opacity="0.38" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="54" cy="61" r="8.5" fill="#0E1B27" stroke="#7AE4FF" stroke-width="2.2"/>
+  <circle cx="54" cy="61" r="3" fill="#081018"/>
 </svg>

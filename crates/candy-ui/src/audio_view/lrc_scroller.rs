@@ -29,11 +29,11 @@ pub fn render_lrc_scroller(
                 div()
                     .text_size(px(14.0))
                     .text_color(tokens.fg_muted)
-                    .child("未找到同步歌词"),
+                    .child("暂无歌词"),
             )
             .child(secondary_button(
                 "empty-load-lrc-btn",
-                "+ 加载歌词 (.lrc / .elrc / .ttml / .yrc)",
+                "加载歌词",
                 tokens,
                 false,
                 false,

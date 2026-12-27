@@ -13,7 +13,7 @@ use candy_core::state::SubtitleTrackKind;
 use candy_core::subtitle::font_stack::capabilities_for_track;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, Window, div, px, rgba,
+    Styled, Window, div, prelude::FluentBuilder as _, px, rgba,
 };
 
 const SUB_COLORS: &[(&str, u32)] = &[
@@ -62,7 +62,7 @@ pub fn render_audio_lyrics_popover(
                     .text_size(px(13.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(tokens.fg_primary)
-                    .child("同步歌词"),
+                    .child("歌词"),
             )
             .child(sub_row(
                 "显示双语译文",
@@ -118,10 +118,29 @@ pub fn render_audio_lyrics_popover(
                     ))
                     .child(
                         div()
-                            .w(px(46.0))
+                            .id("lrc-delay-reset")
+                            .w(px(48.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
                             .text_center()
                             .text_size(px(12.0))
-                            .text_color(tokens.fg_primary)
+                            .text_color(if ctrl.lyric_delay_ms != 0 {
+                                tokens.accent_hdr
+                            } else {
+                                tokens.fg_primary
+                            })
+                            .when(ctrl.lyric_delay_ms != 0, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(tokens.control_fill))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.ctrl.lyric_delay_ms = 0;
+                                            this.ctrl.show_hud("歌词偏移已归零", None, false);
+                                            cx.notify();
+                                        }),
+                                    )
+                            })
                             .child(format!("{lrc_delay_s:+.1}s")),
                     )
                     .child(secondary_button(
@@ -403,10 +422,30 @@ pub fn render_sub_style_tune_tab(
                 ))
                 .child(
                     div()
-                        .w(px(46.0))
+                        .id("sub-delay-reset")
+                        .w(px(48.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
                         .text_center()
                         .text_size(px(12.0))
-                        .text_color(tokens.fg_primary)
+                        .text_color(if ctrl.snapshot.sub_delay_ms != 0 {
+                            tokens.accent_hdr
+                        } else {
+                            tokens.fg_primary
+                        })
+                        .when(ctrl.snapshot.sub_delay_ms != 0, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(tokens.control_fill))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.ctrl.snapshot.sub_delay_ms = 0;
+                                        let _ = this.ctrl.engine.set_property_str("sub-delay", "0.00");
+                                        this.ctrl.show_hud("字幕延迟已归零", None, false);
+                                        cx.notify();
+                                    }),
+                                )
+                        })
                         .child(format!("{delay_s:+.1}s")),
                 )
                 .child(secondary_button(

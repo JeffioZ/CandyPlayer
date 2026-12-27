@@ -1,5 +1,5 @@
 //! User-scope (`HKCU\Software\Classes`) file associations with 5 embedded category `DefaultIcon` resources
-//! (`ID 101..=105` inside `candyplayer.exe`) + Win11 UCPD compliant Settings & HDR Calibration deep links.
+//! (`ID 101..=105` inside `CandyPlayer.exe`) + Win11 UCPD compliant Settings & HDR Calibration deep links.
 
 use anyhow::{Context, Result};
 use std::env;
@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::PCWSTR;
 
-/// Semantic category icon embedded as a Win32 `ICON` resource in `candyplayer.exe` (`build.rs`).
+/// Semantic category icon embedded as a Win32 `ICON` resource in `CandyPlayer.exe` (`build.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AssocIconKind {
     Video = 101,

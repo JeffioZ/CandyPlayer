@@ -25,7 +25,7 @@ candy-ui (GPUI 0.3 原生 GPU 界面与交互编排)
 ## 目录结构
 
 ```text
-candyplayer/
+CandyPlayer/
 ├── Cargo.toml                  # Workspace 根配置（Rust 2024, resolver = "3"）
 ├── assets/
 │   ├── i18n/                   # zh-CN / zh-TW / en / ja 语言包
@@ -48,7 +48,7 @@ candyplayer/
 - Rust 1.85+（支持 Rust Edition 2024）
 - 运行真实音视频解码需准备 `libmpv-2.dll`（推荐使用本仓库 `.github/workflows/build-libmpv.yml` 自动构建的 **GPL 满血精简版**，保留蓝光原盘 `libbluray`、`dvdnav`、`librubberband`、`vulkan`、`libavfilter` 与 `x86-64-v3` 优化，裁掉视频编码器与脚本引擎后约 55–68 MB；亦兼容 `zhongfly/mpv-winbuild`、`shinchiro/mpv-winbuild-cmake` 全量版及 `media-kit` 精简版，详见 [scripts/libmpv/README.md](scripts/libmpv/README.md)），放置于以下任一路径：
   - `bin/libmpv-2.dll`（开发期 `cargo run` 自动识别）
-  - `target/debug/libmpv-2.dll` 或 `target/release/libmpv-2.dll`（与 `candyplayer.exe` 同级）
+  - `target/debug/libmpv-2.dll` 或 `target/release/libmpv-2.dll`（与 `CandyPlayer.exe` 同级）
 
 ### 常用命令
 
@@ -70,7 +70,7 @@ cargo build --release -p candy-ui
 
 CandyPlayer 启动时自动检测可执行文件同级目录是否存在 `data/` 文件夹：
 
-- **便携模式**：若 `candyplayer.exe` 同级存在 `data/`，所有配置（`config.toml`、`keymaps.toml`、`engine.conf`）、数据库（`library.db`）、缩略图缓存（`cache/`）与崩溃日志均写入该 `data/` 目录，不读写系统目录。
+- **便携模式**：若 `CandyPlayer.exe` 同级存在 `data/`，所有配置（`config.toml`、`keymaps.toml`、`engine.conf`）、数据库（`library.db`）、缩略图缓存（`cache/`）与崩溃日志均写入该 `data/` 目录，不读写系统目录。
 - **常规模式**：默认使用 `%LOCALAPPDATA%\CandyPlayer\`（macOS 预留路径为 `~/Library/Application Support/CandyPlayer/`）。
 
 日志系统默认关闭磁盘写入（零日常磁盘 I/O），仅在发生 `panic` 时写入 `logs/crash.log`，或在「设置 → 高级」中手动开启调试日志后输出脱敏运行日志。

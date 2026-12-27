@@ -26,7 +26,10 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateSolidBrush};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, CreateSolidBrush, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_MENU};
@@ -35,7 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowRect, GWL_STYLE, HICON, HTCAPTION,
     ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE,
     LR_SHARED, LoadImageW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW,
-    SM_CMONITORS, SM_CXBORDER, SM_CYBORDER, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SM_CMONITORS, SM_CXBORDER, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYBORDER, SW_HIDE,
+    SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowLongPtrW,
     SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_ENTERSIZEMOVE,
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCLBUTTONDOWN,
@@ -53,6 +57,11 @@ static VIDEO_LAYER_VISIBLE: AtomicBool = AtomicBool::new(false);
 static EDGE_SNAP_ENABLED: AtomicBool = AtomicBool::new(true);
 static AUDIO_MIN_SIZE_MODE: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
+static WORK_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+static SAVED_MAX_L: AtomicI32 = AtomicI32::new(0);
+static SAVED_MAX_T: AtomicI32 = AtomicI32::new(0);
+static SAVED_MAX_R: AtomicI32 = AtomicI32::new(0);
+static SAVED_MAX_B: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_L: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_T: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_R: AtomicI32 = AtomicI32::new(0);
@@ -60,6 +69,8 @@ static SAVED_MAIN_B: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_STYLE: AtomicU32 = AtomicU32::new(0);
 static LAST_MOVING_X: AtomicI32 = AtomicI32::new(i32::MIN);
 static LAST_MOVING_Y: AtomicI32 = AtomicI32::new(i32::MIN);
+
+const WM_CANDY_TOGGLE_MAXIMIZE: u32 = 0x8000 + 0x43;
 
 const CLASS_NAME_UTF16: &[u16] = &[
     b'C' as u16, b'a' as u16, b'n' as u16, b'd' as u16, b'y' as u16, b'V' as u16, b'i' as u16,
@@ -302,7 +313,7 @@ impl DualLayerHdrHost {
                 if r - l >= 480 && b - t >= 270 {
                     window_anim::schedule_outer_rect_resize(self.ui_hwnd, l, t, r - l, b - t, 0);
                 } else {
-                    self.resize_client_centered(1120, 660, false);
+                    self.resize_client_centered(1152, 648, false);
                 }
             }
         }
@@ -364,7 +375,8 @@ impl DualLayerHdrHost {
 
     pub fn is_zoomed_or_iconic(&self) -> bool {
         let ui = HWND(self.ui_hwnd as *mut c_void);
-        unsafe { IsZoomed(ui).as_bool() || IsIconic(ui).as_bool() }
+        WORK_MAXIMIZED.load(Ordering::Relaxed)
+            || unsafe { IsZoomed(ui).as_bool() || IsIconic(ui).as_bool() }
     }
 
     pub fn is_iconic(&self) -> bool {
@@ -372,15 +384,60 @@ impl DualLayerHdrHost {
         unsafe { IsIconic(ui).as_bool() }
     }
 
-    /// Return current outer window `(left, top)` in physical screen pixels when not maximized/minimized.
+    pub fn is_maximized(&self) -> bool {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        WORK_MAXIMIZED.load(Ordering::Relaxed) || unsafe { IsZoomed(ui).as_bool() }
+    }
+
+    /// Reliably toggle frameless Work-Area Maximize <-> Restore asynchronously outside GPUI's `AppCell` borrow.
+    pub fn toggle_maximize(&self) {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        unsafe {
+            let _ = PostMessageW(Some(ui), WM_CANDY_TOGGLE_MAXIMIZE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    /// Return current outer window `(left, top)` in logical pixels (`dp`) when not maximized/minimized,
+    /// matching GPUI `Bounds::new(point(px(x), px(y)), ...)` coordinates across all DPI scales.
     pub fn query_window_origin(&self) -> Option<(i32, i32)> {
         if self.is_zoomed_or_iconic() {
             return None;
         }
         let ui = HWND(self.ui_hwnd as *mut c_void);
         let mut wr = RECT::default();
-        unsafe { GetWindowRect(ui, &mut wr).ok()? };
-        Some((wr.left, wr.top))
+        unsafe {
+            GetWindowRect(ui, &mut wr).ok()?;
+            let scale = GetDpiForWindow(ui).max(96) as f32 / 96.0;
+            Some((
+                (wr.left as f32 / scale).round() as i32,
+                (wr.top as f32 / scale).round() as i32,
+            ))
+        }
+    }
+
+    /// Raw HWND helper to temporarily suspend/restore `HWND_TOPMOST` (e.g. while an OS file dialog is open).
+    pub fn set_topmost_raw(ui_hwnd_raw: isize, topmost: bool) {
+        if ui_hwnd_raw == 0 {
+            return;
+        }
+        let ui = HWND(ui_hwnd_raw as *mut c_void);
+        let insert_after = if topmost {
+            windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST
+        } else {
+            windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST
+        };
+        unsafe {
+            let _ = SetWindowPos(
+                ui,
+                Some(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        sync_video_underlay_to_ui(ui);
     }
 
     /// Schedule a single-frame atomic centered client resize strictly outside GPUI's `App` borrow
@@ -493,6 +550,10 @@ unsafe extern "system" fn ui_master_subclass_proc(
             window_anim::begin_close_timer_if_needed(hwnd, SLAVE_VIDEO_HWND.load(Ordering::SeqCst));
             return LRESULT(0);
         }
+        WM_CANDY_TOGGLE_MAXIMIZE => {
+            handle_toggle_work_maximize(hwnd);
+            return LRESULT(0);
+        }
         WM_TIMER => {
             if window_anim::handle_anim_timer_tick(hwnd, wparam.0, SLAVE_VIDEO_HWND.load(Ordering::SeqCst)) {
                 return LRESULT(0);
@@ -510,6 +571,17 @@ unsafe extern "system" fn ui_master_subclass_proc(
     if msg == WM_ENTERSIZEMOVE {
         LAST_MOVING_X.store(i32::MIN, Ordering::Relaxed);
         LAST_MOVING_Y.store(i32::MIN, Ordering::Relaxed);
+        if WORK_MAXIMIZED.swap(false, Ordering::AcqRel) {
+            unsafe {
+                let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                );
+            }
+        }
     }
 
     if msg == WM_MOVING && lparam.0 != 0 && EDGE_SNAP_ENABLED.load(Ordering::Relaxed) {
@@ -552,7 +624,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     };
 
-    // Allow Mini Audio Bar to shrink vertically down to `64px` (overriding GPUI's `270px` main window min-height!)
+    // Allow Mini Audio Bar to shrink vertically down to `56px` (overriding GPUI's `270px` main window min-height!)
     if msg == WM_GETMINMAXINFO && lparam.0 != 0 && AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
         unsafe {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
@@ -568,6 +640,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             let has_thickframe = (style & WS_THICKFRAME.0) != 0;
             if has_thickframe
+                && !WORK_MAXIMIZED.load(Ordering::Relaxed)
                 && !IsZoomed(hwnd).as_bool()
                 && !FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed)
             {
@@ -615,4 +688,67 @@ unsafe extern "system" fn video_underlay_wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn handle_toggle_work_maximize(hwnd: HWND) {
+    unsafe {
+        if IsZoomed(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            WORK_MAXIMIZED.store(false, Ordering::Release);
+            sync_video_underlay_to_ui(hwnd);
+            return;
+        }
+        if WORK_MAXIMIZED.load(Ordering::Acquire) {
+            WORK_MAXIMIZED.store(false, Ordering::Release);
+            let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            let sl = SAVED_MAX_L.load(Ordering::Relaxed);
+            let st = SAVED_MAX_T.load(Ordering::Relaxed);
+            let sr = SAVED_MAX_R.load(Ordering::Relaxed);
+            let sb = SAVED_MAX_B.load(Ordering::Relaxed);
+            let sw = (sr - sl).max(480);
+            let sh = (sb - st).max(270);
+            // Single-frame atomic SetWindowPos avoids multi-step D3D11 swapchain recreate edge flash!
+            window_anim::schedule_outer_rect_resize(hwnd.0 as isize, sl, st, sw, sh, 0);
+        } else {
+            let mut cur = RECT::default();
+            if GetWindowRect(hwnd, &mut cur).is_ok() {
+                SAVED_MAX_L.store(cur.left, Ordering::Relaxed);
+                SAVED_MAX_T.store(cur.top, Ordering::Relaxed);
+                SAVED_MAX_R.store(cur.right, Ordering::Relaxed);
+                SAVED_MAX_B.store(cur.bottom, Ordering::Relaxed);
+            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                WORK_MAXIMIZED.store(true, Ordering::Release);
+                let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                );
+                // Compensate Win11 invisible DWM resize frame so visible edges sit 0px flush with rcWork.
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let frame_pad =
+                    GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                let l = mi.rcWork.left - frame_pad;
+                let t = mi.rcWork.top;
+                let w = (mi.rcWork.right - mi.rcWork.left) + frame_pad * 2;
+                let h = (mi.rcWork.bottom - mi.rcWork.top) + frame_pad;
+                // Single-frame atomic SetWindowPos avoids multi-step D3D11 swapchain recreate edge flash!
+                window_anim::schedule_outer_rect_resize(hwnd.0 as isize, l, t, w, h, 0);
+            }
+        }
+        sync_video_underlay_to_ui(hwnd);
+    }
 }

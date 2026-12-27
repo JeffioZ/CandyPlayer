@@ -1,17 +1,22 @@
-//! Unified overlay `4px` (`6px` hover) translucent scrollbar (`0` decoration when content fits; click-to-jump + drag-to-scroll).
+//! Unified overlay `4.5px` (`7.5px` hover) translucent scrollbar with generous `14px` hit target
+//! (`0` decoration when content fits; click-to-jump + drag-to-scroll).
 
 use crate::app_shell::PlayerShell;
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, ScrollEvent, ScrollHandle, Stateful,
-    StatefulInteractiveElement, Styled, div, point, px, rgba,
+    MouseDownEvent, MouseMoveEvent, ParentElement, ScrollEvent, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, div, point, px, rgba,
 };
 
 fn scroll_handle_to_pointer_y(handle: &ScrollHandle, pointer_y: f32) {
     let b = handle.bounds();
     let h = f32::from(b.size.height).max(40.0);
-    let rel_y = ((pointer_y - f32::from(b.top())) / h).clamp(0.0, 1.0);
     let cur_max = f32::from(handle.max_offset().y).max(0.0);
+    let total_h = (h + cur_max).max(h + 1.0);
+    let thumb_ratio = (h / total_h).clamp(0.12, 0.92);
+    let usable = (1.0 - thumb_ratio).max(0.05);
+    let raw_y = ((pointer_y - f32::from(b.top())) / h).clamp(0.0, 1.0);
+    let rel_y = ((raw_y - thumb_ratio * 0.5) / usable).clamp(0.0, 1.0);
     handle.set_offset(point(px(0.0), px(-rel_y * cur_max)));
 }
 
@@ -65,20 +70,24 @@ pub fn render_scrollbar_gutter(
     let top_spacer_ratio = (scroll_ratio * (1.0 - thumb_ratio)).clamp(0.0, 0.88);
     let handle_for_down = handle.clone();
     let handle_for_move = handle.clone();
+    let id: ElementId = gutter_id.into();
+    let group_name = SharedString::from(format!("sb-grp-{id:?}"));
 
     Some(
         div()
-            .id(gutter_id)
+            .id(id)
+            .group(group_name.clone())
             .flex_shrink_0()
-            .w(px(10.0))
+            .w(px(14.0))
             .h_full()
             .py(px(4.0))
-            .pl(px(3.0))
-            .pr(px(1.0))
+            .px(px(3.0))
+            .rounded(px(999.0))
             .flex()
             .flex_col()
-            .items_end()
+            .items_center()
             .cursor_pointer()
+            .hover(|s| s.bg(rgba(0xffffff0b)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
@@ -96,11 +105,12 @@ pub fn render_scrollbar_gutter(
             .child(div().w_full().h(gpui::relative(top_spacer_ratio)))
             .child(
                 div()
-                    .w(px(4.0))
+                    .w(px(4.5))
                     .h(gpui::relative(thumb_ratio))
+                    .min_h(px(24.0))
                     .rounded(px(999.0))
-                    .bg(rgba(0xc7daff2e))
-                    .hover(|s| s.w(px(6.0)).bg(rgba(0xc7daff73))),
+                    .bg(rgba(0xc7daff44))
+                    .group_hover(group_name, |s| s.w(px(7.5)).bg(rgba(0xc7daffa8))),
             )
             .into_any_element(),
     )

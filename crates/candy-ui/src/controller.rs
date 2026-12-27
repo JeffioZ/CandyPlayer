@@ -49,12 +49,16 @@ pub struct InteractiveBoundsCache {
     pub volume_rail: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
-/// Active hover tooltip state for chrome & control-bar buttons.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Active hover tooltip state for chrome, titlebar, and drawer buttons.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ActiveTooltip {
     pub label: String,
     pub shortcut: Option<String>,
     pub anchor_id: &'static str,
+    pub anchor_x: Option<f32>,
+    pub anchor_y: Option<f32>,
+    pub below: bool,
+    pub seq: u32,
 }
 
 #[derive(Default)]
@@ -71,11 +75,38 @@ pub struct UiScrollHandles {
     pub specs_mi: ScrollHandle,
     pub quick_search: ScrollHandle,
     pub lyrics: ScrollHandle,
+    pub context_menu: ScrollHandle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivePopover {
-    Speed, Video, Audio, Subtitle, Tools, Playlist, Settings, QuickSearch, ContactSheet, OpenSplitMenu, OpenUrl, GoToTime, GifSnap,
+    Speed, Video, Audio, Subtitle, Tools, Playlist, Settings, QuickSearch, ContactSheet, OpenSplitMenu, OpenUrl, GoToTime, GifSnap, FolderImport,
+}
+
+impl ActivePopover {
+    /// True for blocking modal dialogs (with `l4_scrim`) that isolate the main stage from
+    /// stray clicks, right-click menus, scroll wheel, drag-drop, and playback shortcuts.
+    /// Non-modal popovers (`Speed / Video / Audio / Subtitle / Tools / Playlist`) stay interactive
+    /// so users can adjust playback live while watching.
+    pub fn is_modal(self) -> bool {
+        matches!(
+            self,
+            Self::Settings
+                | Self::QuickSearch
+                | Self::OpenUrl
+                | Self::GoToTime
+                | Self::ContactSheet
+                | Self::GifSnap
+                | Self::FolderImport
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingFolderImport {
+    pub scan: candy_core::playlist::FolderMediaScan,
+    pub play_first: bool,
+    pub remember_choice: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -138,7 +169,11 @@ pub struct AppController {
     pub playlist_sort: PlaylistSortMode,
     pub playlist_tab: PlaylistTab,
     pub playlist_search_open: bool,
+    pub playlist_search_closing_at: Option<Instant>,
+    pub playlist_search_seq: u32,
     pub playlist_loop_menu_open: bool,
+    pub playlist_filter_menu_open: bool,
+    pub playlist_more_menu_open: bool,
     pub playlist_select_mode: bool,
     pub playlist_selected: HashSet<String>,
     pub playlist_select_anchor: Option<String>,
@@ -177,6 +212,8 @@ pub struct AppController {
     pub fit_video_pending: bool,
     pub close_fade_pump_started: bool,
     pub assoc_cat_open: [bool; 5],
+    pub assoc_cat_closing_at: [Option<Instant>; 5],
+    pub assoc_cat_seq: [u32; 5],
     pub sub_top_position: bool,
     pub lyric_delay_ms: i64,
     pub intro_skip_sec: Option<f64>,
@@ -184,6 +221,7 @@ pub struct AppController {
     pub scrolls: UiScrollHandles,
     pub bounds_cache: InteractiveBoundsCache,
     pub hovered_tooltip: Option<ActiveTooltip>,
+    pub tooltip_seq: u32,
     pub lang_dropdown_open: bool,
     pub stealth_hidden: bool,
     pub specs_card_open: bool,
@@ -201,6 +239,7 @@ pub struct AppController {
     pub quick_search_selected_idx: usize,
     pub open_url_input: String,
     pub goto_time_input: String,
+    pub pending_folder_import: Option<PendingFolderImport>,
     pub gif_start_sec: f64,
     pub gif_duration_sec: f64,
     pub gif_width: u16,
@@ -277,7 +316,11 @@ impl AppController {
             playlist_sort: PlaylistSortMode::NaturalNameAsc,
             playlist_tab: PlaylistTab::Queue,
             playlist_search_open: false,
+            playlist_search_closing_at: None,
+            playlist_search_seq: 0,
             playlist_loop_menu_open: false,
+            playlist_filter_menu_open: false,
+            playlist_more_menu_open: false,
             playlist_select_mode: false,
             playlist_selected: HashSet::new(),
             playlist_select_anchor: None,
@@ -316,6 +359,8 @@ impl AppController {
             fit_video_pending: false,
             close_fade_pump_started: false,
             assoc_cat_open: [true, true, true, false, false],
+            assoc_cat_closing_at: [None; 5],
+            assoc_cat_seq: [0; 5],
             sub_top_position: false,
             lyric_delay_ms: 0,
             intro_skip_sec: None,
@@ -323,6 +368,7 @@ impl AppController {
             scrolls: UiScrollHandles::default(),
             bounds_cache: InteractiveBoundsCache::default(),
             hovered_tooltip: None,
+            tooltip_seq: 0,
             lang_dropdown_open: false,
             stealth_hidden: false,
             specs_card_open: false,
@@ -340,6 +386,7 @@ impl AppController {
             quick_search_selected_idx: 0,
             open_url_input: String::new(),
             goto_time_input: String::new(),
+            pending_folder_import: None,
             gif_start_sec: 0.0,
             gif_duration_sec: 3.0,
             gif_width: 640,
@@ -426,6 +473,8 @@ impl AppController {
         self.playlist_row_menu = None;
         self.timeline_menu = None;
         self.playlist_loop_menu_open = false;
+        self.playlist_filter_menu_open = false;
+        self.playlist_more_menu_open = false;
         let prev = self.active_popover;
         let next = (prev != Some(target)).then_some(target);
         self.popover_sibling_switch = match (prev, next) {
@@ -464,7 +513,20 @@ impl AppController {
         if self.recording_hotkey_action.take().is_some() {
             self.hotkey_conflict_notice = None;
             true
-        } else if self.playlist_row_menu.take().is_some() || self.timeline_menu.take().is_some() {
+        } else if self.playlist_row_menu.take().is_some()
+            || self.timeline_menu.take().is_some()
+            || self.playlist_loop_menu_open
+            || self.playlist_filter_menu_open
+            || self.playlist_more_menu_open
+        {
+            self.playlist_loop_menu_open = false;
+            self.playlist_filter_menu_open = false;
+            self.playlist_more_menu_open = false;
+            true
+        } else if self.active_popover == Some(ActivePopover::Playlist)
+            && self.playlist_search_open
+        {
+            self.set_playlist_search_open(false);
             true
         } else if self.active_popover == Some(ActivePopover::Playlist)
             && (self.playlist_select_mode || !self.playlist_selected.is_empty())
@@ -479,6 +541,48 @@ impl AppController {
         } else {
             false
         }
+    }
+
+    pub fn set_playlist_search_open(&mut self, open: bool) {
+        if self.playlist_search_open == open {
+            return;
+        }
+        self.playlist_search_open = open;
+        self.playlist_search_seq = self.playlist_search_seq.wrapping_add(1);
+        if open {
+            self.playlist_search_closing_at = None;
+        } else {
+            self.playlist_filter.query.clear();
+            self.playlist_search_closing_at = Some(Instant::now());
+        }
+    }
+
+    pub fn has_modal_open(&self) -> bool {
+        self.active_popover.is_some_and(ActivePopover::is_modal)
+    }
+
+    pub fn is_playlist_search_closing(&self) -> bool {
+        !self.playlist_search_open
+            && self
+                .playlist_search_closing_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(165))
+    }
+
+    pub fn toggle_assoc_category(&mut self, idx: usize) {
+        if idx >= self.assoc_cat_open.len() {
+            return;
+        }
+        let next = !self.assoc_cat_open[idx];
+        self.assoc_cat_open[idx] = next;
+        self.assoc_cat_seq[idx] = self.assoc_cat_seq[idx].wrapping_add(1);
+        self.assoc_cat_closing_at[idx] = if next { None } else { Some(Instant::now()) };
+    }
+
+    pub fn is_assoc_cat_closing(&self, idx: usize) -> bool {
+        idx < self.assoc_cat_open.len()
+            && !self.assoc_cat_open[idx]
+            && self.assoc_cat_closing_at[idx]
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(180))
     }
 
     pub fn open_url(&mut self, raw_url: &str) {
@@ -640,8 +744,10 @@ impl AppController {
                 self.show_hud(format!("检测到陀螺仪元数据 ({gyro:?})"), None, false);
             }
         }
-        for sub in find_companion_subtitles(&path) {
-            let _ = self.engine.add_external_subtitle(&sub);
+        if next_kind != MediaKind::Audio {
+            for sub in find_companion_subtitles(&path) {
+                let _ = self.engine.add_external_subtitle(&sub);
+            }
         }
 
         self.snapshot.filename = file_name_str(&path);

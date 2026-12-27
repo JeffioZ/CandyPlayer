@@ -60,17 +60,12 @@ pub fn render_contact_sheet_modal(
             .id("contact-sheet-scrim")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(tokens.l4_scrim)
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.ctrl.close_active_popover();
-                    cx.notify();
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("contact-sheet-modal")
@@ -81,6 +76,7 @@ pub fn render_contact_sheet_modal(
                     .border_color(tokens.border_modal)
                     .bg(tokens.l3_modal)
                     .shadow(elevated_modal_shadow())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     .gap(px(12.0))

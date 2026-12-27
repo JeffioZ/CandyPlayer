@@ -1,7 +1,11 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 use candy_core::{
-    config::{DataPaths, keymaps::KeymapTable, settings::Settings},
+    config::{
+        DataPaths,
+        keymaps::KeymapTable,
+        settings::{Settings, compute_default_window_logical_size},
+    },
     logging::LogController, storage::db::LibraryDb,
 };
 use candy_engine::deferred::DeferredPlaybackEngine;
@@ -33,22 +37,50 @@ fn main() {
     }
     let cli_media: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
 
-    let (init_w, init_h) = (
-        settings.general.saved_window_size.0.clamp(640, 2400) as f32,
-        settings.general.saved_window_size.1.clamp(380, 1400) as f32,
-    );
+    let monitors = platform.enumerate_monitors();
+    let default_size = monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| monitors.first())
+        .map(|m| {
+            let s = m.scale_factor.clamp(1.0, 4.0);
+            let ww = (m.work_area.right - m.work_area.left) as f32 / s;
+            let wh = (m.work_area.bottom - m.work_area.top) as f32 / s;
+            compute_default_window_logical_size(ww, wh)
+        })
+        .unwrap_or((1152.0, 648.0));
+
+    let has_saved_size = settings.general.saved_window_size.0 >= 640
+        && settings.general.saved_window_size.1 >= 380;
+    let (init_w, init_h) = if settings.general.remember_window_geometry && has_saved_size {
+        (
+            settings.general.saved_window_size.0.clamp(640, 2800) as f32,
+            settings.general.saved_window_size.1.clamp(380, 1600) as f32,
+        )
+    } else {
+        default_size
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         cx.set_app_identity("com.candyfamily.candyplayer", "CandyPlayer");
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit(); }).detach();
-        let bounds = if let Some((sx, sy)) = settings.general.saved_window_pos {
-            let monitors = platform.enumerate_monitors();
-            let on_any_monitor = monitors.iter().any(|m| {
-                sx >= m.work_area.left - 80
-                    && sx <= m.work_area.right - 160
-                    && sy >= m.work_area.top - 40
-                    && sy <= m.work_area.bottom - 120
+        let bounds = if settings.general.remember_window_geometry
+            && let Some((sx, sy)) = settings.general.saved_window_pos
+        {
+            // Require meaningful visible intersection (>= 200x120 px) with a currently connected monitor's work area;
+            // if the previously saved monitor was unplugged, fall back cleanly to centered primary monitor.
+            let iw = init_w as i32;
+            let ih = init_h as i32;
+            let visible_on_connected = monitors.iter().any(|m| {
+                let s = m.scale_factor.clamp(1.0, 4.0);
+                let wl = (m.work_area.left as f32 / s).round() as i32;
+                let wt = (m.work_area.top as f32 / s).round() as i32;
+                let wr = (m.work_area.right as f32 / s).round() as i32;
+                let wb = (m.work_area.bottom as f32 / s).round() as i32;
+                let ov_w = (sx + iw).min(wr) - sx.max(wl);
+                let ov_h = (sy + ih).min(wb) - sy.max(wt);
+                ov_w >= 200 && ov_h >= 120
             });
-            if on_any_monitor {
+            if visible_on_connected {
                 Bounds::new(gpui::point(px(sx as f32), px(sy as f32)), size(px(init_w), px(init_h)))
             } else {
                 Bounds::centered(None, size(px(init_w), px(init_h)), cx)

@@ -127,11 +127,20 @@ pub enum MouseWheelAction {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FolderDropBehavior {
+    #[default]
+    Ask,
+    IncludeSubfolders,
+    CurrentOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralSettings {
     pub language: UiLanguage,
     pub open_window_behavior: OpenWindowBehavior,
+    pub remember_window_geometry: bool,
     pub saved_window_size: (u32, u32),
     pub saved_window_pos: Option<(i32, i32)>,
     pub pin_mode: PinMode,
@@ -150,7 +159,8 @@ impl Default for GeneralSettings {
         Self {
             language: UiLanguage::System,
             open_window_behavior: OpenWindowBehavior::FitVideo,
-            saved_window_size: (1120, 660),
+            remember_window_geometry: true,
+            saved_window_size: (0, 0),
             saved_window_pos: None,
             pin_mode: PinMode::Off,
             edge_snap: true,
@@ -185,6 +195,7 @@ pub struct PlaybackSettings {
     pub pause_on_minimize_or_lock: bool,
     pub seek_forward_secs: u16,
     pub seek_backward_secs: u16,
+    pub folder_drop_behavior: FolderDropBehavior,
     pub screenshot_include_subtitles: bool,
     pub screenshot_copy_clipboard: bool,
     pub screenshot_format: ScreenshotFormat,
@@ -211,6 +222,7 @@ impl Default for PlaybackSettings {
             pause_on_minimize_or_lock: false,
             seek_forward_secs: 5,
             seek_backward_secs: 5,
+            folder_drop_behavior: FolderDropBehavior::Ask,
             screenshot_include_subtitles: true,
             screenshot_copy_clipboard: true,
             screenshot_format: ScreenshotFormat::PngLossless,
@@ -426,7 +438,7 @@ pub fn compute_manual_scaled_client_px(
     let (base_w, base_h) = if video_w >= 64 && video_h >= 64 {
         (f64::from(video_w), f64::from(video_h))
     } else {
-        (1120.0 * scale, 660.0 * scale)
+        (1152.0 * scale, 648.0 * scale)
     };
 
     let mut w = base_w * f64::from(factor);
@@ -450,4 +462,40 @@ pub fn compute_manual_scaled_client_px(
         h.round().clamp(min_h, max_h) as i32,
         clamped_ceiling,
     )
+}
+
+/// Compute adaptive default logical window size `(width, height)` for a monitor's logical work area.
+/// - Targets exact `16:9` cinema ratio sized to ~64% of logical work height (`504..=810` dp),
+///   clamped to `<= 80%` width and `<= 82%` height, with a `768×432` floor.
+/// - Snaps height to multiples of `18` so `width = height * 16 / 9` is an exact integer multiple of `32`.
+pub fn compute_default_window_logical_size(work_w: f32, work_h: f32) -> (f32, f32) {
+    let ww = if work_w.is_finite() && work_w >= 640.0 {
+        work_w
+    } else {
+        1920.0
+    };
+    let wh = if work_h.is_finite() && work_h >= 400.0 {
+        work_h
+    } else {
+        1032.0
+    };
+
+    let mut h = (wh * 0.64).clamp(504.0, 810.0);
+    let w = h * (16.0 / 9.0);
+
+    let max_w = (ww * 0.80).max(768.0);
+    let max_h = (wh * 0.82).max(432.0);
+    if w > max_w || h > max_h {
+        let down = (max_w / w).min(max_h / h);
+        h *= down;
+    }
+
+    // Snap height to nearest 18dp step (min 432dp -> 768x432) so 16:9 width is exact integer multiple of 32dp.
+    let snapped_h = ((h / 18.0).round() * 18.0).clamp(432.0, 810.0);
+    let snapped_w = (snapped_h * (16.0 / 9.0)).round();
+    if snapped_w > max_w || snapped_h > max_h {
+        let floored_h = ((h / 18.0).floor() * 18.0).clamp(432.0, 810.0);
+        return ((floored_h * (16.0 / 9.0)).round(), floored_h);
+    }
+    (snapped_w, snapped_h)
 }

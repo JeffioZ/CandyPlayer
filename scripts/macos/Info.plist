@@ -7,7 +7,7 @@
   <key>CFBundleDisplayName</key>
   <string>CandyPlayer</string>
   <key>CFBundleExecutable</key>
-  <string>candyplayer</string>
+  <string>CandyPlayer</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>

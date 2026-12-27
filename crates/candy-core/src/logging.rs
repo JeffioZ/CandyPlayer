@@ -174,7 +174,7 @@ fn current_daily_log_path(log_dir: &Path) -> PathBuf {
         .unwrap_or_default()
         .as_secs();
     let (y, m, d) = civil_from_unix_days((secs / 86_400) as i64);
-    log_dir.join(format!("candyplayer-{y:04}-{m:02}-{d:02}.log"))
+    log_dir.join(format!("CandyPlayer-{y:04}-{m:02}-{d:02}.log"))
 }
 
 fn prune_expired_logs(log_dir: &Path) {
@@ -187,7 +187,7 @@ fn prune_expired_logs(log_dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.starts_with("candyplayer-")
+        if (name.starts_with("CandyPlayer-") || name.starts_with("candyplayer-"))
             && let Ok(meta) = entry.metadata()
             && let Ok(modified) = meta.modified()
             && modified < cutoff

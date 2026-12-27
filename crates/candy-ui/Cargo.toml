@@ -3,11 +3,11 @@ name = "candy-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-default-run = "candyplayer"
+default-run = "CandyPlayer"
 build = "build.rs"
 
 [[bin]]
-name = "candyplayer"
+name = "CandyPlayer"
 path = "src/main.rs"
 
 [dependencies]

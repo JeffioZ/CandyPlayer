@@ -14,9 +14,9 @@ mkdir -p "${MACOS_DIR}" "${RES_DIR}" "${FW_DIR}"
 
 cp "${ROOT_DIR}/scripts/macos/Info.plist" "${APP_DIR}/Contents/Info.plist"
 
-if [[ -f "${ROOT_DIR}/target/release/candyplayer" ]]; then
-  cp "${ROOT_DIR}/target/release/candyplayer" "${MACOS_DIR}/candyplayer"
-  chmod +x "${MACOS_DIR}/candyplayer"
+if [[ -f "${ROOT_DIR}/target/release/CandyPlayer" ]]; then
+  cp "${ROOT_DIR}/target/release/CandyPlayer" "${MACOS_DIR}/CandyPlayer"
+  chmod +x "${MACOS_DIR}/CandyPlayer"
 fi
 
 render_icns() {

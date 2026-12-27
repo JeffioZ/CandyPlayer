@@ -1,14 +1,16 @@
-//! Left-Top locked-height (`420px`) real-time Pipeline & `libmediainfo` card with `H/W 硬解` & `HDR 直通` switches.
+//! Compact Media Info & Pipeline card (`Tab` / titlebar badge): context-aware for Audio vs Video,
+//! clean grouped sheet with clickable file location, zero wasted vertical space.
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::{icon_button, secondary_button};
-use crate::components::motion::animate_card_drop_state;
+use crate::components::motion::{animate_card_drop_state, animate_pane_reveal};
 use crate::components::pill_group::pill_group;
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::components::svg_icon::IconKind;
+use candy_core::state::MediaKind;
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Styled, div, px,
+    ParentElement, Styled, div, px, rgba,
 };
 
 pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> Option<AnyElement> {
@@ -19,171 +21,251 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let is_mi = ctrl.specs_mediainfo_tab;
+    let is_audio = ctrl.snapshot.media_kind == MediaKind::Audio || ctrl.snapshot.audio_only_mode;
 
     let body = if !is_mi {
-        let hw_label = if ctrl.snapshot.hwdec_active {
-            "H/W 硬解"
-        } else {
-            "S/W 软解"
-        };
-        let hdr_label = if ctrl.snapshot.hdr_passthrough_active {
-            "HDR 直通"
-        } else {
-            "SDR 映射"
-        };
-
-        div()
-            .id("specs-runtime-scroll")
+        let mut sheet = div()
             .w_full()
-            .h(px(280.0))
+            .px(px(12.0))
+            .py(px(4.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(tokens.border_subtle)
+            .bg(tokens.pill_track)
             .flex()
             .flex_col()
-            .justify_between()
-            .child(
+            .child(spec_row("文件名称", &ctrl.snapshot.filename, true, tokens));
+
+        if let Some(p) = ctrl.snapshot.media_path.as_ref() {
+            let reveal_path = p.clone();
+            let display = crate::controller::middle_elide_path(&p.to_string_lossy(), 32);
+            sheet = sheet.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.0))
-                    .child(spec_kv("渲染内核", ctrl.engine.backend_name(), tokens))
-                    .child(spec_kv("媒体文件", &ctrl.snapshot.filename, tokens))
-                    .children(ctrl.snapshot.media_path.as_ref().map(|p| {
-                        let reveal_path = p.clone();
-                        let display = crate::controller::middle_elide_path(
-                            &p.to_string_lossy(),
-                            34,
-                        );
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(tokens.fg_muted)
-                                    .child("文件位置"),
-                            )
-                            .child(
-                                div()
-                                    .id("specs-reveal-path-btn")
-                                    .max_w(px(270.0))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.0))
-                                    .text_color(tokens.accent_primary_hover)
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(tokens.accent_primary))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            let _ = this
-                                                .ctrl
-                                                .platform
-                                                .reveal_in_file_manager(&reveal_path);
-                                            this.ctrl.show_hud("已在文件夹中显示", None, false);
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(display),
-                            )
-                    }))
-                    .child(spec_kv(
-                        "帧率 / 码率",
-                        &format!(
-                            "{:.3} fps · {} kbps",
-                            ctrl.snapshot.fps, ctrl.snapshot.video_bitrate_kbps
-                        ),
-                        tokens,
-                    ))
-                    .child(spec_kv(
-                        "丢帧 / A-V 同步",
-                        &format!(
-                            "{} dropped · {:+.1} ms",
-                            ctrl.snapshot.dropped_frames, ctrl.snapshot.av_sync_ms
-                        ),
-                        tokens,
-                    ))
-                    .child(spec_kv(
-                        "色彩与认证",
-                        &ctrl.snapshot.specs_anchor_label,
-                        tokens,
-                    )),
-            )
-            .child(
-                div()
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(tokens.border_subtle)
+                    .w_full()
+                    .h(px(30.0))
+                    .border_b_1()
+                    .border_color(rgba(0xffffff0a))
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(secondary_button(
-                                "specs-hw-toggle",
-                                hw_label,
-                                tokens,
-                                false,
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ctrl.snapshot.hwdec_active =
-                                        !this.ctrl.snapshot.hwdec_active;
-                                    this.ctrl.apply_engine_smart_policy();
-                                    let msg = if this.ctrl.snapshot.hwdec_active {
-                                        "已切换为硬件解码"
-                                    } else {
-                                        "已切换为软件解码"
-                                    };
-                                    this.ctrl.show_hud(msg, None, !this.ctrl.snapshot.hwdec_active);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(secondary_button(
-                                "specs-hdr-toggle",
-                                hdr_label,
-                                tokens,
-                                false,
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ctrl.snapshot.hdr_passthrough_active =
-                                        !this.ctrl.snapshot.hdr_passthrough_active;
-                                    this.ctrl.apply_engine_smart_policy();
-                                    let msg = if this.ctrl.snapshot.hdr_passthrough_active {
-                                        "已切换为 HDR 直通"
-                                    } else {
-                                        "已切换为 SDR 色调映射"
-                                    };
-                                    this.ctrl.show_hud(msg, None, false);
-                                    cx.notify();
-                                }),
-                            )),
+                            .text_size(px(11.5))
+                            .text_color(tokens.fg_muted)
+                            .child("文件位置"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .text_color(if ctrl.snapshot.dropped_frames == 0 {
-                                tokens.accent_ok
-                            } else {
-                                tokens.accent_hdr
-                            })
-                            .child(if ctrl.snapshot.dropped_frames == 0 {
-                                "0 丢帧".to_string()
-                            } else {
-                                format!("{} 丢帧", ctrl.snapshot.dropped_frames)
-                            }),
+                            .id("specs-reveal-path-btn")
+                            .max_w(px(250.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(11.5))
+                            .text_color(tokens.accent_primary_hover)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(tokens.accent_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = this
+                                        .ctrl
+                                        .platform
+                                        .reveal_in_file_manager(&reveal_path);
+                                    this.ctrl.show_hud("已在文件夹中显示", None, false);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(display),
                     ),
-            )
+            );
+        }
+
+        if is_audio {
+            let ext = ctrl
+                .snapshot
+                .media_path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .unwrap_or("AUDIO");
+            let audio_spec = ctrl
+                .current_audio_meta
+                .as_ref()
+                .map(|m| m.short_spec_badge(ext))
+                .unwrap_or_else(|| ext.to_ascii_uppercase());
+            let output_chain = if ctrl.settings.av.exclusive_bit_perfect {
+                "Bit-Perfect 独占直出"
+            } else if ctrl.settings.av.replay_gain {
+                "SoX 64-bit · ReplayGain"
+            } else {
+                "SoX 64-bit 浮点混音"
+            };
+            sheet = sheet
+                .child(spec_row("音频格式", &audio_spec, true, tokens))
+                .child(spec_row("输出链路", output_chain, true, tokens))
+                .child(spec_row("播放引擎", ctrl.engine.backend_name(), false, tokens));
+        } else {
+            let (vw, vh) = ctrl.video_source_size;
+            let video_line = if vw > 0 && vh > 0 {
+                format!(
+                    "{vw}×{vh} · {:.3} fps · {} kbps",
+                    ctrl.snapshot.fps, ctrl.snapshot.video_bitrate_kbps
+                )
+            } else {
+                format!(
+                    "{:.3} fps · {} kbps",
+                    ctrl.snapshot.fps, ctrl.snapshot.video_bitrate_kbps
+                )
+            };
+            let sync_line = format!(
+                "{:+.1} ms · {} 丢帧",
+                ctrl.snapshot.av_sync_ms, ctrl.snapshot.dropped_frames
+            );
+            sheet = sheet
+                .child(spec_row("视频规格", &video_line, true, tokens))
+                .child(spec_row("同步与丢帧", &sync_line, true, tokens))
+                .child(spec_row(
+                    "色彩与引擎",
+                    &format!("{} · {}", ctrl.snapshot.specs_anchor_label, ctrl.engine.backend_name()),
+                    false,
+                    tokens,
+                ));
+        }
+
+        let footer = if is_audio {
+            let reveal_opt = ctrl.snapshot.media_path.clone();
+            div()
+                .pt(px(2.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded(px(999.0))
+                                .bg(tokens.accent_ok),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(tokens.fg_secondary)
+                                .child(ctrl.snapshot.specs_anchor_label.clone()),
+                        ),
+                )
+                .children(reveal_opt.map(|p| {
+                    secondary_button(
+                        "specs-open-folder-btn",
+                        "打开所在位置",
+                        tokens,
+                        false,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            let _ = this.ctrl.platform.reveal_in_file_manager(&p);
+                            this.ctrl.show_hud("已在文件夹中显示", None, false);
+                            cx.notify();
+                        }),
+                    )
+                }))
+                .into_any_element()
+        } else {
+            let hw_label = if ctrl.snapshot.hwdec_active {
+                "H/W 硬解"
+            } else {
+                "S/W 软解"
+            };
+            let hdr_label = if ctrl.snapshot.hdr_passthrough_active {
+                "HDR 直通"
+            } else {
+                "SDR 映射"
+            };
+            div()
+                .pt(px(2.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(secondary_button(
+                            "specs-hw-toggle",
+                            hw_label,
+                            tokens,
+                            !ctrl.snapshot.hwdec_active,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.ctrl.snapshot.hwdec_active = !this.ctrl.snapshot.hwdec_active;
+                                this.ctrl.apply_engine_smart_policy();
+                                let msg = if this.ctrl.snapshot.hwdec_active {
+                                    "已切换为硬件解码"
+                                } else {
+                                    "已切换为软件解码"
+                                };
+                                this.ctrl
+                                    .show_hud(msg, None, !this.ctrl.snapshot.hwdec_active);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(secondary_button(
+                            "specs-hdr-toggle",
+                            hdr_label,
+                            tokens,
+                            false,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.ctrl.snapshot.hdr_passthrough_active =
+                                    !this.ctrl.snapshot.hdr_passthrough_active;
+                                this.ctrl.apply_engine_smart_policy();
+                                let msg = if this.ctrl.snapshot.hdr_passthrough_active {
+                                    "已切换为 HDR 直通"
+                                } else {
+                                    "已切换为 SDR 色调映射"
+                                };
+                                this.ctrl.show_hud(msg, None, false);
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(if ctrl.snapshot.dropped_frames == 0 {
+                            tokens.accent_ok
+                        } else {
+                            tokens.accent_hdr
+                        })
+                        .child(if ctrl.snapshot.dropped_frames == 0 {
+                            "0 丢帧".to_string()
+                        } else {
+                            format!("{} 丢帧", ctrl.snapshot.dropped_frames)
+                        }),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .w_full()
+            .h(px(216.0))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(px(10.0))
+            .child(sheet)
+            .child(footer)
             .into_any_element()
     } else {
-        // Locked identical 280px height so switching tabs never causes outer frame height jump!
         let mi_text = if ctrl.cached_mediainfo_text.trim().is_empty() {
-            "暂无媒体规格信息".to_string()
+            "暂无详细媒体信息".to_string()
         } else {
             ctrl.cached_mediainfo_text.clone()
         };
@@ -203,7 +285,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
         );
         div()
             .w_full()
-            .h(px(280.0))
+            .h(px(216.0))
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -211,7 +293,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 div()
                     .flex_1()
                     .min_h(px(0.0))
-                    .rounded(px(8.0))
+                    .rounded(px(10.0))
                     .border_1()
                     .border_color(tokens.border_subtle)
                     .bg(tokens.pill_track)
@@ -227,7 +309,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                         div()
                             .text_size(px(11.0))
                             .text_color(tokens.fg_muted)
-                            .child("libmediainfo 异步解析"),
+                            .child("MediaInfo 完整参数"),
                     )
                     .child(secondary_button(
                         "specs-copy-mi-btn",
@@ -239,7 +321,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 this.ctrl.cached_mediainfo_text.clone(),
                             ));
-                            this.ctrl.show_hud("已复制 MediaInfo 规格文本", None, false);
+                            this.ctrl.show_hud("已复制媒体信息文本", None, false);
                             cx.notify();
                         }),
                     )),
@@ -248,17 +330,21 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
     };
 
     Some(animate_card_drop_state(
-        if is_closing { "specs-card-exit" } else { "specs-card-drop" },
-        58.0,
+        if is_closing {
+            "specs-card-exit"
+        } else {
+            "specs-card-drop"
+        },
+        56.0,
         is_closing,
         div()
             .id("tab-specs-card")
             .absolute()
-            .top(px(58.0))
-            .left(px(20.0))
-            .w(px(420.0))
+            .top(px(56.0))
+            .left(px(18.0))
+            .w(px(396.0))
             .p(px(14.0))
-            .rounded(px(12.0))
+            .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
@@ -273,10 +359,10 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(px(13.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(tokens.fg_primary)
-                            .child(ctrl.i18n.tr("specs_title").to_string()),
+                            .child("媒体信息"),
                     )
                     .child(
                         div()
@@ -285,7 +371,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             .gap(px(6.0))
                             .child(pill_group(
                                 "specs-tab-seg",
-                                &[(false, "实时管线"), (true, "MediaInfo")],
+                                &[(false, "概览"), (true, "MediaInfo")],
                                 is_mi,
                                 tokens,
                                 cx.listener(|this, &tab, _, cx| {
@@ -308,36 +394,49 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             )),
                     ),
             )
-            .child(body),
+            .child(animate_pane_reveal(
+                if is_mi {
+                    "specs-pane-mi"
+                } else {
+                    "specs-pane-overview"
+                },
+                div().w_full().child(body),
+            )),
     ))
 }
 
-fn spec_kv(
+fn spec_row(
     k: &'static str,
     v: &str,
+    has_divider: bool,
     tokens: crate::theme::tokens::ThemeTokens,
 ) -> AnyElement {
-    div()
+    let mut row = div()
         .w_full()
+        .h(px(30.0))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(10.0))
         .child(
             div()
-                .text_size(px(12.0))
+                .flex_shrink_0()
+                .text_size(px(11.5))
                 .text_color(tokens.fg_muted)
                 .child(k),
         )
         .child(
             div()
-                .max_w(px(270.0))
+                .max_w(px(250.0))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(12.0))
+                .text_size(px(11.5))
                 .text_color(tokens.fg_primary)
                 .child(v.to_string()),
-        )
-        .into_any_element()
+        );
+    if has_divider {
+        row = row.border_b_1().border_color(rgba(0xffffff0a));
+    }
+    row.into_any_element()
 }

@@ -20,6 +20,7 @@ use crate::overlays::{
     error_card::{
         render_error_recovery_card, render_power_countdown_banner, render_undo_toast,
     },
+    folder_import_modal::render_folder_import_modal,
     format_osd::render_format_osd, gif_snap_modal::render_gif_snap_modal,
     goto_time_modal::render_goto_time_modal, open_url_modal::render_open_url_modal,
     quick_search::render_quick_search_modal,
@@ -60,6 +61,7 @@ pub struct PlayerShell {
     #[cfg(target_os = "windows")]
     pub audio_watchdog: AudioEndpointWatchdog,
     pub last_mini_geom: (bool, bool, bool),
+    pub last_synced_pinned: Option<bool>,
 }
 
 impl PlayerShell {
@@ -69,6 +71,7 @@ impl PlayerShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let initial_pin = ctrl.is_pinned();
         let shell = Self {
             ctrl,
             focus_handle,
@@ -77,7 +80,11 @@ impl PlayerShell {
             #[cfg(target_os = "windows")]
             audio_watchdog: AudioEndpointWatchdog::new(),
             last_mini_geom: (false, true, false),
+            last_synced_pinned: Some(initial_pin),
         };
+        if initial_pin {
+            shell.sync_host_pin_state();
+        }
         shell.spawn_telemetry_loop(cx);
         shell
     }
@@ -142,6 +149,13 @@ impl PlayerShell {
 
         if self.ctrl.snapshot.media_path.is_some() && self.ctrl.sync_from_engine() {
             dirty = true;
+        }
+
+        // Keep OS HWND_TOPMOST strictly in sync with `PinMode::Always` / `PinMode::WhilePlaying`.
+        let want_pinned = self.ctrl.is_pinned();
+        if self.last_synced_pinned != Some(want_pinned) {
+            self.last_synced_pinned = Some(want_pinned);
+            self.sync_host_pin_state();
         }
 
         if let Some(save_at) = self.ctrl.settings_dirty_save_at
@@ -259,6 +273,20 @@ impl PlayerShell {
             self.ctrl.closing_popover = None;
             dirty = true;
         }
+        if self
+            .ctrl
+            .playlist_search_closing_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(165))
+        {
+            self.ctrl.playlist_search_closing_at = None;
+            dirty = true;
+        }
+        for slot in &mut self.ctrl.assoc_cat_closing_at {
+            if slot.is_some_and(|t| t.elapsed() >= Duration::from_millis(180)) {
+                *slot = None;
+                dirty = true;
+            }
+        }
         if self.ctrl.closing_specs_until.is_some_and(|u| now >= u) {
             self.ctrl.closing_specs_until = None;
             dirty = true;
@@ -299,6 +327,10 @@ impl PlayerShell {
                     self.ctrl.settings.general.saved_window_size = (lw, lh);
                     let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
                     dirty = true;
+                }
+                if let Some((lx, ly)) = window_anim::take_user_manual_moved() {
+                    self.ctrl.settings.general.saved_window_pos = Some((lx, ly));
+                    let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
                 }
                 if self.ctrl.fit_video_pending
                     && self.ctrl.video_source_size.0 >= 64
@@ -584,6 +616,15 @@ impl Render for PlayerShell {
             self.ctrl.focus_initialized = true;
             self.focus_handle.focus(window, cx);
         }
+        // Keep `is_fullscreen` strictly synced with OS window fullscreen state (prevents clock/battery lingering when windowed).
+        let os_fs = window.is_fullscreen();
+        if self.ctrl.is_fullscreen != os_fs {
+            self.ctrl.is_fullscreen = os_fs;
+            #[cfg(target_os = "windows")]
+            if let Some(host) = self.hdr_host {
+                host.set_fullscreen_chrome(os_fs);
+            }
+        }
 
         let vp = window.viewport_size();
         let win_w = f32::from(vp.width).max(320.0);
@@ -718,6 +759,9 @@ impl Render for PlayerShell {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    if this.ctrl.has_modal_open() {
+                        return;
+                    }
                     this.ctrl.active_popover = None;
                     this.ctrl.playlist_row_menu = None;
                     this.ctrl.timeline_menu = None;
@@ -728,21 +772,13 @@ impl Render for PlayerShell {
             )
             .on_drop(cx.listener(move |this, dropped: &ExternalPaths, win, cx| {
                 this.ctrl.drag_hover_active = false;
+                if this.ctrl.has_modal_open() {
+                    return;
+                }
                 let width = f32::from(win.viewport_size().width).max(320.0);
                 let play_now = this.ctrl.last_pointer_pos.0 <= width * 0.70;
-                let paths = dropped.paths();
-                if play_now {
-                    if let Some(first) = paths.first() {
-                        this.ctrl.open_path(first.clone(), true);
-                    }
-                    if paths.len() > 1 {
-                        this.ctrl.enqueue_paths(&paths[1..], "");
-                    }
-                } else {
-                    this.ctrl.enqueue_paths(paths, "");
-                    this.ctrl
-                        .show_hud(format!("已加入队列 ({} 项)", paths.len()), None, false);
-                }
+                this.ctrl
+                    .handle_dropped_or_opened_paths(dropped.paths(), play_now);
                 cx.notify();
             }));
 
@@ -792,12 +828,18 @@ impl Render for PlayerShell {
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(|this, _, win, cx| {
+                            if this.ctrl.has_modal_open() {
+                                return;
+                            }
                             let act = this.ctrl.settings.playback.mouse_middle_click;
                             this.execute_mouse_action(act, win);
                             cx.notify();
                         }),
                     )
                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                        if this.ctrl.has_modal_open() {
+                            return;
+                        }
                         let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
                         if dy.abs() < 0.5 {
                             return;
@@ -815,7 +857,8 @@ impl Render for PlayerShell {
                                     -f64::from(this.ctrl.settings.playback.seek_backward_secs)
                                 };
                                 let _ = this.ctrl.engine.seek_relative(step);
-                                this.ctrl.show_hud(
+                                this.ctrl.show_hud_typed(
+                                    crate::controller::HudKind::Seek,
                                     if step > 0.0 {
                                         format!("快进 +{step:.0}s")
                                     } else {
@@ -902,10 +945,11 @@ impl Render for PlayerShell {
             render_drop_zones(self),
             render_quick_search_modal(self, cx),
             render_open_url_modal(self, cx),
+            render_folder_import_modal(self, cx),
             render_goto_time_modal(self, cx),
             render_gif_snap_modal(self, cx),
             render_contact_sheet_modal(self, cx),
-            render_settings_modal(self, cx),
+            render_settings_modal(self, win_w, win_h, cx),
             render_playlist_row_menu(self, win_w, win_h, cx),
             render_timeline_context_menu(self, win_w, win_h, cx),
             render_context_menu(self, win_w, win_h, cx),
@@ -916,44 +960,62 @@ impl Render for PlayerShell {
             root = root.child(overlay);
         }
 
-        // Floating control-bar / titlebar tooltip pill (hidden whenever any popover or context menu is open)
-        if self.ctrl.active_popover.is_none()
-            && self.ctrl.context_menu_pos.is_none()
-            && let Some(tip) = self.ctrl.hovered_tooltip.as_ref()
-        {
-            let is_titlebar_tip = tip.anchor_id.starts_with("titlebar-") || tip.anchor_id.starts_with("win-");
+        // Floating positioned & animated tooltip anchored directly to the hovered button's painted bounds
+        let allow_tip = self.ctrl.context_menu_pos.is_none()
+            && self.ctrl.playlist_row_menu.is_none()
+            && self.ctrl.timeline_menu.is_none()
+            && (self.ctrl.active_popover.is_none()
+                || self.ctrl.active_popover == Some(ActivePopover::Playlist));
+        if allow_tip && let Some(tip) = self.ctrl.hovered_tooltip.as_ref() {
             let pill = crate::components::tooltip::tooltip_pill(
                 tip.label.clone(),
                 tip.shortcut.clone().map(SharedString::from),
                 tokens,
             );
-            let mut wrap = div()
+            let char_count = tip.label.chars().count() as f32;
+            let kbd_w = tip.shortcut.as_ref().map_or(0.0, |s| s.len() as f32 * 7.0 + 20.0);
+            let est_w = (char_count * 12.0 + kbd_w + 26.0).clamp(56.0, 260.0);
+            let cx_pos = tip.anchor_x.unwrap_or(win_w * 0.5);
+            let left_px = (cx_pos - est_w * 0.5).clamp(12.0, (win_w - est_w - 12.0).max(12.0));
+            let top_px = match (tip.anchor_y, tip.below) {
+                (Some(y), true) => y.clamp(8.0, (win_h - 38.0).max(8.0)),
+                (Some(y), false) => (y - 30.0).clamp(8.0, (win_h - 38.0).max(8.0)),
+                (None, true) => 52.0,
+                (None, false) => (win_h - 132.0).max(8.0),
+            };
+            let below = tip.below;
+            let anim_id = SharedString::from(format!("tip-fade-{}", tip.seq));
+            let animated = div()
+                .id(anim_id.clone())
                 .absolute()
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(pill);
-            if is_titlebar_tip {
-                wrap = wrap.top(px(52.0));
-            } else {
-                wrap = wrap.bottom(px(102.0));
-            }
-            root = root.child(wrap);
+                .left(px(left_px))
+                .top(px(top_px))
+                .shadow(crate::components::motion::elevated_popover_shadow())
+                .rounded(px(8.0))
+                .child(pill)
+                .with_animation(
+                    anim_id,
+                    Animation::new(Duration::from_millis(145)).with_easing(ease_out_quint()),
+                    move |el, t| {
+                        let dy = if below { -4.0 * (1.0 - t) } else { 4.0 * (1.0 - t) };
+                        el.opacity(t).mt(px(dy))
+                    },
+                );
+            root = root.child(animated);
         }
 
-        // Subtle 180ms settle fade when toggling fullscreen so the mode switch feels composed rather than harsh.
+        // Keep root solid on cold start (Win11 DWM handles native window open atomically without desktop flash);
+        // apply subtle 160ms settle fade only on fullscreen transitions.
         let fs_seq = self.ctrl.fullscreen_transition_seq;
         if fs_seq > 0 {
             return root
                 .with_animation(
                     SharedString::from(format!("fullscreen-settle-{fs_seq}")),
-                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                    move |el, t| el.opacity((0.86 + 0.14 * t) * close_opacity),
+                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                    move |el, t| el.opacity((0.88 + 0.12 * t) * close_opacity),
                 )
                 .into_any_element();
         }
-
         root.into_any_element()
     }
 }

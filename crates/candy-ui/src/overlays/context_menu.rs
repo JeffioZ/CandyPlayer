@@ -3,6 +3,7 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::motion::animate_card_drop;
+use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::components::tooltip::kbd_badge;
 use crate::controller::ActivePopover;
 use candy_core::state::MediaKind;
@@ -10,6 +11,26 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, Window, div, px, rgba,
 };
+
+fn place_menu_in_bounds(raw_x: f32, raw_y: f32, menu_w: f32, menu_h: f32, win_w: f32, win_h: f32) -> (f32, f32, f32) {
+    let max_h = (win_h - 16.0).max(120.0);
+    let eff_h = menu_h.min(max_h);
+    let x = if raw_x + menu_w + 8.0 <= win_w {
+        raw_x.max(8.0)
+    } else if raw_x - menu_w >= 8.0 {
+        raw_x - menu_w
+    } else {
+        (win_w - menu_w - 8.0).max(8.0)
+    };
+    let y = if raw_y + eff_h + 8.0 <= win_h {
+        raw_y.max(8.0)
+    } else if raw_y - eff_h >= 8.0 {
+        raw_y - eff_h
+    } else {
+        (win_h - eff_h - 8.0).max(8.0)
+    };
+    (x, y, max_h)
+}
 
 pub fn render_context_menu(
     shell: &PlayerShell,
@@ -24,9 +45,8 @@ pub fn render_context_menu(
     let is_audio = !is_empty
         && (ctrl.snapshot.media_kind == MediaKind::Audio || ctrl.snapshot.audio_only_mode);
     let menu_w = 236.0f32;
-    let menu_h = 524.0f32;
-    let x = raw_x.clamp(8.0, (win_w - menu_w - 8.0).max(8.0));
-    let y = raw_y.clamp(8.0, (win_h - menu_h - 8.0).max(8.0));
+    let menu_h = 508.0f32;
+    let (x, y, max_h) = place_menu_in_bounds(raw_x, raw_y, menu_w, menu_h, win_w, win_h);
     let scale_disabled = is_empty || ctrl.snapshot.mini_audio_mode;
 
     let mut scale_pills = div()
@@ -91,7 +111,7 @@ pub fn render_context_menu(
 
     let scale_row = div()
         .w_full()
-        .h(px(30.0))
+        .h(px(28.0))
         .px(px(10.0))
         .opacity(if scale_disabled { 0.35 } else { 1.0 })
         .flex()
@@ -105,25 +125,14 @@ pub fn render_context_menu(
         )
         .child(scale_pills);
 
-    Some(animate_card_drop(
-        "ctx-menu-drop",
-        y,
-        div()
-            .id("canvas-context-menu")
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(menu_w))
-            .p(px(6.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(tokens.border_modal)
-            .bg(tokens.l3_modal)
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(ctx_item(
+    let menu_items = div()
+        .id("canvas-context-menu-scroll")
+        .w_full()
+        .max_h(px((max_h - 14.0).max(100.0)))
+        .flex()
+        .flex_col()
+        .gap(px(1.5))
+        .child(ctx_item(
                 "ctx-play",
                 if ctrl.snapshot.is_playing {
                     "暂停"
@@ -313,7 +322,7 @@ pub fn render_context_menu(
             ))
             .child(ctx_item(
                 "ctx-specs",
-                "媒体规格 / MediaInfo",
+                "媒体信息",
                 Some("Tab"),
                 is_empty,
                 tokens,
@@ -339,7 +348,28 @@ pub fn render_context_menu(
                     this.ctrl.toggle_popover(ActivePopover::Settings);
                     cx.notify();
                 }),
-            )),
+            ));
+
+    let body = with_vertical_scrollbar("ctx-menu-scrollbar", menu_items, &ctrl.scrolls.context_menu, cx);
+
+    Some(animate_card_drop(
+        "ctx-menu-drop",
+        y,
+        div()
+            .id("canvas-context-menu")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .max_h(px(max_h))
+            .p(px(6.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(tokens.border_modal)
+            .bg(tokens.l3_modal)
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(body),
     ))
 }
 
@@ -363,13 +393,13 @@ fn ctx_item(
     let mut row = div()
         .id(id)
         .w_full()
-        .h(px(28.0))
+        .h(px(26.0))
         .px(px(10.0))
         .rounded(px(7.0))
         .flex()
         .items_center()
         .justify_between()
-        .text_size(px(13.0))
+        .text_size(px(12.5))
         .text_color(tokens.fg_primary)
         .child(label);
 
@@ -397,9 +427,8 @@ pub fn render_playlist_row_menu(
     let (item_path, raw_x, raw_y) = shell.ctrl.playlist_row_menu.as_ref()?;
     let tokens = shell.ctrl.tokens();
     let menu_w = 204.0f32;
-    let menu_h = 176.0f32;
-    let x = raw_x.clamp(8.0, (win_w - menu_w - 8.0).max(8.0));
-    let y = raw_y.clamp(8.0, (win_h - menu_h - 8.0).max(8.0));
+    let menu_h = 172.0f32;
+    let (x, y, max_h) = place_menu_in_bounds(*raw_x, *raw_y, menu_w, menu_h, win_w, win_h);
 
     let p_play = std::path::PathBuf::from(item_path);
     let p_reveal = std::path::PathBuf::from(item_path);
@@ -417,6 +446,8 @@ pub fn render_playlist_row_menu(
             .left(px(x))
             .top(px(y))
             .w(px(menu_w))
+            .max_h(px(max_h))
+            .overflow_hidden()
             .p(px(6.0))
             .rounded(px(12.0))
             .border_1()
@@ -464,7 +495,7 @@ pub fn render_playlist_row_menu(
             ))
             .child(ctx_item(
                 "pl-ctx-specs",
-                "查看媒体规格",
+                "查看媒体信息",
                 None,
                 !is_local,
                 tokens,
@@ -514,9 +545,8 @@ pub fn render_timeline_context_menu(
     let tokens = shell.ctrl.tokens();
     let has_ab = shell.ctrl.snapshot.ab_loop.is_some();
     let menu_w = 216.0f32;
-    let menu_h = 206.0f32;
-    let x = raw_x.clamp(8.0, (win_w - menu_w - 8.0).max(8.0));
-    let y = (raw_y - menu_h - 8.0).clamp(8.0, (win_h - menu_h - 8.0).max(8.0));
+    let menu_h = 200.0f32;
+    let (x, y, max_h) = place_menu_in_bounds(raw_x, (raw_y - menu_h - 8.0).max(8.0), menu_w, menu_h, win_w, win_h);
     let tc = crate::controller::format_timecode(target_sec, false);
 
     Some(animate_card_drop(
@@ -528,6 +558,8 @@ pub fn render_timeline_context_menu(
             .left(px(x))
             .top(px(y))
             .w(px(menu_w))
+            .max_h(px(max_h))
+            .overflow_hidden()
             .p(px(6.0))
             .rounded(px(12.0))
             .border_1()

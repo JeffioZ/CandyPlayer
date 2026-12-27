@@ -45,5 +45,5 @@ Smoke Test 会自动校验：
 
 ### 3. 本地替换测试
 从 Actions Artifacts 或 Release 下载对应平台的压缩包后：
-- **Windows**：解压 `libmpv-2.dll` 覆盖放入 `bin/libmpv-2.dll`（开发期）或 `candyplayer.exe` 同级目录。
+- **Windows**：解压 `libmpv-2.dll` 覆盖放入 `bin/libmpv-2.dll`（开发期）或 `CandyPlayer.exe` 同级目录。
 - **macOS**：解压 `libmpv.2.dylib`、`lib/` 与 `vulkan/icd.d/MoltenVK_icd.json` 至 `.app/Contents/Frameworks/` 或运行目录。

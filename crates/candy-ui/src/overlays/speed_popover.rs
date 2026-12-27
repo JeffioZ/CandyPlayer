@@ -7,7 +7,7 @@ use crate::components::slider::clickable_slider_bar;
 use crate::controller::ActivePopover;
 use gpui::{
     AnyElement, Context, InteractiveElement, MouseButton, ParentElement, SharedString, Styled, div,
-    px,
+    prelude::FluentBuilder as _, px,
 };
 
 const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
@@ -39,7 +39,7 @@ pub fn render_speed_popover(
         chips = chips.child(
             div()
                 .id(id)
-                .w(px(64.5))
+                .w(px(63.5))
                 .h(px(28.0))
                 .rounded(px(7.0))
                 .border_1()
@@ -120,9 +120,30 @@ pub fn render_speed_popover(
                     )
                     .child(
                         div()
+                            .id("speed-readout-reset")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
                             .text_size(px(21.0))
                             .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(tokens.fg_primary)
+                            .text_color(if (cur - 1.0).abs() > 0.02 {
+                                tokens.accent_hdr
+                            } else {
+                                tokens.fg_primary
+                            })
+                            .when((cur - 1.0).abs() > 0.02, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(tokens.control_fill))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.ctrl.snapshot.speed = 1.0;
+                                            let _ = this.ctrl.engine.set_speed(1.0);
+                                            this.ctrl.show_hud("倍速已恢复 1.00x", None, false);
+                                            cx.notify();
+                                        }),
+                                    )
+                            })
                             .child(format!("{cur:.2}x")),
                     ),
             )

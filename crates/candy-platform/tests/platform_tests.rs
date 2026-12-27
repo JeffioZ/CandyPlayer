@@ -68,25 +68,25 @@ fn association_icon_categories_and_default_icon_resource_ids() {
     assert_eq!(classify_extension_icon_kind("ass"), AssocIconKind::Subtitle);
     assert_eq!(classify_extension_icon_kind("lrc"), AssocIconKind::Subtitle);
 
-    let exe = Path::new(r"C:\Apps\CandyPlayer\candyplayer.exe");
+    let exe = Path::new(r"C:\Apps\CandyPlayer\CandyPlayer.exe");
     assert_eq!(
         resolve_default_icon_spec(exe, AssocIconKind::Video, None),
-        r#""C:\Apps\CandyPlayer\candyplayer.exe",-101"#
+        r#""C:\Apps\CandyPlayer\CandyPlayer.exe",-101"#
     );
     assert_eq!(
         resolve_default_icon_spec(exe, AssocIconKind::Audio, None),
-        r#""C:\Apps\CandyPlayer\candyplayer.exe",-102"#
+        r#""C:\Apps\CandyPlayer\CandyPlayer.exe",-102"#
     );
     assert_eq!(
         resolve_default_icon_spec(exe, AssocIconKind::Disc, None),
-        r#""C:\Apps\CandyPlayer\candyplayer.exe",-103"#
+        r#""C:\Apps\CandyPlayer\CandyPlayer.exe",-103"#
     );
     assert_eq!(
         resolve_default_icon_spec(exe, AssocIconKind::Playlist, None),
-        r#""C:\Apps\CandyPlayer\candyplayer.exe",-104"#
+        r#""C:\Apps\CandyPlayer\CandyPlayer.exe",-104"#
     );
     assert_eq!(
         resolve_default_icon_spec(exe, AssocIconKind::Subtitle, None),
-        r#""C:\Apps\CandyPlayer\candyplayer.exe",-105"#
+        r#""C:\Apps\CandyPlayer\CandyPlayer.exe",-105"#
     );
 }

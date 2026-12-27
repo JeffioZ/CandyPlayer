@@ -3,14 +3,16 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::{primary_button, secondary_button};
-use crate::components::motion::animate_pane_reveal;
+use crate::components::svg_icon::{IconKind, render_icon};
 use crate::components::switch::toggle_switch;
 use crate::settings::{settings_group, settings_row, settings_row_with_hint};
 use candy_core::associations::{AssocCategory, ExtensionMediaRole, FORMAT_CATALOG};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px, rgba,
+    Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, Styled, div, ease_out_quint,
+    prelude::FluentBuilder as _, px, rgba,
 };
+use std::time::Duration;
 
 const CATEGORIES: &[AssocCategory] = &[
     AssocCategory::MainVideo,
@@ -202,8 +204,11 @@ pub fn render_tab_assoc(
             .filter(|e| assoc.selected_extensions.iter().any(|s| s == e.ext))
             .count();
         let is_open = shell.ctrl.assoc_cat_open[cat_idx];
+        let is_closing = shell.ctrl.is_assoc_cat_closing(cat_idx);
+        let body_visible = is_open || is_closing;
         let fold_head_id = SharedString::from(format!("assoc-fold-head-{cat_idx}"));
 
+        let all_selected = cat_sel == cat_entries.len() && !cat_entries.is_empty();
         let mut fold_card = div()
             .w_full()
             .mt(px(10.0))
@@ -220,12 +225,13 @@ pub fn render_tab_assoc(
                     .w_full()
                     .px(px(14.0))
                     .py(px(10.0))
-                    .border_b_1()
-                    .border_color(if is_open {
-                        tokens.border_subtle
-                    } else {
-                        rgba(0x00000000)
+                    .when(is_open, |d| {
+                        d.rounded_tl(px(11.0))
+                            .rounded_tr(px(11.0))
+                            .border_b_1()
+                            .border_color(tokens.border_subtle)
                     })
+                    .when(!is_open, |d| d.rounded(px(11.0)))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -234,7 +240,7 @@ pub fn render_tab_assoc(
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.ctrl.assoc_cat_open[cat_idx] = !this.ctrl.assoc_cat_open[cat_idx];
+                            this.ctrl.toggle_assoc_category(cat_idx);
                             cx.notify();
                         }),
                     )
@@ -252,57 +258,72 @@ pub fn render_tab_assoc(
                             )
                             .child(
                                 div()
+                                    .px(px(7.0))
+                                    .py(px(1.5))
+                                    .rounded(px(999.0))
+                                    .bg(if all_selected {
+                                        tokens.selected_row_bg
+                                    } else {
+                                        tokens.control_fill
+                                    })
                                     .text_size(px(11.0))
-                                    .text_color(tokens.fg_muted)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(if all_selected {
+                                        tokens.accent_primary_hover
+                                    } else {
+                                        tokens.fg_muted
+                                    })
                                     .child(format!("{cat_sel} / {}", cat_entries.len())),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(tokens.fg_muted)
-                            .child(if is_open { "▴" } else { "▾" }),
-                    ),
+                    .child(render_icon(
+                        if is_open {
+                            IconKind::ChevronUp
+                        } else {
+                            IconKind::ChevronDown
+                        },
+                        13.0,
+                        tokens.fg_muted,
+                    )),
             );
 
-        if is_open {
-            // Clean 5-column checkbox chip grid matching `proto/styles.css` `.ext-grid` / `.ext-chip`!
-            let mut chips = div().p(px(12.0)).flex().flex_wrap().gap(px(6.0));
+        if body_visible {
+            let mut chips = div().p(px(12.0)).flex().flex_wrap().gap(px(6.5));
             for entry in &cat_entries {
                 let ext_str = entry.ext.to_string();
                 let selected = assoc.selected_extensions.iter().any(|s| s == entry.ext);
                 let chip_id = SharedString::from(format!("ext-chip-{}", entry.ext));
 
                 let checkbox = div()
-                    .w(px(11.0))
-                    .h(px(11.0))
-                    .rounded(px(3.0))
+                    .w(px(15.0))
+                    .h(px(15.0))
+                    .flex_shrink_0()
+                    .rounded(px(4.5))
                     .border_1()
                     .border_color(if selected {
                         tokens.accent_primary
                     } else {
-                        tokens.border_glass
+                        tokens.border_control
                     })
                     .bg(if selected {
                         tokens.accent_primary
                     } else {
-                        rgba(0x00000000)
+                        rgba(0xffffff08)
                     })
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(8.5))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(tokens.fg_inverse)
-                    .child(if selected { "✓" } else { "" });
+                    .children(selected.then(|| {
+                        render_icon(IconKind::Check, 10.0, tokens.fg_inverse)
+                    }));
 
                 chips = chips.child(
                     div()
                         .id(chip_id)
-                        .w(px(90.0))
-                        .h(px(28.0))
-                        .px(px(8.0))
-                        .rounded(px(7.0))
+                        .w(px(94.0))
+                        .h(px(30.0))
+                        .px(px(9.0))
+                        .rounded(px(8.0))
                         .border_1()
                         .border_color(if selected {
                             tokens.selected_row_border
@@ -312,19 +333,30 @@ pub fn render_tab_assoc(
                         .bg(if selected {
                             tokens.selected_row_bg
                         } else {
-                            tokens.pill_track
+                            rgba(0xffffff05)
                         })
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
+                        .font_weight(if selected {
+                            gpui::FontWeight::MEDIUM
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
                         .text_color(if selected {
                             tokens.fg_primary
                         } else {
-                            tokens.fg_muted
+                            tokens.fg_secondary
                         })
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(7.0))
                         .cursor_pointer()
-                        .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
+                        .hover(|s| {
+                            if selected {
+                                s.bg(tokens.control_hover)
+                            } else {
+                                s.bg(tokens.control_fill).text_color(tokens.fg_primary)
+                            }
+                        })
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -342,10 +374,27 @@ pub fn render_tab_assoc(
                         .child(format!(".{}", entry.ext)),
                 );
             }
-            fold_card = fold_card.child(animate_pane_reveal(
-                SharedString::from(format!("assoc-chips-{cat_idx}")),
-                chips,
+            let rows = cat_entries.len().div_ceil(5).max(1);
+            let target_h = 24.0 + (rows as f32) * 30.0 + ((rows.saturating_sub(1)) as f32) * 6.5;
+            let anim_id = SharedString::from(format!(
+                "assoc-chips-{cat_idx}-{}-{}",
+                if is_closing { "out" } else { "in" },
+                shell.ctrl.assoc_cat_seq[cat_idx]
             ));
+            fold_card = fold_card.child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(chips)
+                    .with_animation(
+                        anim_id,
+                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        move |el, t| {
+                            let k = if is_closing { (1.0 - t).max(0.0) } else { t };
+                            el.max_h(px(target_h * k)).opacity(k)
+                        },
+                    ),
+            );
         }
 
         page = page.child(fold_card);

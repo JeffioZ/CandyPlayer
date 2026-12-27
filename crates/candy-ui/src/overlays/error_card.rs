@@ -2,12 +2,13 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::{icon_button, primary_button, secondary_button};
+use crate::components::motion::elevated_popover_shadow;
 use crate::components::svg_icon::IconKind;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
-    px,
+    Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Styled, div, ease_out_quint, px,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub fn render_error_recovery_card(
     shell: &PlayerShell,
@@ -32,6 +33,7 @@ pub fn render_error_recovery_card(
                     .border_1()
                     .border_color(tokens.border_glass)
                     .bg(tokens.l2_popover)
+                    .shadow(elevated_popover_shadow())
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
@@ -124,6 +126,11 @@ pub fn render_error_recovery_card(
                             )),
                     ),
             )
+            .with_animation(
+                "err-card-in",
+                Animation::new(Duration::from_millis(175)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(-6.0 * (1.0 - t))),
+            )
             .into_any_element(),
     )
 }
@@ -149,6 +156,7 @@ pub fn render_undo_toast(
             .border_1()
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
+            .shadow(elevated_popover_shadow())
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -170,6 +178,11 @@ pub fn render_undo_toast(
                     cx.notify();
                 }),
             ))
+            .with_animation(
+                "undo-toast-in",
+                Animation::new(Duration::from_millis(165)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).mb(px(-6.0 * (1.0 - t))),
+            )
             .into_any_element(),
     )
 }
@@ -210,6 +223,7 @@ pub fn render_power_countdown_banner(
                     .border_1()
                     .border_color(tokens.accent_hdr)
                     .bg(tokens.l3_modal)
+                    .shadow(elevated_popover_shadow())
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -242,7 +256,12 @@ pub fn render_power_countdown_banner(
                             this.ctrl.show_hud("已取消定时动作", None, false);
                             cx.notify();
                         }),
-                    )),
+                    ))
+                    .with_animation(
+                        "power-cd-in",
+                        Animation::new(Duration::from_millis(170)).with_easing(ease_out_quint()),
+                        |el, t| el.opacity(t).mt(px(-6.0 * (1.0 - t))),
+                    ),
             )
             .into_any_element(),
     )

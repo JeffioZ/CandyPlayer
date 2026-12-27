@@ -11,26 +11,56 @@ use crate::controller::{ActivePopover, ActiveTooltip};
 use crate::theme::tokens::{FONT_XS, RADIUS_MODAL, RADIUS_SM};
 use candy_core::state::MediaKind;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, rgba,
+    AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, StatefulInteractiveElement, Styled, canvas, div, px, rgba,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 
-fn with_tip(
+pub fn with_tip(
     id: &'static str,
     label: String,
     shortcut: Option<&'static str>,
+    below: bool,
     child: AnyElement,
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
     let sc = shortcut.map(str::to_string);
+    let bounds_cell: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let capture = Rc::clone(&bounds_cell);
+    let read = Rc::clone(&bounds_cell);
     div()
         .id(gpui::SharedString::from(format!("tip-wrap-{id}")))
+        .relative()
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             if *hovered {
+                let (ax, ay) = if let Some(b) = read.get() {
+                    let cx_pos = f32::from(b.origin.x) + f32::from(b.size.width) * 0.5;
+                    let cy_pos = if below {
+                        f32::from(b.origin.y) + f32::from(b.size.height) + 6.0
+                    } else {
+                        f32::from(b.origin.y) - 6.0
+                    };
+                    (Some(cx_pos), Some(cy_pos))
+                } else {
+                    (Some(this.ctrl.last_pointer_pos.0), None)
+                };
+                let is_same = this
+                    .ctrl
+                    .hovered_tooltip
+                    .as_ref()
+                    .is_some_and(|t| t.anchor_id == id);
+                if !is_same {
+                    this.ctrl.tooltip_seq = this.ctrl.tooltip_seq.wrapping_add(1);
+                }
                 this.ctrl.hovered_tooltip = Some(ActiveTooltip {
                     label: label.clone(),
                     shortcut: sc.clone(),
                     anchor_id: id,
+                    anchor_x: ax,
+                    anchor_y: ay,
+                    below,
+                    seq: this.ctrl.tooltip_seq,
                 });
             } else if this
                 .ctrl
@@ -42,6 +72,16 @@ fn with_tip(
             }
             cx.notify();
         }))
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    capture.set(Some(bounds));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
         .child(child)
         .into_any_element()
 }
@@ -65,7 +105,7 @@ pub fn render_control_bar(
         IconKind::Play
     };
 
-    let mut primary_play = div()
+    let primary_play = div()
         .id("ctrl-play-anchor")
         .w(px(36.0))
         .h(px(36.0))
@@ -75,24 +115,24 @@ pub fn render_control_bar(
         .flex()
         .items_center()
         .justify_center()
-        .child(render_icon(play_icon, 16.0, tokens.fg_inverse));
-
-    if is_empty {
-        primary_play = primary_play.opacity(0.34);
-    } else {
-        primary_play = primary_play
-            .cursor_pointer()
-            .hover(|s| s.bg(tokens.accent_primary_hover))
-            .active(|s| s.bg(tokens.accent_primary_active))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
+        .cursor_pointer()
+        .hover(|s| s.bg(tokens.accent_primary_hover))
+        .active(|s| s.bg(tokens.accent_primary_active))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                if this.ctrl.snapshot.media_path.is_none() {
+                    if !this.ctrl.resume_last_played_media() {
+                        this.open_files_async(cx);
+                    }
+                } else {
                     this.ctrl.toggle_play_pause();
-                    cx.notify();
-                }),
-            );
-    }
+                }
+                cx.notify();
+            }),
+        )
+        .child(render_icon(play_icon, 16.0, tokens.fg_inverse));
 
     let tip_prev = ctrl.i18n.tr("tip_prev").to_string();
     let tip_next = ctrl.i18n.tr("tip_next").to_string();
@@ -120,6 +160,7 @@ pub fn render_control_bar(
             "ctrl-prev-btn",
             tip_prev,
             Some("PgUp"),
+            false,
             icon_button(
                 "ctrl-prev-btn",
                 IconKind::Prev,
@@ -140,11 +181,25 @@ pub fn render_control_bar(
             ),
             cx,
         ))
-        .child(primary_play)
+        .child(with_tip(
+            "ctrl-play-anchor",
+            if is_empty {
+                "续播上次内容 / 打开文件".to_string()
+            } else if ctrl.snapshot.is_playing {
+                "暂停".to_string()
+            } else {
+                "播放".to_string()
+            },
+            Some("Space"),
+            false,
+            primary_play.into_any_element(),
+            cx,
+        ))
         .child(with_tip(
             "ctrl-next-btn",
             tip_next,
             Some("PgDn"),
+            false,
             icon_button(
                 "ctrl-next-btn",
                 IconKind::Next,
@@ -170,6 +225,7 @@ pub fn render_control_bar(
                 "ctrl-stop-btn",
                 "停止播放".to_string(),
                 None,
+                false,
                 icon_button(
                     "ctrl-stop-btn",
                     IconKind::Stop,
@@ -239,6 +295,7 @@ pub fn render_control_bar(
         "ctrl-speed-btn",
         tip_speed,
         Some("C / X"),
+        false,
         speed_btn.into_any_element(),
         cx,
     ));
@@ -248,6 +305,7 @@ pub fn render_control_bar(
             "ctrl-video-btn",
             tip_video,
             Some("Q"),
+            false,
             icon_button(
                 "ctrl-video-btn",
                 IconKind::Sliders,
@@ -280,6 +338,7 @@ pub fn render_control_bar(
             "ctrl-audio-btn",
             tip_audio,
             Some("Alt+A"),
+            false,
             tagged_icon_btn(
                 "ctrl-audio-btn",
                 IconKind::Waveform,
@@ -318,6 +377,7 @@ pub fn render_control_bar(
             "ctrl-sub-btn",
             tip_sub,
             Some("Alt+H"),
+            false,
             tagged_icon_btn(
                 "ctrl-sub-btn",
                 sub_icon,
@@ -344,6 +404,7 @@ pub fn render_control_bar(
             "ctrl-playlist-btn",
             tip_playlist,
             Some("L"),
+            false,
             icon_button(
                 "ctrl-playlist-btn",
                 IconKind::Playlist,
@@ -367,6 +428,7 @@ pub fn render_control_bar(
             "ctrl-tools-btn",
             tip_tools,
             None,
+            false,
             icon_button(
                 "ctrl-tools-btn",
                 IconKind::MoreDots,
@@ -387,6 +449,7 @@ pub fn render_control_bar(
             "ctrl-fullscreen-btn",
             tip_fs,
             Some("Enter"),
+            false,
             icon_button(
                 "ctrl-fullscreen-btn",
                 IconKind::Fullscreen,

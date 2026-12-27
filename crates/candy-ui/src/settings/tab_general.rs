@@ -33,34 +33,39 @@ pub fn render_tab_general(
         (UiLanguage::Ja, "日本語".to_string()),
     ];
 
+    let appearance_group = settings_group(
+        i18n.tr("set_grp_appearance"),
+        vec![settings_row(
+            i18n.tr("set_lang"),
+            false,
+            dropdown_select(
+                "set-lang-dd",
+                &lang_options,
+                g.language,
+                shell.ctrl.lang_dropdown_open,
+                156.0,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.lang_dropdown_open = !this.ctrl.lang_dropdown_open;
+                    cx.notify();
+                }),
+                cx.listener(|this, &lang, _, cx| {
+                    this.ctrl.lang_dropdown_open = false;
+                    this.ctrl.settings.general.language = lang;
+                    this.ctrl.i18n = I18nDict::load(lang);
+                    let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        )],
+        tokens,
+    );
+
     let win_group = settings_group(
         i18n.tr("set_grp_window"),
         vec![
-            settings_row(
-                i18n.tr("set_lang"),
-                false,
-                dropdown_select(
-                    "set-lang-dd",
-                    &lang_options,
-                    g.language,
-                    shell.ctrl.lang_dropdown_open,
-                    156.0,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.ctrl.lang_dropdown_open = !this.ctrl.lang_dropdown_open;
-                        cx.notify();
-                    }),
-                    cx.listener(|this, &lang, _, cx| {
-                        this.ctrl.lang_dropdown_open = false;
-                        this.ctrl.settings.general.language = lang;
-                        this.ctrl.i18n = I18nDict::load(lang);
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
-                tokens,
-            ),
             settings_row_with_hint(
                 i18n.tr("set_open_win"),
                 open_win_hint,
@@ -80,6 +85,23 @@ pub fn render_tab_general(
                         {
                             this.ctrl.fit_video_pending = true;
                         }
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row_with_hint(
+                "记住窗口位置与尺寸",
+                "重启后恢复上次窗口位置和大小；原显示器断开时自动居中回落主屏",
+                toggle_switch(
+                    "set-remember-geom",
+                    g.remember_window_geometry,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.settings.general.remember_window_geometry =
+                            !this.ctrl.settings.general.remember_window_geometry;
                         let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
                         cx.notify();
                     }),
@@ -270,6 +292,7 @@ pub fn render_tab_general(
     );
 
     gpui::ParentElement::children(div().w_full().flex().flex_col(), [
+        appearance_group,
         win_group,
         privacy_group,
         update_group,

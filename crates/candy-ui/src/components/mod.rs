@@ -1,4 +1,5 @@
 pub mod button;
+pub mod media_cover;
 pub mod motion;
 pub mod pill_group;
 pub mod popover_row;

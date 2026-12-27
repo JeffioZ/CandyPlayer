@@ -1,7 +1,11 @@
 //! Split `70%` (Play Immediately) / `30%` (Add to Playlist Queue) smart drag-and-drop overlay.
 
 use crate::app_shell::PlayerShell;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled, div,
+    ease_out_quint, px,
+};
+use std::time::Duration;
 
 pub fn render_drop_zones(shell: &PlayerShell) -> Option<AnyElement> {
     if !shell.ctrl.drag_hover_active {
@@ -46,6 +50,11 @@ pub fn render_drop_zones(shell: &PlayerShell) -> Option<AnyElement> {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(tokens.fg_secondary)
                     .child("+ 加入播放列表"),
+            )
+            .with_animation(
+                "drop-zones-fade",
+                Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t),
             )
             .into_any_element(),
     )

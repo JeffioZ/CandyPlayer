@@ -6,12 +6,14 @@ use crate::components::motion::{elevated_popover_shadow, snappy_spring};
 use crate::controller::format_timecode;
 use candy_core::state::MediaKind;
 use gpui::{
-    AnimationExt as _, AnyElement, Bounds, Context, ImageSource, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, StyledImage as _, Window, canvas, div, img, px, rgba,
+    Animation, AnimationExt as _, AnyElement, Bounds, Context, ImageSource, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, StyledImage as _, Window, canvas, div, ease_out_quint, img,
+    px, rgba,
 };
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 fn compute_rail_ratio(
     mouse_x: f32,
@@ -312,7 +314,11 @@ pub fn render_timeline_row(
                 .child(label),
         );
 
-        rail = rail.child(preview_col);
+        rail = rail.child(preview_col.with_animation(
+            "timeline-scrub-preview-in",
+            Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+            |el, t| el.opacity(t).mb(px(-4.0 * (1.0 - t))),
+        ));
     }
 
     let mut row = div()

@@ -74,7 +74,18 @@ impl PlayerShell {
     }
 
     pub fn minimize_host(&self, window: &mut Window) { window.minimize_window(); }
-    pub fn maximize_host(&self, window: &mut Window) { window.zoom_window(); }
+    pub fn maximize_host(&mut self, window: &mut Window) {
+        if self.ctrl.is_fullscreen {
+            self.toggle_host_fullscreen(window);
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(host) = self.hdr_host {
+            host.toggle_maximize();
+            return;
+        }
+        window.zoom_window();
+    }
     pub fn toggle_host_fullscreen(&mut self, window: &mut Window) {
         self.ctrl.pending_window_drag = None;
         self.ctrl.is_fullscreen = !self.ctrl.is_fullscreen;
@@ -83,6 +94,7 @@ impl PlayerShell {
         if let Some(host) = self.hdr_host {
             host.set_fullscreen_chrome(self.ctrl.is_fullscreen);
         }
+        self.last_synced_pinned = None;
         window.toggle_fullscreen();
     }
 
@@ -254,6 +266,15 @@ impl PlayerShell {
             return;
         }
 
+        // 3c. Folder Import modal Enter confirms including subfolders
+        if self.ctrl.active_popover == Some(ActivePopover::FolderImport) {
+            if key == "enter" && !ctrl_or_cmd {
+                self.ctrl.confirm_folder_import(true);
+                cx.notify();
+            }
+            return;
+        }
+
         // 4. Quick Search modal live text typing, Ctrl+V paste & Arrow Up/Down navigation (`Ctrl+K`)
         if self.ctrl.active_popover == Some(ActivePopover::QuickSearch) {
             if key == "v" && ctrl_or_cmd {
@@ -315,10 +336,42 @@ impl PlayerShell {
             return;
         }
 
-        // 5. Playlist drawer selection shortcuts (`Ctrl+A` select all, `Delete`/`Backspace` remove selected)
+        // 5. Playlist drawer inline search typing & selection shortcuts (`Ctrl+F` search, `Ctrl+A` select all, `Delete`/`Backspace` remove selected)
         if self.ctrl.active_popover == Some(ActivePopover::Playlist)
             && self.ctrl.playlist_tab == crate::controller::PlaylistTab::Queue
         {
+            if ctrl_or_cmd && !ks.modifiers.alt && !ks.modifiers.shift && key == "f" {
+                let next = !self.ctrl.playlist_search_open;
+                self.ctrl.set_playlist_search_open(next);
+                cx.notify();
+                return;
+            }
+            if self.ctrl.playlist_search_open {
+                if key == "v" && ctrl_or_cmd {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(text) = item.text()
+                    {
+                        self.ctrl.playlist_filter.query.push_str(text.trim());
+                        cx.notify();
+                    }
+                    return;
+                }
+                if !ctrl_or_cmd {
+                    if key == "backspace" {
+                        self.ctrl.playlist_filter.query.pop();
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(ch) = &ks.key_char
+                        && !ch.chars().all(char::is_control)
+                    {
+                        self.ctrl.playlist_filter.query.push_str(ch);
+                        cx.notify();
+                        return;
+                    }
+                }
+                return;
+            }
             if ctrl_or_cmd && !ks.modifiers.alt && !ks.modifiers.shift && key == "a" {
                 self.ctrl.playlist_select_mode = true;
                 self.ctrl.select_all_visible_playlist();
@@ -333,6 +386,22 @@ impl PlayerShell {
                 cx.notify();
                 return;
             }
+        }
+
+        // 5.5 Modal isolation: when a blocking modal dialog (Settings, OpenUrl, GoToTime,
+        // ContactSheet, GifSnap, FolderImport, QuickSearch) is active, block all underlying
+        // playback & navigation shortcuts so users cannot accidentally toggle play/seek/fullscreen behind it.
+        if self.ctrl.has_modal_open() {
+            if ctrl_or_cmd
+                && !ks.modifiers.alt
+                && !ks.modifiers.shift
+                && key == ","
+                && self.ctrl.active_popover == Some(ActivePopover::Settings)
+            {
+                self.ctrl.close_active_popover();
+                cx.notify();
+            }
+            return;
         }
 
         // 6. Universal non-remappable file/undo/url chords
@@ -418,7 +487,9 @@ impl PlayerShell {
         match action {
             A::PlayPause => {
                 if self.ctrl.snapshot.media_path.is_none() {
-                    self.open_files_async(cx);
+                    if !self.ctrl.resume_last_played_media() {
+                        self.open_files_async(cx);
+                    }
                 } else {
                     self.ctrl.toggle_play_pause();
                 }

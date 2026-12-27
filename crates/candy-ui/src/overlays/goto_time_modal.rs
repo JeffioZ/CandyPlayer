@@ -49,17 +49,12 @@ pub fn render_goto_time_modal(
             .id("goto-time-scrim")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(tokens.l4_scrim)
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.ctrl.close_active_popover();
-                    cx.notify();
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("goto-time-modal")

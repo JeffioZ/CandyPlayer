@@ -135,6 +135,7 @@ pub fn render_quick_search_modal(
             .id("quick-search-scrim")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(tokens.l4_scrim)
             .flex()
             .justify_center()
@@ -142,6 +143,7 @@ pub fn render_quick_search_modal(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     this.ctrl.close_active_popover();
                     cx.notify();
                 }),
@@ -157,6 +159,7 @@ pub fn render_quick_search_modal(
                     .border_color(tokens.border_modal)
                     .bg(tokens.l3_modal)
                     .shadow(elevated_modal_shadow())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     .gap(px(10.0))

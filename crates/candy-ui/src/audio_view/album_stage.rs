@@ -1,13 +1,16 @@
-//! Pure-Audio / Music Stage (`DESIGN.md` Section 七 bounded 2D cover + Vinyl fallback + Hi-Res / Bit-Perfect pills).
+//! Pure-Audio / Music Stage: adaptive gallery layout (centered Hero showcase when no lyrics exist,
+//! balanced 2-column Cover + Synced Lyrics stage when lyrics are loaded) with lightweight metadata strip.
 
 use crate::app_shell::PlayerShell;
 use crate::audio_view::lrc_scroller::render_lrc_scroller;
 use crate::components::button::secondary_button;
-use crate::components::svg_icon::render_vinyl_cover;
+use crate::components::media_cover::{CoverArtKind, render_default_cover};
+use crate::components::svg_icon::{IconKind, render_icon};
 use candy_core::audio_meta::cover::CoverSource;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, BoxShadow, Context, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Styled, div, ease_out_quint, hsla, img, point, px,
+    MouseButton, ObjectFit, ParentElement, Styled, StyledImage as _, div, ease_out_quint, hsla,
+    img, point, px, rgba,
 };
 use std::time::Duration;
 
@@ -19,14 +22,31 @@ pub fn render_audio_album_stage(
 ) -> AnyElement {
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
-    let cover_px = (win_w * 0.19).min(win_h * 0.40).clamp(84.0, 248.0);
+    let has_lyrics = ctrl
+        .current_lyrics
+        .as_ref()
+        .is_some_and(|d| !d.lines.is_empty());
+
+    let cover_px = if has_lyrics {
+        (win_w * 0.22).min(win_h * 0.42).clamp(112.0, 260.0)
+    } else {
+        (win_w * 0.25).min(win_h * 0.44).clamp(132.0, 272.0)
+    };
 
     let cover_visual = match &ctrl.current_cover {
-        CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => {
-            img(p.clone()).size_full().rounded(px(16.0)).into_any_element()
-        }
+        CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => img(p.clone())
+            .size_full()
+            .rounded(px(18.0))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
         CoverSource::VinylVectorFallback => {
-            render_vinyl_cover(cover_px * 0.72).into_any_element()
+            let kind = ctrl
+                .snapshot
+                .media_path
+                .as_deref()
+                .map(|p| CoverArtKind::from_path_and_kind(p, ctrl.snapshot.media_kind))
+                .unwrap_or(CoverArtKind::StandardAudio);
+            render_default_cover(kind, 17.0)
         }
     };
 
@@ -39,13 +59,13 @@ pub fn render_audio_album_stage(
         .current_audio_meta
         .as_ref()
         .map(|m| {
-            let artist = m.artist.as_deref().unwrap_or("Unknown Artist");
+            let artist = m.artist.as_deref().unwrap_or("未知艺术家");
             match &m.album {
-                Some(alb) => format!("{artist} · 《{alb}》"),
-                None => artist.to_string(),
+                Some(alb) if !alb.is_empty() => format!("{artist} · {alb}"),
+                _ => artist.to_string(),
             }
         })
-        .unwrap_or_else(|| "无损音频模式".into());
+        .unwrap_or_else(|| "本地音频".into());
 
     let ext = ctrl
         .snapshot
@@ -60,152 +80,211 @@ pub fn render_audio_album_stage(
         .map(|m| m.short_spec_badge(ext))
         .unwrap_or_else(|| ext.to_ascii_uppercase());
 
-    let mode_badge = if ctrl.settings.av.exclusive_bit_perfect {
+    let engine_note = if ctrl.settings.av.exclusive_bit_perfect {
         "Bit-Perfect 独占"
     } else if ctrl.settings.av.replay_gain {
-        "SoX 64-bit · ReplayGain"
+        "ReplayGain"
     } else {
-        "SoX 64-bit 无损混音"
+        "SoX 64-bit"
     };
 
-    let left_col = div()
-        .w(px((cover_px + 32.0).clamp(160.0, 300.0)))
+    let cover_card = div()
+        .w(px(cover_px))
+        .h(px(cover_px))
+        .rounded(px(18.0))
+        .border_1()
+        .border_color(tokens.border_glass)
+        .bg(tokens.l2_popover)
+        .shadow(vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.58),
+            offset: point(px(0.0), px(22.0)),
+            blur_radius: px(56.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .overflow_hidden()
         .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
+        .items_center()
+        .justify_center()
+        .child(cover_visual);
+
+    let meta_strip = (win_h > 400.0).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w(px(5.0))
+                    .h(px(5.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x4ade80b8)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(tokens.fg_secondary)
+                    .child(format!("{spec_badge} · {engine_note}")),
+            )
+    });
+
+    let subtle_actions = div()
+        .pt(px(2.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .children((!has_lyrics).then(|| {
             div()
-                .w(px(cover_px))
-                .h(px(cover_px))
-                .rounded(px(16.0))
-                .border_1()
-                .border_color(tokens.border_glass)
-                .bg(tokens.l2_popover)
-                .shadow(vec![BoxShadow {
-                    color: hsla(0.0, 0.0, 0.0, 0.62),
-                    offset: point(px(0.0), px(20.0)),
-                    blur_radius: px(52.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .overflow_hidden()
+                .id("audio-load-lrc-ghost")
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded(px(7.0))
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(cover_visual),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(18.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(tokens.fg_primary)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(tokens.fg_secondary)
-                        .child(artist_line),
-                ),
-        )
-        .children((win_h > 430.0).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(2.5))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(tokens.border_subtle)
-                        .bg(tokens.control_fill)
-                        .text_size(px(11.0))
-                        .text_color(tokens.accent_hdr)
-                        .child(spec_badge),
-                )
-                .child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(2.5))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(tokens.border_subtle)
-                        .bg(tokens.control_fill)
-                        .text_size(px(11.0))
-                        .text_color(tokens.accent_ok)
-                        .child(mode_badge),
-                )
-        }))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(secondary_button(
-                    "audio-enter-mini-btn",
-                    "迷你模式 (Ctrl+M)",
-                    tokens,
-                    false,
-                    false,
+                .gap(px(5.0))
+                .text_size(px(12.0))
+                .text_color(tokens.fg_muted)
+                .cursor_pointer()
+                .hover(|s| s.bg(tokens.control_fill).text_color(tokens.fg_primary))
+                .on_mouse_down(
+                    MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.snapshot.mini_audio_mode = true;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.load_external_lyrics_async(cx);
                     }),
-                ))
-                .children(ctrl.snapshot.audio_only_mode.then(|| {
-                    secondary_button(
-                        "audio-restore-video-btn",
-                        "恢复视频画面",
-                        tokens,
-                        false,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.ctrl.snapshot.audio_only_mode = false;
-                            this.ctrl.apply_engine_smart_policy();
-                            cx.notify();
-                        }),
+                )
+                .child(render_icon(IconKind::LyricsNote, 13.0, tokens.fg_muted))
+                .child("加载歌词")
+        }))
+        .children(ctrl.snapshot.audio_only_mode.then(|| {
+            secondary_button(
+                "audio-restore-video-btn",
+                "切回视频画面",
+                tokens,
+                false,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.snapshot.audio_only_mode = false;
+                    this.ctrl.apply_engine_smart_policy();
+                    cx.notify();
+                }),
+            )
+        }));
+
+    let showcase = if has_lyrics {
+        // Balanced left showcase beside synced lyrics scroller
+        div()
+            .w(px((cover_px + 40.0).clamp(200.0, 320.0)))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(cover_card)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_size(px(19.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(tokens.fg_primary)
+                            .child(title),
                     )
-                })),
-        );
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(tokens.fg_secondary)
+                            .child(artist_line),
+                    ),
+            )
+            .children(meta_strip)
+            .child(subtle_actions)
+            .into_any_element()
+    } else {
+        // Intentional centered Hero stage when no lyrics are loaded (no empty lopsided right half!)
+        div()
+            .max_w(px(460.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.0))
+            .child(cover_card)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_center()
+                            .text_size(px(20.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(tokens.fg_primary)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_center()
+                            .text_size(px(13.0))
+                            .text_color(tokens.fg_secondary)
+                            .child(artist_line),
+                    ),
+            )
+            .children(meta_strip)
+            .child(subtle_actions)
+            .into_any_element()
+    };
+
+    let stage_body = if has_lyrics {
+        div()
+            .w_full()
+            .max_w(px(1080.0))
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(44.0))
+            .child(showcase)
+            .child(render_lrc_scroller(shell, cx))
+            .into_any_element()
+    } else {
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(showcase)
+            .into_any_element()
+    };
 
     div()
         .size_full()
         .bg(tokens.l0_stage)
-        .px(px(36.0))
+        .px(px(40.0))
         .pt(px(56.0))
-        .pb(px(98.0))
+        .pb(px(102.0))
         .flex()
         .items_center()
         .justify_center()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                if this.ctrl.context_menu_pos.take().is_some() || this.ctrl.close_active_popover() {
+                if this.ctrl.context_menu_pos.take().is_some()
+                    || this.ctrl.playlist_row_menu.take().is_some()
+                    || this.ctrl.timeline_menu.take().is_some()
+                    || this.ctrl.close_active_popover()
+                {
                     cx.notify();
                 }
             }),
         )
-        .child(
-            div()
-                .w_full()
-                .max_w(px(1160.0))
-                .h_full()
-                .flex()
-                .items_center()
-                .gap(px(36.0))
-                .child(left_col)
-                .child(render_lrc_scroller(shell, cx)),
-        )
+        .child(stage_body)
         .with_animation(
             "audio-stage-reveal",
-            Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
             |el, t| el.opacity(t),
         )
         .into_any_element()

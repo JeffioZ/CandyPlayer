@@ -44,19 +44,12 @@ pub fn render_gif_snap_modal(
             .id("gif-snap-scrim")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(tokens.l4_scrim)
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if !this.ctrl.gif_exporting {
-                        this.ctrl.close_active_popover();
-                        cx.notify();
-                    }
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("gif-snap-modal")

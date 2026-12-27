@@ -29,6 +29,9 @@ pub const WM_CANDY_START_CLOSE_TIMER: u32 = WM_APP + 0x42;
 
 static USER_MANUAL_RESIZED_W: AtomicI32 = AtomicI32::new(0);
 static USER_MANUAL_RESIZED_H: AtomicI32 = AtomicI32::new(0);
+static USER_MANUAL_MOVED: AtomicBool = AtomicBool::new(false);
+static USER_MANUAL_POS_X: AtomicI32 = AtomicI32::new(0);
+static USER_MANUAL_POS_Y: AtomicI32 = AtomicI32::new(0);
 static CLOSE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static CLOSING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CLOSING_COMPLETE: AtomicBool = AtomicBool::new(false);
@@ -153,6 +156,18 @@ pub fn take_user_manual_resized() -> Option<(u32, u32)> {
     }
 }
 
+/// Poll and consume the latest logical `(x, y)` after the user finishes moving/resizing the window.
+pub fn take_user_manual_moved() -> Option<(i32, i32)> {
+    if USER_MANUAL_MOVED.swap(false, Ordering::AcqRel) {
+        Some((
+            USER_MANUAL_POS_X.load(Ordering::Relaxed),
+            USER_MANUAL_POS_Y.load(Ordering::Relaxed),
+        ))
+    } else {
+        None
+    }
+}
+
 pub fn cancel_geom_anim(ui: HWND) {
     *PENDING_GOAL.lock() = None;
     if ACTIVE_GEOM.lock().take().is_some() {
@@ -171,13 +186,19 @@ pub fn record_manual_size_move_exit(ui: HWND, is_mini_mode: bool) {
             return;
         }
         let mut cr = RECT::default();
+        let mut wr = RECT::default();
+        let dpi = GetDpiForWindow(ui).max(96) as f32;
+        let scale = dpi / 96.0;
         if GetClientRect(ui, &mut cr).is_ok() {
-            let dpi = GetDpiForWindow(ui).max(96) as f32;
-            let scale = dpi / 96.0;
             let lw = ((cr.right - cr.left) as f32 / scale).round() as i32;
             let lh = ((cr.bottom - cr.top) as f32 / scale).round() as i32;
             USER_MANUAL_RESIZED_W.store(lw, Ordering::Release);
             USER_MANUAL_RESIZED_H.store(lh, Ordering::Release);
+        }
+        if GetWindowRect(ui, &mut wr).is_ok() {
+            USER_MANUAL_POS_X.store((wr.left as f32 / scale).round() as i32, Ordering::Release);
+            USER_MANUAL_POS_Y.store((wr.top as f32 / scale).round() as i32, Ordering::Release);
+            USER_MANUAL_MOVED.store(true, Ordering::Release);
         }
     }
 }

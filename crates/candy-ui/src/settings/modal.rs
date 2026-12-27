@@ -19,6 +19,8 @@ use std::time::Duration;
 
 pub fn render_settings_modal(
     shell: &PlayerShell,
+    win_w: f32,
+    win_h: f32,
     cx: &mut Context<PlayerShell>,
 ) -> Option<AnyElement> {
     let is_closing = shell.ctrl.is_popover_closing(ActivePopover::Settings);
@@ -28,6 +30,8 @@ pub fn render_settings_modal(
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let cur_tab = ctrl.settings_tab;
+    let modal_w = (win_w - 40.0).clamp(620.0, 780.0);
+    let modal_h = (win_h - 40.0).clamp(420.0, 540.0);
 
     let nav_items: &[(SettingsTab, IconKind, &str)] = &[
         (SettingsTab::General, IconKind::TabWindow, ctrl.i18n.tr("tab_general")),
@@ -44,6 +48,8 @@ pub fn render_settings_modal(
         .h_full()
         .px(px(10.0))
         .py(px(16.0))
+        .rounded_tl(px(17.0))
+        .rounded_bl(px(17.0))
         .border_r_1()
         .border_color(tokens.border_subtle)
         .bg(tokens.pill_track)
@@ -249,6 +255,7 @@ pub fn render_settings_modal(
             .id("settings-modal-scrim")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(tokens.l4_scrim)
             .flex()
             .items_center()
@@ -256,16 +263,21 @@ pub fn render_settings_modal(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.ctrl.close_active_popover();
-                    this.ctrl.recording_hotkey_action = None;
-                    cx.notify();
+                    cx.stop_propagation();
+                    // Strict modal: clicking outside never accidentally dismisses Preferences;
+                    // only closes an open dropdown or cancels active hotkey recording.
+                    if this.ctrl.lang_dropdown_open || this.ctrl.recording_hotkey_action.is_some() {
+                        this.ctrl.lang_dropdown_open = false;
+                        this.ctrl.recording_hotkey_action = None;
+                        cx.notify();
+                    }
                 }),
             )
             .child(
                 div()
                     .id("settings-modal-window")
-                    .w(px(780.0))
-                    .h(px(540.0))
+                    .w(px(modal_w))
+                    .h(px(modal_h))
                     .rounded(px(18.0))
                     .border_1()
                     .border_color(tokens.border_modal)

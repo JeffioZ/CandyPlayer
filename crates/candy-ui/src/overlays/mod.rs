@@ -5,6 +5,7 @@ pub mod contact_sheet;
 pub mod context_menu;
 pub mod drop_zones;
 pub mod error_card;
+pub mod folder_import_modal;
 pub mod format_osd;
 pub mod gif_snap_modal;
 pub mod goto_time_modal;

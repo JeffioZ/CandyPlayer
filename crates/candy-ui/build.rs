@@ -1,4 +1,4 @@
-//! Generates multi-resolution (`16..256px`) 32-bit RGBA `.ico` resources and embeds them into `candyplayer.exe`:
+//! Generates multi-resolution (`16..256px`) 32-bit RGBA `.ico` resources and embeds them into `CandyPlayer.exe`:
 //! - Resource ID `1`: Main application icon (`assets/icons/logo-dark.svg`)
 //! - Resource ID `101`: Video file association icon (`CandyPlayer.Video`)
 //! - Resource ID `102`: Audio file association icon (`CandyPlayer.Audio`)
@@ -23,8 +23,8 @@ fn main() {
         && std::env::var("PROFILE").as_deref() == Ok("release")
     {
         // Fold identical monomorphized functions/drop-glue in release without affecting dev incremental links.
-        println!("cargo:rustc-link-arg-bin=candyplayer=/OPT:REF");
-        println!("cargo:rustc-link-arg-bin=candyplayer=/OPT:ICF");
+        println!("cargo:rustc-link-arg-bin=CandyPlayer=/OPT:REF");
+        println!("cargo:rustc-link-arg-bin=CandyPlayer=/OPT:ICF");
     }
 }
 
@@ -44,8 +44,8 @@ mod windows_icon {
         let svg_bytes = fs::read(icons_dir.join("logo-dark.svg"))
             .expect("failed to read assets/icons/logo-dark.svg");
         let app_ico_bytes = render_svg_to_multi_size_ico(&svg_bytes);
-        let out_ico = out_dir.join("candyplayer.ico");
-        fs::write(&out_ico, &app_ico_bytes).expect("failed to write OUT_DIR/candyplayer.ico");
+        let out_ico = out_dir.join("CandyPlayer.ico");
+        fs::write(&out_ico, &app_ico_bytes).expect("failed to write OUT_DIR/CandyPlayer.ico");
 
         let mut rc_content = format!(
             "1 ICON \"{}\"\n",
@@ -72,8 +72,8 @@ mod windows_icon {
             ));
         }
 
-        let rc_path = out_dir.join("candyplayer.rc");
-        fs::write(&rc_path, rc_content).expect("failed to write candyplayer.rc");
+        let rc_path = out_dir.join("CandyPlayer.rc");
+        fs::write(&rc_path, rc_content).expect("failed to write CandyPlayer.rc");
 
         embed_resource::compile(&rc_path, embed_resource::NONE)
             .manifest_optional()

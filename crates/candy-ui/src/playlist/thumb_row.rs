@@ -1,11 +1,10 @@
 //! Default Cinema Thumbnail Row (`80x45` 16:9 keyframe slot + duration badge + vinyl audio fallback).
 
 use crate::app_shell::PlayerShell;
-use crate::components::svg_icon::{IconKind, render_icon};
+use crate::components::media_cover::{CoverArtKind, render_default_cover};
 use crate::controller::format_timecode;
 use crate::playlist::{DragPlaylistGhost, DragPlaylistPayload, playlist_checkbox};
 use crate::theme::tokens::ThemeTokens;
-use candy_core::state::MediaKind;
 use candy_core::storage::playlist_repo::PlaylistItem;
 use gpui::{
     AnyElement, AppContext as _, Context, ImageSource, InteractiveElement, IntoElement,
@@ -32,28 +31,19 @@ pub fn render_thumb_row(
     let item_path = item.path.clone();
     let rclick_path = item.path.clone();
     let drop_path = item.path.clone();
-    let missing = item.is_missing_local();
+    let missing = false;
     let row_id = SharedString::from(format!("pl-thumb-row-{idx}"));
     let highlighted = is_active || is_selected;
 
     let thumb_visual = if let Some(image) = thumb {
         img(ImageSource::Render(image))
             .size_full()
+            .rounded(px(6.0))
             .object_fit(ObjectFit::Cover)
             .into_any_element()
-    } else if item.media_kind == MediaKind::Audio {
-        render_icon(IconKind::VinylFallback, 28.0, tokens.accent_primary).into_any_element()
     } else {
-        render_icon(
-            IconKind::Play,
-            14.0,
-            if is_active {
-                tokens.accent_primary
-            } else {
-                tokens.fg_muted
-            },
-        )
-        .into_any_element()
+        let kind = CoverArtKind::from_path_and_kind(target.as_path(), item.media_kind);
+        render_default_cover(kind, 6.0)
     };
 
     let thumb_box = div()
@@ -110,6 +100,8 @@ pub fn render_thumb_row(
     div()
         .id(row_id)
         .w_full()
+        .h(px(59.0))
+        .flex_shrink_0()
         .p(px(6.0))
         .rounded(px(10.0))
         .border_1()
@@ -149,25 +141,22 @@ pub fn render_thumb_row(
                 .reorder_playlist_items(&dragged.paths, &drop_path);
             cx.notify();
         }))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                this.ctrl.playlist_row_menu = None;
-                let mod_select =
-                    ev.modifiers.control || ev.modifiers.platform || ev.modifiers.shift;
-                if show_checkbox || mod_select {
-                    this.ctrl.playlist_select_mode = true;
-                    this.ctrl.toggle_playlist_selection(
-                        &item_path,
-                        ev.modifiers.shift,
-                        &visible_paths,
-                    );
-                } else {
-                    this.ctrl.open_path(target.clone(), true);
-                }
-                cx.notify();
-            }),
-        )
+        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+            this.ctrl.playlist_row_menu = None;
+            let mods = ev.modifiers();
+            let mod_select = mods.control || mods.platform || mods.shift;
+            if show_checkbox || mod_select {
+                this.ctrl.playlist_select_mode = true;
+                this.ctrl.toggle_playlist_selection(
+                    &item_path,
+                    mods.shift,
+                    &visible_paths,
+                );
+            } else {
+                this.ctrl.open_path(target.clone(), true);
+            }
+            cx.notify();
+        }))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {

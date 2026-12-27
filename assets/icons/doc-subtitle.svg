@@ -1,10 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="none">
-  <path d="M22 10H66L88 32V90C88 94.418 84.418 98 80 98H22C17.582 98 14 94.418 14 90V18C14 13.582 17.582 10 22 10Z" fill="#131822" stroke="#2D384B" stroke-width="3.5"/>
-  <path d="M66 10V26C66 29.314 68.686 32 72 32H88" fill="#1E2636"/>
-  <path d="M66 10L88 32H72C68.686 32 66 29.314 66 26V10Z" fill="#232D40" stroke="#2D384B" stroke-width="2.5" stroke-linejoin="round"/>
-  <rect x="24" y="84" width="54" height="5" rx="2.5" fill="#EEF1F6" fill-opacity="0.88"/>
-  <rect x="31" y="42" width="40" height="28" rx="6" fill="#EEF1F6" fill-opacity="0.12" stroke="#EEF1F6" stroke-width="3"/>
-  <rect x="37" y="52" width="16" height="4" rx="2" fill="#EEF1F6"/>
-  <rect x="56" y="52" width="9" height="4" rx="2" fill="#EEF1F6" fill-opacity="0.75"/>
-  <rect x="37" y="60" width="28" height="4" rx="2" fill="#EEF1F6" fill-opacity="0.85"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="none" shape-rendering="geometricPrecision">
+  <defs>
+    <linearGradient id="sheet" x1="18" y1="8" x2="90" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#252A36"/>
+      <stop offset="52%" stop-color="#171B24"/>
+      <stop offset="100%" stop-color="#0E1118"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="34" cy="30" r="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DCE6F7" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#DCE6F7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fold" x1="64" y1="8" x2="92" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#353D4F"/>
+      <stop offset="100%" stop-color="#222836"/>
+    </linearGradient>
+    <linearGradient id="pearl" x1="34" y1="44" x2="74" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#C4D1E6"/>
+    </linearGradient>
+  </defs>
+  <!-- Document base -->
+  <path d="M27 8H64L92 36V89C92 95.075 87.075 100 81 100H27C20.925 100 16 95.075 16 89V19C16 12.925 20.925 8 27 8Z" fill="url(#sheet)"/>
+  <path d="M27 8H64L92 36V89C92 95.075 87.075 100 81 100H27C20.925 100 16 95.075 16 89V19C16 12.925 20.925 8 27 8Z" fill="url(#glow)"/>
+  <path d="M27 8H64L92 36V89C92 95.075 87.075 100 81 100H27C20.925 100 16 95.075 16 89V19C16 12.925 20.925 8 27 8Z" stroke="#353E50" stroke-width="2"/>
+  <path d="M27 9.5H63.4L90.5 36.6V89C90.5 94.247 86.247 98.5 81 98.5H27C21.753 98.5 17.5 94.247 17.5 89V19C17.5 13.753 21.753 9.5 27 9.5Z" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+  <!-- Dog-ear fold + cast shadow -->
+  <path d="M64 31L92 36V43L67 36C65.2 35.5 64 33.8 64 31Z" fill="#05070B" fill-opacity="0.38"/>
+  <path d="M64 8L92 36H73C68.029 36 64 31.971 64 27V8Z" fill="url(#fold)" stroke="#424C61" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- Soft drop shadow -->
+  <g transform="translate(0,2.5)" opacity="0.28">
+    <rect x="30" y="45" width="48" height="32" rx="8" fill="#04060A"/>
+  </g>
+  <!-- Crisp cinema caption frame -->
+  <rect x="30" y="45" width="48" height="32" rx="8" fill="#EEF3FA" fill-opacity="0.11" stroke="url(#pearl)" stroke-width="3"/>
+  <rect x="38" y="56" width="19" height="4.5" rx="2.25" fill="url(#pearl)"/>
+  <rect x="60.5" y="56" width="9.5" height="4.5" rx="2.25" fill="#DCE6F5" fill-opacity="0.72"/>
+  <rect x="38" y="65" width="32" height="4.5" rx="2.25" fill="#E8EEF8" fill-opacity="0.88"/>
 </svg>

@@ -40,22 +40,35 @@ fn playlist_extensions() -> Vec<&'static str> {
         .collect()
 }
 
-fn run_sta_dialog<T: Send + 'static>(job: impl FnOnce() -> Option<T> + Send + 'static) -> async_channel::Receiver<Option<T>> {
+fn run_sta_dialog<T: Send + 'static>(
+    pinned_hwnd: Option<isize>,
+    job: impl FnOnce() -> Option<T> + Send + 'static,
+) -> async_channel::Receiver<Option<T>> {
     let (tx, rx) = async_channel::bounded(1);
     if DIALOG_OPEN_LOCK.swap(true, Ordering::AcqRel) {
         let _ = tx.try_send(None);
         return rx;
     }
+    #[cfg(target_os = "windows")]
+    if let Some(hwnd) = pinned_hwnd {
+        candy_platform::windows::video_host::DualLayerHdrHost::set_topmost_raw(hwnd, false);
+    }
     let _ = std::thread::Builder::new()
         .name("candy-file-dialog".into())
         .spawn(move || {
-            struct Guard;
+            struct Guard(Option<isize>);
             impl Drop for Guard {
                 fn drop(&mut self) {
+                    #[cfg(target_os = "windows")]
+                    if let Some(hwnd) = self.0 {
+                        candy_platform::windows::video_host::DualLayerHdrHost::set_topmost_raw(
+                            hwnd, true,
+                        );
+                    }
                     DIALOG_OPEN_LOCK.store(false, Ordering::Release);
                 }
             }
-            let _guard = Guard;
+            let _guard = Guard(pinned_hwnd);
             let out = job();
             let _ = tx.send_blocking(out);
         });
@@ -63,11 +76,19 @@ fn run_sta_dialog<T: Send + 'static>(job: impl FnOnce() -> Option<T> + Send + 's
 }
 
 impl PlayerShell {
+    fn pinned_hwnd_for_dialog(&self) -> Option<isize> {
+        #[cfg(target_os = "windows")]
+        if self.ctrl.is_pinned() {
+            return self.hdr_host.map(|h| h.ui_hwnd);
+        }
+        None
+    }
+
     pub fn open_files_async(&mut self, cx: &mut Context<Self>) {
         self.ctrl.active_popover = None;
         self.ctrl.context_menu_pos = None;
         let title = self.ctrl.i18n.tr("open_local_file").to_string();
-        let rx = run_sta_dialog(move || {
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), move || {
             let exts = all_media_extensions();
             rfd::FileDialog::new()
                 .set_title(title)
@@ -97,7 +118,9 @@ impl PlayerShell {
         self.ctrl.active_popover = None;
         self.ctrl.context_menu_pos = None;
         let title = self.ctrl.i18n.tr("open_folder").to_string();
-        let rx = run_sta_dialog(move || rfd::FileDialog::new().set_title(title).pick_folder());
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), move || {
+            rfd::FileDialog::new().set_title(title).pick_folder()
+        });
         cx.spawn(async move |weak, cx| {
             if let Ok(Some(folder)) = rx.recv().await {
                 let _ = weak.update(cx, |this, cx| {
@@ -110,7 +133,7 @@ impl PlayerShell {
     }
 
     pub fn import_playlist_async(&mut self, cx: &mut Context<Self>) {
-        let rx = run_sta_dialog(|| {
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), || {
             let exts = playlist_extensions();
             rfd::FileDialog::new()
                 .set_title("导入播放列表")
@@ -140,7 +163,7 @@ impl PlayerShell {
                 duration_sec: (i.duration_sec > 0.0).then_some(i.duration_sec),
             })
             .collect();
-        let rx = run_sta_dialog(|| {
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), || {
             rfd::FileDialog::new()
                 .set_title("导出播放列表 (.m3u8)")
                 .set_file_name("CandyPlayer.m3u8")
@@ -161,7 +184,7 @@ impl PlayerShell {
     }
 
     pub fn load_external_audio_async(&mut self, cx: &mut Context<Self>) {
-        let rx = run_sta_dialog(|| {
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), || {
             let exts = audio_extensions();
             rfd::FileDialog::new()
                 .set_title("添加外挂音轨")
@@ -181,7 +204,7 @@ impl PlayerShell {
     }
 
     pub fn load_external_subtitle_async(&mut self, cx: &mut Context<Self>) {
-        let rx = run_sta_dialog(|| {
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), || {
             rfd::FileDialog::new()
                 .set_title("添加外挂字幕")
                 .add_filter("字幕文件", SUBTITLE_EXTENSIONS)
@@ -200,11 +223,11 @@ impl PlayerShell {
     }
 
     pub fn load_external_lyrics_async(&mut self, cx: &mut Context<Self>) {
-        let rx = run_sta_dialog(|| {
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), || {
             let mut exts = LYRICS_EXTENSIONS.to_vec();
             exts.extend_from_slice(&["srt", "vtt", "ass", "txt"]);
             rfd::FileDialog::new()
-                .set_title("加载同步歌词")
+                .set_title("加载歌词")
                 .add_filter("歌词文件", &exts)
                 .pick_file()
         });
@@ -223,7 +246,7 @@ impl PlayerShell {
 
     pub fn pick_screenshot_dir_async(&mut self, cx: &mut Context<Self>) {
         let current = self.ctrl.resolved_screenshot_dir();
-        let rx = run_sta_dialog(move || {
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), move || {
             let mut dlg = rfd::FileDialog::new().set_title("选择截图与 GIF 保存目录");
             if current.is_dir() {
                 dlg = dlg.set_directory(&current);
@@ -298,7 +321,7 @@ impl PlayerShell {
         let with_header = self.ctrl.contact_sheet_header;
         let media_path = self.ctrl.snapshot.media_path.clone();
         let duration_sec = self.ctrl.snapshot.duration_sec;
-        let rx = run_sta_dialog(|| {
+        let rx = run_sta_dialog(self.pinned_hwnd_for_dialog(), || {
             rfd::FileDialog::new()
                 .set_title("保存故事板缩略图")
                 .set_file_name("CandyPlayer_ContactSheet.png")

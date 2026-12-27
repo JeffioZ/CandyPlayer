@@ -12,9 +12,6 @@ pub const BRAND_LOGO_V3B: &[u8] = include_bytes!("../../../../assets/icons/logo-
 static BRAND_LOGO_RENDER: LazyLock<Arc<RenderImage>> =
     LazyLock::new(|| rasterize_color_svg(BRAND_LOGO_V3B, 320, 320));
 
-static VINYL_FALLBACK_RENDER: LazyLock<Arc<RenderImage>> =
-    LazyLock::new(|| rasterize_color_svg(IconKind::VinylFallback.svg_bytes(), 360, 360));
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
     Play,
@@ -36,11 +33,19 @@ pub enum IconKind {
     PinOff,
     Plus,
     ChevronDown,
+    ChevronUp,
     Search,
     Close,
     Minimize,
     Maximize,
+    Restore,
+    MiniPlayer,
+    ExpandWindow,
     Folder,
+    CheckSquare,
+    ArrowUp,
+    ArrowDown,
+    Trash,
     Repeat,
     RepeatOne,
     Shuffle,
@@ -65,7 +70,6 @@ pub enum IconKind {
     Copy,
     WarningTriangle,
     FastForward,
-    VinylFallback,
     DolbyDoubleD,
     Hdr10Badge,
     DtsBadge,
@@ -94,11 +98,19 @@ impl IconKind {
             Self::PinOff => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 3.5l4 4-4.5 4.5-.8 3.2-2.7-2.7-4 4 4-4-2.7-2.7 3.2-.8 3.5-5.5z"/><line x1="3.5" y1="3.5" x2="16.5" y2="16.5"/></svg>"#,
             Self::Plus => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 3.5v11M3.5 9h11"/></svg>"#,
             Self::ChevronDown => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>"#,
+            Self::ChevronUp => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>"#,
             Self::Search => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="5"/><line x1="13" y1="13" x2="16.5" y2="16.5"/></svg>"#,
             Self::Close => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>"#,
             Self::Minimize => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><line x1="2" y1="6" x2="10" y2="6"/></svg>"#,
             Self::Maximize => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1"/></svg>"#,
+            Self::Restore => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="3.5" width="6.5" height="6.5" rx="1"/><path d="M3.8 3.5V2.5a1 1 0 0 1 1-1H9.5a1 1 0 0 1 1 1V7.2a1 1 0 0 1-1 1H8.5"/></svg>"#,
+            Self::MiniPlayer => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="15" height="12" rx="2.2"/><rect x="10" y="9.5" width="5.5" height="4" rx="1" fill="currentColor" stroke="none"/></svg>"#,
+            Self::ExpandWindow => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 3.5h4v4M16.5 3.5L11 9M7.5 16.5h-4v-4M3.5 16.5L9 11"/></svg>"#,
             Self::Folder => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h4l1.8 2H16a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-9z"/></svg>"#,
+            Self::CheckSquare => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="13" height="13" rx="2.5"/><path d="M7 10.2l2.1 2.1 4.1-4.3"/></svg>"#,
+            Self::ArrowUp => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8"/></svg>"#,
+            Self::ArrowDown => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v9M4.2 8.8L8 12.6l3.8-3.8"/></svg>"#,
+            Self::Trash => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.5h13M7.5 5.5V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M5.5 5.5l.8 10.5a1.5 1.5 0 0 0 1.5 1.4h4.4a1.5 1.5 0 0 0 1.5-1.4l.8-10.5"/></svg>"#,
             Self::Repeat => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4l2.5 2.5L14 9"/><path d="M4 10V8.5a2 2 0 0 1 2-2h10.5"/><path d="M6 16l-2.5-2.5L6 11"/><path d="M16 10v1.5a2 2 0 0 1-2 2H3.5"/></svg>"#,
             Self::RepeatOne => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4l2.5 2.5L14 9"/><path d="M4 10V8.5a2 2 0 0 1 2-2h10.5"/><path d="M6 16l-2.5-2.5L6 11"/><path d="M16 10v1.5a2 2 0 0 1-2 2H3.5"/><path d="M10.2 8.2v3.6M9.2 9l1-0.8"/></svg>"#,
             Self::Shuffle => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h2.5v2.5M14.5 16h2.5v-2.5"/><path d="M3.5 6h2.2c1.4 0 2.5.8 3.3 2l2 3c.8 1.2 1.9 2 3.3 2H17"/><path d="M17 6h-2.7c-1.4 0-2.5.8-3.3 2l-.5.8M3.5 14h2.2c1.4 0 2.5-.8 3.3-2l.5-.8"/></svg>"#,
@@ -123,7 +135,6 @@ impl IconKind {
             Self::Copy => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="9.5" height="9.5" rx="1.8"/><path d="M4.5 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3h7a1.5 1.5 0 0 1 1.5 1.5v.5"/></svg>"#,
             Self::WarningTriangle => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2L2.4 16.5h15.2L10 3.2z"/><line x1="10" y1="8.2" x2="10" y2="11.8"/><circle cx="10" cy="14.3" r="0.8" fill="currentColor" stroke="none"/></svg>"#,
             Self::FastForward => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M2 3.5l5.5 4.5L2 12.5v-9zm6.5 0L14 8l-5.5 4.5v-9z"/></svg>"#,
-            Self::VinylFallback => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none"><circle cx="60" cy="60" r="52" fill="#121620" stroke="#4A5568" stroke-width="1.5"/><circle cx="60" cy="60" r="38" stroke="#2D3748" stroke-width="1"/><circle cx="60" cy="60" r="26" stroke="#2D3748" stroke-width="1"/><circle cx="60" cy="60" r="16" fill="#1E2D4A" stroke="#6FA0FF" stroke-width="1.2"/><circle cx="60" cy="60" r="4.5" fill="#090B0F"/></svg>"##,
             Self::DolbyDoubleD => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 20" fill="currentColor"><path d="M2 2h6.8c4.6 0 7.2 3.1 7.2 8s-2.6 8-7.2 8H2V2zm3.2 3v10h3.4c2.6 0 4.1-1.9 4.1-5s-1.5-5-4.1-5H5.2z"/><path d="M30 2h-6.8c-4.6 0-7.2 3.1-7.2 8s2.6 8 7.2 8H30V2zm-3.2 3v10h-3.4c-2.6 0-4.1-1.9-4.1-5s1.5-5 4.1-5h3.4z"/></svg>"#,
             Self::Hdr10Badge => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="2.5" width="32" height="15" rx="3.5"/><path d="M6 13V7M10 13V7M6 10h4M14 13V7h2.2a2.1 2.1 0 0 1 0 4.2H14M21 7v6M26.5 7a2.5 3 0 1 0 0 6 2.5 3 0 1 0 0-6z" stroke-linecap="round"/></svg>"#,
             Self::DtsBadge => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="1.5" y="2.5" width="25" height="15" rx="3.5"/><path d="M6.5 13V7h2a2.5 3 0 0 1 0 6h-2M13.5 7v6M11.8 7h3.4"/></svg>"#,
@@ -141,10 +152,6 @@ pub fn render_icon(kind: IconKind, size_px: f32, color: Rgba) -> impl IntoElemen
 
 pub fn render_brand_logo(size_px: f32) -> impl IntoElement {
     img(ImageSource::Render(Arc::clone(&BRAND_LOGO_RENDER))).size(px(size_px))
-}
-
-pub fn render_vinyl_cover(size_px: f32) -> impl IntoElement {
-    img(ImageSource::Render(Arc::clone(&VINYL_FALLBACK_RENDER))).size(px(size_px))
 }
 
 /// Rasterize a full-color multi-gradient SVG (zero system fontdb scan) into a cached `gpui::RenderImage`.

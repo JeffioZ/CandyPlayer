@@ -48,24 +48,22 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
 
     if style == OsdStyle::CompactGraphic {
         // Zero Gaussian blur sampling: single-pass crisp high-contrast dark background + semantic vector glyph
-        let icon = match toast.kind {
-            HudKind::Warning => IconKind::WarningTriangle,
-            HudKind::Mute => IconKind::VolumeMute,
-            HudKind::Volume => IconKind::VolumeOn,
-            HudKind::Pause => IconKind::Pause,
-            HudKind::Speed | HudKind::Seek => IconKind::FastForward,
-            HudKind::Play | HudKind::Default => {
-                if toast.is_warning {
-                    IconKind::WarningTriangle
-                } else {
-                    IconKind::Play
-                }
-            }
-        };
-        let ic_col = if toast.is_warning {
-            tokens.accent_hdr
+        // 3 clear visual families:
+        // - Warning (Amber WarningTriangle): errors / warnings / limits
+        // - Playback (Cobalt Play / Pause / Volume / Mute / FastForward): transport & media state
+        // - Confirmed action (Mint Check): completed UI/system actions (revealed in folder, pinned, reset, saved)
+        let (icon, ic_col) = if toast.is_warning || toast.kind == HudKind::Warning {
+            (IconKind::WarningTriangle, tokens.accent_hdr)
         } else {
-            tokens.accent_primary
+            match toast.kind {
+                HudKind::Play => (IconKind::Play, tokens.accent_primary),
+                HudKind::Pause => (IconKind::Pause, tokens.accent_primary),
+                HudKind::Mute => (IconKind::VolumeMute, tokens.accent_primary),
+                HudKind::Volume => (IconKind::VolumeOn, tokens.accent_primary),
+                HudKind::Speed | HudKind::Seek => (IconKind::FastForward, tokens.accent_primary),
+                HudKind::Default => (IconKind::Check, tokens.accent_ok),
+                HudKind::Warning => (IconKind::WarningTriangle, tokens.accent_hdr),
+            }
         };
         pill = pill
             .border_1()

@@ -171,3 +171,18 @@ pub fn classify_path(path: &Path) -> Option<ExtensionMediaRole> {
         .find(|e| e.ext == ext)
         .map(|e| e.role)
 }
+
+/// Classify a media path into one of the 5 canonical file-association categories.
+pub fn classify_assoc_category(path: &Path) -> Option<AssocCategory> {
+    if path
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("BDMV") || n.eq_ignore_ascii_case("VIDEO_TS"))
+    {
+        return Some(AssocCategory::DiscBroadcastVideo);
+    }
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    FORMAT_CATALOG
+        .iter()
+        .find(|e| e.ext == ext)
+        .map(|e| e.category)
+}
