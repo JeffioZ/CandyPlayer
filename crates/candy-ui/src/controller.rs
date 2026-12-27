@@ -1,6 +1,7 @@
 //! Central UI domain controller bridging GPUI views to `candy-core`, `candy-engine`, and `candy-platform`.
 
 pub use crate::chrome::cadence_aura::CadenceAuraState;
+use crate::child_window::ChildWindowKind;
 use crate::components::spinner::MinDisplayLatch;
 pub use crate::controller_ops::{file_name_str, format_timecode, middle_elide_path};
 use crate::theme::hdr_dimming::resolve_tokens;
@@ -84,21 +85,12 @@ pub enum ActivePopover {
 }
 
 impl ActivePopover {
-    /// True for blocking modal dialogs (with `l4_scrim`) that isolate the main stage from
+    /// True for blocking in-window modal dialogs (with `l4_scrim`) that isolate the main stage from
     /// stray clicks, right-click menus, scroll wheel, drag-drop, and playback shortcuts.
-    /// Non-modal popovers (`Speed / Video / Audio / Subtitle / Tools / Playlist`) stay interactive
-    /// so users can adjust playback live while watching.
+    /// Standalone tool/preference dialogs (`Settings`, `ContactSheet`, `GifSnap`, `OpenUrl`,
+    /// `GoToTime`, `FolderImport`) live in independent GPUI child windows (`ChildWindowKind`).
     pub fn is_modal(self) -> bool {
-        matches!(
-            self,
-            Self::Settings
-                | Self::QuickSearch
-                | Self::OpenUrl
-                | Self::GoToTime
-                | Self::ContactSheet
-                | Self::GifSnap
-                | Self::FolderImport
-        )
+        matches!(self, Self::QuickSearch)
     }
 }
 
@@ -204,6 +196,8 @@ pub struct AppController {
     pub volume_hover_open: bool,
     pub active_popover: Option<ActivePopover>,
     pub closing_popover: Option<(ActivePopover, Instant)>,
+    pub open_child_windows: HashSet<ChildWindowKind>,
+    pub pending_focus_child: Option<ChildWindowKind>,
     pub closing_specs_until: Option<Instant>,
     pub popover_sibling_switch: bool,
     pub popover_seq: u32,
@@ -222,6 +216,8 @@ pub struct AppController {
     pub bounds_cache: InteractiveBoundsCache,
     pub hovered_tooltip: Option<ActiveTooltip>,
     pub tooltip_seq: u32,
+    pub hovered_scrollbar: Option<gpui::SharedString>,
+    pub active_scrollbar: Option<gpui::SharedString>,
     pub lang_dropdown_open: bool,
     pub stealth_hidden: bool,
     pub specs_card_open: bool,
@@ -351,6 +347,8 @@ impl AppController {
             volume_hover_open: false,
             active_popover: None,
             closing_popover: None,
+            open_child_windows: HashSet::new(),
+            pending_focus_child: None,
             closing_specs_until: None,
             popover_sibling_switch: false,
             popover_seq: 0,
@@ -369,6 +367,8 @@ impl AppController {
             bounds_cache: InteractiveBoundsCache::default(),
             hovered_tooltip: None,
             tooltip_seq: 0,
+            hovered_scrollbar: None,
+            active_scrollbar: None,
             lang_dropdown_open: false,
             stealth_hidden: false,
             specs_card_open: false,
@@ -468,7 +468,67 @@ impl AppController {
         });
     }
 
+    pub fn open_child_window(&mut self, kind: ChildWindowKind) {
+        self.context_menu_pos = None;
+        self.playlist_row_menu = None;
+        self.timeline_menu = None;
+        self.playlist_loop_menu_open = false;
+        self.playlist_filter_menu_open = false;
+        self.playlist_more_menu_open = false;
+        if let Some(prev) = self.active_popover
+            && prev != ActivePopover::Playlist
+        {
+            self.closing_popover = Some((prev, Instant::now()));
+            self.active_popover = None;
+        }
+        let freshly_opened = self.open_child_windows.insert(kind);
+        self.pending_focus_child = Some(kind);
+        if freshly_opened {
+            match kind {
+                ChildWindowKind::Settings => {
+                    self.refresh_advanced_caches();
+                }
+                ChildWindowKind::GoToTime => {
+                    self.goto_time_input = format_timecode(self.snapshot.position_sec, false);
+                }
+                ChildWindowKind::GifSnap => {
+                    self.gif_start_sec = self.snapshot.position_sec.max(0.0);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn close_child_window(&mut self, kind: ChildWindowKind) -> bool {
+        let removed = self.open_child_windows.remove(&kind);
+        if self.pending_focus_child == Some(kind) {
+            self.pending_focus_child = None;
+        }
+        self.hovered_scrollbar = None;
+        self.active_scrollbar = None;
+        match kind {
+            ChildWindowKind::Settings => {
+                self.lang_dropdown_open = false;
+                self.recording_hotkey_action = None;
+                self.hotkey_conflict_notice = None;
+            }
+            ChildWindowKind::FolderImport => {
+                self.pending_folder_import = None;
+            }
+            _ => {}
+        }
+        removed
+    }
+
+    pub fn is_child_window_open(&self, kind: ChildWindowKind) -> bool {
+        self.open_child_windows.contains(&kind)
+    }
+
     pub fn toggle_popover(&mut self, target: ActivePopover) {
+        if let Some(child_kind) = ChildWindowKind::from_popover(target) {
+            self.open_child_window(child_kind);
+            return;
+        }
         self.context_menu_pos = None;
         self.playlist_row_menu = None;
         self.timeline_menu = None;
@@ -495,15 +555,6 @@ impl AppController {
             }
             Some(ActivePopover::Playlist) => {
                 self.refresh_recent_groups_if_dirty();
-            }
-            Some(ActivePopover::Settings) => {
-                self.refresh_advanced_caches();
-            }
-            Some(ActivePopover::GoToTime) => {
-                self.goto_time_input = format_timecode(self.snapshot.position_sec, false);
-            }
-            Some(ActivePopover::GifSnap) => {
-                self.gif_start_sec = self.snapshot.position_sec.max(0.0);
             }
             _ => {}
         }
@@ -535,6 +586,17 @@ impl AppController {
             true
         } else if self.context_menu_pos.take().is_some() || self.close_active_popover() {
             true
+        } else if !self.open_child_windows.is_empty() {
+            let closable: Vec<ChildWindowKind> = self
+                .open_child_windows
+                .iter()
+                .copied()
+                .filter(|&k| !(k == ChildWindowKind::GifSnap && self.gif_exporting))
+                .collect();
+            for k in closable {
+                self.close_child_window(k);
+            }
+            true
         } else if self.specs_card_open {
             self.close_specs_card();
             true
@@ -559,6 +621,7 @@ impl AppController {
 
     pub fn has_modal_open(&self) -> bool {
         self.active_popover.is_some_and(ActivePopover::is_modal)
+            || !self.open_child_windows.is_empty()
     }
 
     pub fn is_playlist_search_closing(&self) -> bool {

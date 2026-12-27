@@ -2,6 +2,7 @@
 
 pub mod app_shell;
 pub mod audio_view;
+pub mod child_window;
 pub mod chrome;
 pub mod components;
 pub mod controller;

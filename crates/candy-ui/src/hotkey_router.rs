@@ -115,6 +115,204 @@ impl PlayerShell {
         }
     }
 
+    pub(crate) fn handle_child_window_key_down(
+        &mut self,
+        kind: crate::child_window::ChildWindowKind,
+        ev: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::child_window::ChildWindowKind;
+        let ks = &ev.keystroke;
+        let key = ks.key.to_ascii_lowercase();
+        let ctrl_or_cmd = ks.modifiers.control || ks.modifiers.platform;
+
+        match kind {
+            ChildWindowKind::Settings => {
+                if let Some(target_action) = self.ctrl.recording_hotkey_action {
+                    if key == "escape" {
+                        self.ctrl.recording_hotkey_action = None;
+                        self.ctrl.hotkey_conflict_notice = None;
+                        cx.notify();
+                        return;
+                    }
+                    if !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.shift
+                        && (key == "backspace" || key == "delete")
+                    {
+                        if let Some(spec) =
+                            SHORTCUT_ACTIONS.iter().find(|s| s.action == target_action)
+                        {
+                            self.ctrl.keymaps.unbind_custom(spec.id);
+                            let _ = self.ctrl.keymaps.save_atomic(&self.ctrl.paths.keymaps_toml);
+                            self.ctrl.show_hud(
+                                format!("已清除「{}」快捷键", spec.label_zh),
+                                None,
+                                false,
+                            );
+                        }
+                        self.ctrl.recording_hotkey_action = None;
+                        self.ctrl.hotkey_conflict_notice = None;
+                        cx.notify();
+                        return;
+                    }
+                    let chord = format_recorded_chord(ks);
+                    if let Some(conflict_label) = self.ctrl.keymaps.find_conflict(
+                        self.ctrl.settings.keymap_preset,
+                        target_action,
+                        &chord,
+                    ) {
+                        self.ctrl.hotkey_conflict_notice =
+                            Some(format!("键位「{chord}」已被「{conflict_label}」占用"));
+                    } else if let Some(spec) =
+                        SHORTCUT_ACTIONS.iter().find(|s| s.action == target_action)
+                    {
+                        self.ctrl.keymaps.bind_custom(spec.id, chord);
+                        let _ = self.ctrl.keymaps.save_atomic(&self.ctrl.paths.keymaps_toml);
+                        self.ctrl.recording_hotkey_action = None;
+                        self.ctrl.hotkey_conflict_notice = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                if key == "escape"
+                    || (ctrl_or_cmd && !ks.modifiers.alt && !ks.modifiers.shift && key == ",")
+                {
+                    self.ctrl.close_child_window(ChildWindowKind::Settings);
+                    cx.notify();
+                }
+            }
+            ChildWindowKind::OpenUrl => {
+                if key == "escape" {
+                    self.ctrl.close_child_window(ChildWindowKind::OpenUrl);
+                    cx.notify();
+                    return;
+                }
+                if key == "v" && ctrl_or_cmd {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(text) = item.text()
+                    {
+                        self.ctrl.open_url_input.push_str(text.trim());
+                        cx.notify();
+                    }
+                    return;
+                }
+                if !ctrl_or_cmd {
+                    if key == "backspace" {
+                        self.ctrl.open_url_input.pop();
+                        cx.notify();
+                        return;
+                    }
+                    if key == "enter" {
+                        let url = self.ctrl.open_url_input.trim().to_string();
+                        if url.contains("://") && url.len() > 7 {
+                            self.ctrl.close_child_window(ChildWindowKind::OpenUrl);
+                            self.ctrl.open_url(&url);
+                            cx.notify();
+                        } else {
+                            self.ctrl.show_hud(
+                                "请输入包含协议头的有效网址（如 https://）",
+                                None,
+                                true,
+                            );
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if let Some(ch) = &ks.key_char
+                        && !ch.chars().all(char::is_control)
+                    {
+                        self.ctrl.open_url_input.push_str(ch);
+                        cx.notify();
+                    }
+                }
+            }
+            ChildWindowKind::GoToTime => {
+                if key == "escape" {
+                    self.ctrl.close_child_window(ChildWindowKind::GoToTime);
+                    cx.notify();
+                    return;
+                }
+                if key == "v" && ctrl_or_cmd {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(text) = item.text()
+                    {
+                        self.ctrl.goto_time_input.push_str(text.trim());
+                        cx.notify();
+                    }
+                    return;
+                }
+                if !ctrl_or_cmd {
+                    if key == "backspace" {
+                        self.ctrl.goto_time_input.pop();
+                        cx.notify();
+                        return;
+                    }
+                    if key == "enter" {
+                        if let Some(target) =
+                            crate::controller_ops::parse_timecode_input(&self.ctrl.goto_time_input)
+                        {
+                            let dur = self.ctrl.snapshot.duration_sec;
+                            let clamped = if dur > 0.1 {
+                                target.clamp(0.0, dur)
+                            } else {
+                                target.max(0.0)
+                            };
+                            let _ = self.ctrl.engine.seek_absolute(clamped);
+                            self.ctrl.snapshot.position_sec = clamped;
+                            self.ctrl.close_child_window(ChildWindowKind::GoToTime);
+                            self.ctrl.show_hud_typed(
+                                crate::controller::HudKind::Seek,
+                                format!(
+                                    "已跳转至 {}",
+                                    crate::controller::format_timecode(clamped, false)
+                                ),
+                                None,
+                                false,
+                            );
+                        } else {
+                            self.ctrl
+                                .show_hud("请输入有效时间点（如 12:30 或 90）", None, true);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(ch) = &ks.key_char
+                        && ch
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || c == ':' || c == '：' || c == '.')
+                    {
+                        self.ctrl.goto_time_input.push_str(ch);
+                        cx.notify();
+                    }
+                }
+            }
+            ChildWindowKind::FolderImport => {
+                if key == "escape" {
+                    self.ctrl.close_child_window(ChildWindowKind::FolderImport);
+                    cx.notify();
+                } else if key == "enter" && !ctrl_or_cmd {
+                    self.ctrl.confirm_folder_import(true);
+                    cx.notify();
+                }
+            }
+            ChildWindowKind::ContactSheet => {
+                if key == "escape" {
+                    self.ctrl.close_child_window(ChildWindowKind::ContactSheet);
+                    cx.notify();
+                }
+            }
+            ChildWindowKind::GifSnap => {
+                if key == "escape" && !self.ctrl.gif_exporting {
+                    self.ctrl.close_child_window(ChildWindowKind::GifSnap);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     pub(crate) fn handle_key_down(
         &mut self,
         ev: &KeyDownEvent,
@@ -133,149 +331,8 @@ impl PlayerShell {
             return;
         }
 
-        // 2. Interactive hotkey recorder inside Settings -> Hotkeys (`Backspace`/`Delete` clears single binding)
-        if let Some(target_action) = self.ctrl.recording_hotkey_action {
-            if !ks.modifiers.control
-                && !ks.modifiers.alt
-                && !ks.modifiers.platform
-                && !ks.modifiers.shift
-                && (key == "backspace" || key == "delete")
-            {
-                if let Some(spec) = SHORTCUT_ACTIONS.iter().find(|s| s.action == target_action) {
-                    self.ctrl.keymaps.unbind_custom(spec.id);
-                    let _ = self.ctrl.keymaps.save_atomic(&self.ctrl.paths.keymaps_toml);
-                    self.ctrl.show_hud(format!("已清除「{}」快捷键", spec.label_zh), None, false);
-                }
-                self.ctrl.recording_hotkey_action = None;
-                self.ctrl.hotkey_conflict_notice = None;
-                cx.notify();
-                return;
-            }
-            let chord = format_recorded_chord(ks);
-            if let Some(conflict_label) = self.ctrl.keymaps.find_conflict(
-                self.ctrl.settings.keymap_preset,
-                target_action,
-                &chord,
-            ) {
-                self.ctrl.hotkey_conflict_notice =
-                    Some(format!("键位「{chord}」已被「{conflict_label}」占用"));
-            } else if let Some(spec) = SHORTCUT_ACTIONS.iter().find(|s| s.action == target_action) {
-                self.ctrl.keymaps.bind_custom(spec.id, chord);
-                let _ = self.ctrl.keymaps.save_atomic(&self.ctrl.paths.keymaps_toml);
-                self.ctrl.recording_hotkey_action = None;
-                self.ctrl.hotkey_conflict_notice = None;
-            }
-            cx.notify();
-            return;
-        }
-
-        // 3. Open URL modal live typing & Ctrl+V paste (`Ctrl+U`)
+        // 2. Quick Search modal live text typing, Ctrl+V paste & Arrow Up/Down navigation (`Ctrl+K`)
         let ctrl_or_cmd = ks.modifiers.control || ks.modifiers.platform;
-        if self.ctrl.active_popover == Some(ActivePopover::OpenUrl) {
-            if key == "v" && ctrl_or_cmd {
-                if let Some(item) = cx.read_from_clipboard()
-                    && let Some(text) = item.text()
-                {
-                    self.ctrl.open_url_input.push_str(text.trim());
-                    cx.notify();
-                }
-                return;
-            }
-            if !ctrl_or_cmd {
-                if key == "backspace" {
-                    self.ctrl.open_url_input.pop();
-                    cx.notify();
-                    return;
-                }
-                if key == "enter" {
-                    let url = self.ctrl.open_url_input.trim().to_string();
-                    if url.contains("://") && url.len() > 7 {
-                        self.ctrl.close_active_popover();
-                        self.ctrl.open_url(&url);
-                        cx.notify();
-                    } else {
-                        self.ctrl.show_hud("请输入包含协议头的有效网址（如 https://）", None, true);
-                        cx.notify();
-                    }
-                    return;
-                }
-                if let Some(ch) = &ks.key_char
-                    && !ch.chars().all(char::is_control)
-                {
-                    self.ctrl.open_url_input.push_str(ch);
-                    cx.notify();
-                    return;
-                }
-            }
-            return;
-        }
-
-        // 3b. Go-to-Time modal live typing (`Ctrl+G`)
-        if self.ctrl.active_popover == Some(ActivePopover::GoToTime) {
-            if key == "v" && ctrl_or_cmd {
-                if let Some(item) = cx.read_from_clipboard()
-                    && let Some(text) = item.text()
-                {
-                    self.ctrl.goto_time_input.push_str(text.trim());
-                    cx.notify();
-                }
-                return;
-            }
-            if !ctrl_or_cmd {
-                if key == "backspace" {
-                    self.ctrl.goto_time_input.pop();
-                    cx.notify();
-                    return;
-                }
-                if key == "enter" {
-                    if let Some(target) =
-                        crate::controller_ops::parse_timecode_input(&self.ctrl.goto_time_input)
-                    {
-                        let dur = self.ctrl.snapshot.duration_sec;
-                        let clamped = if dur > 0.1 {
-                            target.clamp(0.0, dur)
-                        } else {
-                            target.max(0.0)
-                        };
-                        let _ = self.ctrl.engine.seek_absolute(clamped);
-                        self.ctrl.snapshot.position_sec = clamped;
-                        self.ctrl.close_active_popover();
-                        self.ctrl.show_hud_typed(
-                            crate::controller::HudKind::Seek,
-                            format!(
-                                "已跳转至 {}",
-                                crate::controller::format_timecode(clamped, false)
-                            ),
-                            None,
-                            false,
-                        );
-                    } else {
-                        self.ctrl.show_hud("请输入有效时间点（如 12:30 或 90）", None, true);
-                    }
-                    cx.notify();
-                    return;
-                }
-                if let Some(ch) = &ks.key_char
-                    && ch.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '：' || c == '.')
-                {
-                    self.ctrl.goto_time_input.push_str(ch);
-                    cx.notify();
-                    return;
-                }
-            }
-            return;
-        }
-
-        // 3c. Folder Import modal Enter confirms including subfolders
-        if self.ctrl.active_popover == Some(ActivePopover::FolderImport) {
-            if key == "enter" && !ctrl_or_cmd {
-                self.ctrl.confirm_folder_import(true);
-                cx.notify();
-            }
-            return;
-        }
-
-        // 4. Quick Search modal live text typing, Ctrl+V paste & Arrow Up/Down navigation (`Ctrl+K`)
         if self.ctrl.active_popover == Some(ActivePopover::QuickSearch) {
             if key == "v" && ctrl_or_cmd {
                 if let Some(item) = cx.read_from_clipboard()
@@ -388,19 +445,9 @@ impl PlayerShell {
             }
         }
 
-        // 5.5 Modal isolation: when a blocking modal dialog (Settings, OpenUrl, GoToTime,
-        // ContactSheet, GifSnap, FolderImport, QuickSearch) is active, block all underlying
-        // playback & navigation shortcuts so users cannot accidentally toggle play/seek/fullscreen behind it.
+        // 5.5 Modal isolation: when QuickSearch is active inside the main window, block underlying
+        // playback & navigation shortcuts. Standalone tool/preference dialogs run in child windows.
         if self.ctrl.has_modal_open() {
-            if ctrl_or_cmd
-                && !ks.modifiers.alt
-                && !ks.modifiers.shift
-                && key == ","
-                && self.ctrl.active_popover == Some(ActivePopover::Settings)
-            {
-                self.ctrl.close_active_popover();
-                cx.notify();
-            }
             return;
         }
 

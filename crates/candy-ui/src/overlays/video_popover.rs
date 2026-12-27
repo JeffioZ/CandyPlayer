@@ -377,7 +377,7 @@ pub fn render_video_popover(
         );
 
     let scroll_area =
-        with_vertical_scrollbar("video-tune-scrollbar", scroll_inner, &ctrl.scrolls.video_tune, cx);
+        with_vertical_scrollbar("video-tune-scrollbar", scroll_inner, &ctrl.scrolls.video_tune, ctrl, cx);
 
     Some(present_anchored_bottom_popover(
         anim_id,

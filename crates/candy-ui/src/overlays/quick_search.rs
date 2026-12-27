@@ -203,6 +203,7 @@ pub fn render_quick_search_modal(
                                 "qs-scrollbar",
                                 results,
                                 &ctrl.scrolls.quick_search,
+                                ctrl,
                                 cx,
                             )),
                     )

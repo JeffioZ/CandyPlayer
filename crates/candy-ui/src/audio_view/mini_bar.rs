@@ -528,6 +528,7 @@ pub fn render_mini_audio_bar(
             "mini-pl-scrollbar",
             list,
             &ctrl.scrolls.playlist_queue,
+            ctrl,
             cx,
         );
         rig = rig.child(

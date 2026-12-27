@@ -5,14 +5,17 @@ use crate::audio_view::{
     album_stage::render_audio_album_stage,
     mini_bar::{desired_mini_window_logical_size, render_mini_audio_bar},
 };
+use crate::child_window::{
+    CHILD_CLOSE_ANIM_MS, ChildModalWindow, ChildWindowKind, build_child_window_options,
+    restore_owner_focus_before_close, sync_child_window_topmost,
+};
 use crate::chrome::{
     control_bar::render_control_bar, empty_stage::render_empty_stage, titlebar::render_titlebar,
 };
-use crate::components::motion::soft_chrome_spring;
+use crate::components::motion::{snappy_spring, soft_chrome_spring};
 use crate::controller::{ActivePopover, AppController, PlaylistTab};
 use crate::overlays::{
     audio_popover::render_audio_popover, canvas_loader::render_canvas_loader,
-    contact_sheet::render_contact_sheet_modal,
     context_menu::{
         render_context_menu, render_playlist_row_menu, render_timeline_context_menu,
     },
@@ -20,9 +23,7 @@ use crate::overlays::{
     error_card::{
         render_error_recovery_card, render_power_countdown_banner, render_undo_toast,
     },
-    folder_import_modal::render_folder_import_modal,
-    format_osd::render_format_osd, gif_snap_modal::render_gif_snap_modal,
-    goto_time_modal::render_goto_time_modal, open_url_modal::render_open_url_modal,
+    format_osd::render_format_osd,
     quick_search::render_quick_search_modal,
     speed_popover::render_speed_popover, sub_popover::render_sub_popover,
     tab_specs::render_specs_card,
@@ -30,17 +31,17 @@ use crate::overlays::{
     tools_popover::render_tools_popover, video_popover::render_video_popover,
 };
 use crate::playlist::drawer::render_playlist_drawer;
-use crate::settings::modal::render_settings_modal;
 use candy_core::config::settings::{
     MouseClickAction, MouseWheelAction, compute_auto_video_client_px,
 };
 use candy_core::state::MediaKind;
 use gpui::{
-    Animation, AnimationExt as _, Context, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, ease_out_quint, px, rgba,
+    Animation, AnimationExt as _, AnyWindowHandle, AppContext as _, Bounds, Context, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, ease_out_quint, px, rgba,
 };
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
@@ -62,12 +63,17 @@ pub struct PlayerShell {
     pub audio_watchdog: AudioEndpointWatchdog,
     pub last_mini_geom: (bool, bool, bool),
     pub last_synced_pinned: Option<bool>,
+    pub child_windows: HashMap<ChildWindowKind, AnyWindowHandle>,
+    pub opening_child_windows: HashSet<ChildWindowKind>,
+    pub last_main_bounds: Option<Bounds<Pixels>>,
+    pub main_hwnd: Option<isize>,
 }
 
 impl PlayerShell {
     pub fn new(
         ctrl: AppController,
         #[cfg(target_os = "windows")] hdr_host: Option<DualLayerHdrHost>,
+        main_hwnd: Option<isize>,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
@@ -81,6 +87,10 @@ impl PlayerShell {
             audio_watchdog: AudioEndpointWatchdog::new(),
             last_mini_geom: (false, true, false),
             last_synced_pinned: Some(initial_pin),
+            child_windows: HashMap::new(),
+            opening_child_windows: HashSet::new(),
+            last_main_bounds: None,
+            main_hwnd,
         };
         if initial_pin {
             shell.sync_host_pin_state();
@@ -125,6 +135,126 @@ impl PlayerShell {
         true
     }
 
+    pub fn on_child_window_closed_by_os(&mut self, kind: ChildWindowKind) {
+        self.child_windows.remove(&kind);
+        self.opening_child_windows.remove(&kind);
+        self.ctrl.close_child_window(kind);
+    }
+
+    pub fn needs_child_window_sync(&self) -> bool {
+        if self.ctrl.pending_focus_child.is_some() {
+            return true;
+        }
+        if self
+            .child_windows
+            .keys()
+            .any(|k| !self.ctrl.open_child_windows.contains(k))
+        {
+            return true;
+        }
+        self.ctrl
+            .open_child_windows
+            .iter()
+            .any(|k| !self.child_windows.contains_key(k) && !self.opening_child_windows.contains(k))
+    }
+
+    pub fn sync_child_windows_topmost(&mut self, pinned: bool, cx: &mut Context<Self>) {
+        let mut stale = Vec::new();
+        for (&kind, &handle) in &self.child_windows {
+            if handle
+                .update(cx, |_, win, _| sync_child_window_topmost(win, pinned))
+                .is_err()
+            {
+                stale.push(kind);
+            }
+        }
+        for kind in stale {
+            self.child_windows.remove(&kind);
+            self.ctrl.close_child_window(kind);
+        }
+    }
+
+    pub fn sync_child_windows(&mut self, cx: &mut Context<Self>) {
+        let to_close: Vec<(ChildWindowKind, AnyWindowHandle)> = self
+            .child_windows
+            .iter()
+            .filter(|(k, _)| !self.ctrl.open_child_windows.contains(k))
+            .map(|(&k, &h)| (k, h))
+            .collect();
+        let closing_any = !to_close.is_empty();
+        if closing_any && self.ctrl.open_child_windows.is_empty() {
+            restore_owner_focus_before_close(self.main_hwnd);
+        }
+        for (kind, handle) in to_close {
+            self.child_windows.remove(&kind);
+            // Trigger repaint on the closing child window so its GPU exit animation starts immediately,
+            // then remove the OS window right after `CHILD_CLOSE_ANIM_MS` completes.
+            let _ = handle.update(cx, |_, win, _| win.refresh());
+            cx.spawn(async move |_weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(CHILD_CLOSE_ANIM_MS + 15))
+                    .await;
+                let _ = cx.update(|cx| {
+                    let _ = handle.update(cx, |_, win, _| win.remove_window());
+                });
+            })
+            .detach();
+        }
+
+        let desired: Vec<ChildWindowKind> = self.ctrl.open_child_windows.iter().copied().collect();
+        let focus_target = self.ctrl.pending_focus_child.take();
+        let main_bounds = self.last_main_bounds;
+        let shell_entity = cx.entity().clone();
+
+        for kind in desired {
+            if let Some(&handle) = self.child_windows.get(&kind) {
+                if focus_target == Some(kind) {
+                    if handle
+                        .update(cx, |_, win, _| win.activate_window())
+                        .is_err()
+                    {
+                        self.child_windows.remove(&kind);
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            }
+
+            if self.opening_child_windows.contains(&kind) {
+                continue;
+            }
+            self.opening_child_windows.insert(kind);
+            let options = build_child_window_options(kind, main_bounds, cx);
+            let shell_for_win = shell_entity.clone();
+            let open_task = cx.open_window(options, move |win, cx| {
+                cx.new(|cx| ChildModalWindow::new(kind, shell_for_win, win, cx))
+            });
+            cx.spawn(async move |weak, cx| {
+                let res = open_task.await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.opening_child_windows.remove(&kind);
+                    match res {
+                        Ok(handle) => {
+                            let any_handle: AnyWindowHandle = handle.into();
+                            if this.ctrl.open_child_windows.contains(&kind) {
+                                this.child_windows.insert(kind, any_handle);
+                            } else {
+                                let _ = any_handle.update(cx, |_, win, _| win.remove_window());
+                            }
+                        }
+                        Err(_) => {
+                            this.ctrl.close_child_window(kind);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     fn spawn_telemetry_loop(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
             loop {
@@ -156,6 +286,10 @@ impl PlayerShell {
         if self.last_synced_pinned != Some(want_pinned) {
             self.last_synced_pinned = Some(want_pinned);
             self.sync_host_pin_state();
+            self.sync_child_windows_topmost(want_pinned, cx);
+        }
+        if self.needs_child_window_sync() {
+            self.sync_child_windows(cx);
         }
 
         if let Some(save_at) = self.ctrl.settings_dirty_save_at
@@ -612,6 +746,13 @@ impl Focusable for PlayerShell {
 
 impl Render for PlayerShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.last_main_bounds = Some(window.bounds());
+        if self.needs_child_window_sync() {
+            let entity = cx.entity().clone();
+            cx.defer(move |cx| {
+                entity.update(cx, |this, cx| this.sync_child_windows(cx));
+            });
+        }
         if !self.ctrl.focus_initialized {
             self.ctrl.focus_initialized = true;
             self.focus_handle.focus(window, cx);
@@ -752,8 +893,11 @@ impl Render for PlayerShell {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.ctrl.pending_window_drag = None;
+                    if this.ctrl.active_scrollbar.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_down(
@@ -944,12 +1088,6 @@ impl Render for PlayerShell {
             render_playlist_drawer(self, cx),
             render_drop_zones(self),
             render_quick_search_modal(self, cx),
-            render_open_url_modal(self, cx),
-            render_folder_import_modal(self, cx),
-            render_goto_time_modal(self, cx),
-            render_gif_snap_modal(self, cx),
-            render_contact_sheet_modal(self, cx),
-            render_settings_modal(self, win_w, win_h, cx),
             render_playlist_row_menu(self, win_w, win_h, cx),
             render_timeline_context_menu(self, win_w, win_h, cx),
             render_context_menu(self, win_w, win_h, cx),
@@ -959,6 +1097,53 @@ impl Render for PlayerShell {
         {
             root = root.child(overlay);
         }
+
+        // Smooth spring-driven modal scrim over the main player stage whenever a standalone child dialog is open.
+        // Uses a single persistent spring (no enter/exit anim_id swap or wall-clock timer race -> zero close flicker).
+        let child_scrim_open = !self.ctrl.open_child_windows.is_empty();
+        let scrim_target = if child_scrim_open { 1.0 } else { 0.0 };
+        let mut scrim = div()
+            .id("child-modal-scrim")
+            .absolute()
+            .bg(tokens.l4_scrim);
+        if child_scrim_open {
+            scrim = scrim
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(&kind) = this.ctrl.open_child_windows.iter().next() {
+                            this.ctrl.pending_focus_child = Some(kind);
+                            this.sync_child_windows(cx);
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(&kind) = this.ctrl.open_child_windows.iter().next() {
+                            this.ctrl.pending_focus_child = Some(kind);
+                            this.sync_child_windows(cx);
+                        }
+                    }),
+                )
+                .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
+                    cx.stop_propagation();
+                }));
+        }
+        root = root.child(scrim.with_spring(
+            "child-modal-scrim-spring",
+            snappy_spring(scrim_target),
+            move |el, v| {
+                if !child_scrim_open && v <= 0.008 {
+                    el.w(px(0.0)).h(px(0.0)).opacity(0.0)
+                } else {
+                    el.inset_0().opacity(v.clamp(0.0, 1.0))
+                }
+            },
+        ));
 
         // Floating positioned & animated tooltip anchored directly to the hovered button's painted bounds
         let allow_tip = self.ctrl.context_menu_pos.is_none()

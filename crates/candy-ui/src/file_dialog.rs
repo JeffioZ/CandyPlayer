@@ -301,7 +301,8 @@ impl PlayerShell {
             let _ = weak.update(cx, |this, cx| {
                 this.ctrl.gif_exporting = false;
                 if ok {
-                    this.ctrl.close_active_popover();
+                    this.ctrl
+                        .close_child_window(crate::child_window::ChildWindowKind::GifSnap);
                     this.ctrl.show_hud(
                         format!("GIF 已保存：{}", crate::controller::file_name_str(&dest)),
                         None,
@@ -346,7 +347,8 @@ impl PlayerShell {
                 let ok = done_rx.recv().await.unwrap_or(false);
                 let _ = weak.update(cx, |this, cx| {
                     if ok {
-                        this.ctrl.close_active_popover();
+                        this.ctrl
+                            .close_child_window(crate::child_window::ChildWindowKind::ContactSheet);
                         this.ctrl.show_hud("已导出缩略图大图", None, false);
                     } else {
                         this.ctrl.show_hud("导出缩略图失败", None, true);

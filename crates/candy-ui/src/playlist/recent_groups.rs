@@ -102,6 +102,7 @@ pub fn render_recent_groups(
             "recent-scrollbar",
             scroll,
             &shell.ctrl.scrolls.playlist_recent,
+            &shell.ctrl,
             cx,
         ))
         .into_any_element()

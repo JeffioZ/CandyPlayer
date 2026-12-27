@@ -137,6 +137,7 @@ pub fn render_lrc_scroller(
             "lyrics-scrollbar",
             scroll,
             &ctrl.scrolls.lyrics,
+            ctrl,
             cx,
         ))
         .into_any_element()

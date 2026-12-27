@@ -62,7 +62,14 @@ fn main() {
     };
     gpui_platform::application().run(move |cx: &mut App| {
         cx.set_app_identity("com.candyfamily.candyplayer", "CandyPlayer");
-        cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit(); }).detach();
+        let main_window_id = std::rc::Rc::new(std::cell::Cell::new(None));
+        let main_id_for_close = main_window_id.clone();
+        cx.on_window_closed(move |cx, closed_id| {
+            if cx.windows().is_empty() || main_id_for_close.get() == Some(closed_id) {
+                cx.quit();
+            }
+        })
+        .detach();
         let bounds = if settings.general.remember_window_geometry
             && let Some((sx, sy)) = settings.general.saved_window_pos
         {
@@ -105,9 +112,15 @@ fn main() {
             paths.clone(), settings.clone(), keymaps.clone(), db.clone(),
             logger.clone(), platform.clone(), cli_media.clone(),
         );
+        let main_id_for_open = main_window_id.clone();
         cx.open_window(options, move |window, cx| {
+            main_id_for_open.set(Some(window.window_handle().window_id()));
             #[cfg(target_os = "windows")]
-            let hdr_host = extract_win32_hwnd(window).and_then(|ui| {
+            let main_hwnd = extract_win32_hwnd(window);
+            #[cfg(not(target_os = "windows"))]
+            let main_hwnd: Option<isize> = None;
+            #[cfg(target_os = "windows")]
+            let hdr_host = main_hwnd.and_then(|ui| {
                 candy_platform::windows::video_host::DualLayerHdrHost::bind_overlay(ui, s.general.edge_snap).ok()
             });
             #[cfg(target_os = "windows")]
@@ -130,7 +143,7 @@ fn main() {
                 }
             }
             window.defer(cx, |win, _| win.activate_window());
-            cx.new(|cx| PlayerShell::new(ctrl, #[cfg(target_os = "windows")] hdr_host, cx))
+            cx.new(|cx| PlayerShell::new(ctrl, #[cfg(target_os = "windows")] hdr_host, main_hwnd, cx))
         })
         .detach();
     });

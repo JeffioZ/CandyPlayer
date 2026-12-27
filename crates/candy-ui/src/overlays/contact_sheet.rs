@@ -1,27 +1,22 @@
 //! MPC-style multi-grid Contact Sheet preview & export modal (`3x3 / 4x4 / 5x5` + metadata header switch).
 
 use crate::app_shell::PlayerShell;
+use crate::child_window::ChildWindowKind;
 use crate::components::button::{icon_button, primary_button, secondary_button};
-use crate::components::motion::elevated_modal_shadow;
 use crate::components::pill_group::pill_group;
 use crate::components::svg_icon::IconKind;
 use crate::components::switch::toggle_switch;
-use crate::controller::{ActivePopover, format_timecode};
+use crate::controller::format_timecode;
 use candy_engine::thumbnail::plan_contact_sheet_timestamps;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Styled, div, ease_out_quint, px,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled,
+    WindowControlArea, div, px,
 };
-use std::time::Duration;
 
-pub fn render_contact_sheet_modal(
+pub fn render_contact_sheet_window_content(
     shell: &PlayerShell,
     cx: &mut Context<PlayerShell>,
-) -> Option<AnyElement> {
-    let is_closing = shell.ctrl.is_popover_closing(ActivePopover::ContactSheet);
-    if shell.ctrl.active_popover != Some(ActivePopover::ContactSheet) && !is_closing {
-        return None;
-    }
+) -> AnyElement {
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let grid = ctrl.contact_sheet_grid;
@@ -55,44 +50,29 @@ pub fn render_contact_sheet_modal(
         );
     }
 
-    Some(
-        div()
-            .id("contact-sheet-scrim")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(tokens.l4_scrim)
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("contact-sheet-modal")
-                    .w(px(620.0))
-                    .p(px(16.0))
-                    .rounded(px(16.0))
-                    .border_1()
-                    .border_color(tokens.border_modal)
-                    .bg(tokens.l3_modal)
-                    .shadow(elevated_modal_shadow())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(14.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(tokens.fg_primary)
-                                    .child("保存缩略图（自动跳过黑屏帧）"),
-                            )
+    div()
+        .id("contact-sheet-modal")
+        .size_full()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .window_control_area(WindowControlArea::Drag)
+                        .py(px(2.0))
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(tokens.fg_primary)
+                        .child("保存缩略图（自动跳过黑屏帧）"),
+                )
                             .child(
                                 div()
                                     .flex()
@@ -140,7 +120,7 @@ pub fn render_contact_sheet_modal(
                                         false,
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            this.ctrl.close_active_popover();
+                                            this.ctrl.close_child_window(ChildWindowKind::ContactSheet);
                                             cx.notify();
                                         }),
                                     )),
@@ -169,7 +149,7 @@ pub fn render_contact_sheet_modal(
                                     .child("CandyPlayer"),
                             )
                     }))
-                    .child(preview_grid)
+                    .child(div().flex_1().min_h(px(0.0)).overflow_hidden().child(preview_grid))
                     .child(
                         div()
                             .flex()
@@ -192,7 +172,7 @@ pub fn render_contact_sheet_modal(
                                         false,
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            this.ctrl.close_active_popover();
+                                            this.ctrl.close_child_window(ChildWindowKind::ContactSheet);
                                             cx.notify();
                                         }),
                                     ))
@@ -207,23 +187,5 @@ pub fn render_contact_sheet_modal(
                                     )),
                             ),
                     )
-                    .with_animation(
-                        if is_closing { "contact-sheet-exit" } else { "contact-sheet-pop" },
-                        Animation::new(Duration::from_millis(if is_closing { 140 } else { 200 })).with_easing(ease_out_quint()),
-                        move |el, t| {
-                            if is_closing {
-                                el.opacity((1.0 - t).max(0.0)).mt(px(8.0 * t))
-                            } else {
-                                el.opacity(t).mt(px(-8.0 * (1.0 - t)))
-                            }
-                        },
-                    ),
-            )
-            .with_animation(
-                if is_closing { "contact-sheet-scrim-exit" } else { "contact-sheet-scrim-fade" },
-                Animation::new(Duration::from_millis(if is_closing { 140 } else { 160 })).with_easing(ease_out_quint()),
-                move |el, t| el.opacity(if is_closing { (1.0 - t).max(0.0) } else { t }),
-            )
-            .into_any_element(),
-    )
+                    .into_any_element()
 }

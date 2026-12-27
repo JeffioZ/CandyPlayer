@@ -350,7 +350,7 @@ pub fn render_context_menu(
                 }),
             ));
 
-    let body = with_vertical_scrollbar("ctx-menu-scrollbar", menu_items, &ctrl.scrolls.context_menu, cx);
+    let body = with_vertical_scrollbar("ctx-menu-scrollbar", menu_items, &ctrl.scrolls.context_menu, ctrl, cx);
 
     Some(animate_card_drop(
         "ctx-menu-drop",

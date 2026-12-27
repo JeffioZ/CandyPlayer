@@ -142,7 +142,7 @@ pub fn render_audio_popover(
         }
 
         let scroll_list =
-            with_vertical_scrollbar("audio-trk-scrollbar", list, &ctrl.scrolls.audio_tracks, cx);
+            with_vertical_scrollbar("audio-trk-scrollbar", list, &ctrl.scrolls.audio_tracks, ctrl, cx);
 
         animate_pane_reveal(
             "audio-pane-tracks",

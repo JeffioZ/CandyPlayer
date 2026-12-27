@@ -1,11 +1,13 @@
-//! Unified overlay `4.5px` (`7.5px` hover) translucent scrollbar with generous `14px` hit target
-//! (`0` decoration when content fits; click-to-jump + drag-to-scroll).
+//! Unified smooth overlay-style vertical scrollbar (`3px` sleek idle line -> `6px` spring-expanded
+//! pill on hover/drag) with `12px` hit lane, full mouse-wheel passthrough, and SDR/HDR palette sync.
 
 use crate::app_shell::PlayerShell;
+use crate::components::motion::snappy_spring;
+use crate::controller::AppController;
 use gpui::{
-    AnyElement, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, ScrollEvent, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, div, point, px, rgba,
+    AnimationExt as _, AnyElement, Context, Div, ElementId, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba, ScrollEvent,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, div, point, px, rgba,
 };
 
 fn scroll_handle_to_pointer_y(handle: &ScrollHandle, pointer_y: f32) {
@@ -20,12 +22,23 @@ fn scroll_handle_to_pointer_y(handle: &ScrollHandle, pointer_y: f32) {
     handle.set_offset(point(px(0.0), px(-rel_y * cur_max)));
 }
 
+fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
 /// Wrap any scrollable `Stateful<Div>` with `.track_scroll(handle)`, wheel-repaint notification,
-/// and a dedicated right-edge scrollbar lane that appears ONLY when content overflows (zero overlap with row hover states!).
+/// and a unified sleek right-edge scrollbar lane that appears ONLY when content overflows.
 pub fn with_vertical_scrollbar(
     gutter_id: impl Into<ElementId>,
     scroll_div: Stateful<Div>,
     handle: &ScrollHandle,
+    ctrl: &AppController,
     cx: &mut Context<PlayerShell>,
 ) -> Stateful<Div> {
     let id: ElementId = gutter_id.into();
@@ -37,7 +50,7 @@ pub fn with_vertical_scrollbar(
             cx.notify();
         }));
 
-    let Some(gutter) = render_scrollbar_gutter(id, handle, cx) else {
+    let Some(gutter) = render_scrollbar_gutter(id, handle, ctrl, cx) else {
         return div().id(wrap_id).size_full().min_w(px(0.0)).child(tracked);
     };
 
@@ -52,9 +65,12 @@ pub fn with_vertical_scrollbar(
 }
 
 /// Render only the dedicated right-edge scrollbar lane (`None` when `max_offset.y <= 1.5px`).
+/// Supports smooth spring expand/color shift on hover & drag, click-to-jump, drag-to-scroll,
+/// and native mouse-wheel scrolling directly over the scrollbar lane.
 pub fn render_scrollbar_gutter(
     gutter_id: impl Into<ElementId>,
     handle: &ScrollHandle,
+    ctrl: &AppController,
     cx: &mut Context<PlayerShell>,
 ) -> Option<AnyElement> {
     let max_y = f32::from(handle.max_offset().y);
@@ -68,49 +84,102 @@ pub fn render_scrollbar_gutter(
     let scrolled_y = (-f32::from(handle.offset().y)).clamp(0.0, max_y);
     let scroll_ratio = (scrolled_y / max_y).clamp(0.0, 1.0);
     let top_spacer_ratio = (scroll_ratio * (1.0 - thumb_ratio)).clamp(0.0, 0.88);
+
+    let id: ElementId = gutter_id.into();
+    let key = SharedString::from(format!("sb-{id:?}"));
+    let anim_id = SharedString::from(format!("sb-spring-{id:?}"));
+
+    let is_hovered = ctrl.hovered_scrollbar.as_ref() == Some(&key);
+    let is_active = ctrl.active_scrollbar.as_ref() == Some(&key);
+    let is_hdr_dimmed = ctrl.tokens().is_hdr_dimmed;
+
+    let target = if is_active || is_hovered { 1.0f32 } else { 0.0f32 };
+    let (idle_color, hover_color, active_color) = if is_hdr_dimmed {
+        (rgba(0x9cb4e038), rgba(0xb4caf285), rgba(0x5e8be0c4))
+    } else {
+        (rgba(0xc7daff42), rgba(0xd4e4ff9e), rgba(0x6fa0ffdb))
+    };
+    let target_color = if is_active { active_color } else { hover_color };
+
     let handle_for_down = handle.clone();
     let handle_for_move = handle.clone();
-    let id: ElementId = gutter_id.into();
-    let group_name = SharedString::from(format!("sb-grp-{id:?}"));
+    let handle_for_wheel = handle.clone();
+    let key_for_hover = key.clone();
+    let key_for_down = key.clone();
+    let key_for_up = key.clone();
 
     Some(
         div()
             .id(id)
-            .group(group_name.clone())
             .flex_shrink_0()
-            .w(px(14.0))
+            .w(px(12.0))
             .h_full()
             .py(px(4.0))
-            .px(px(3.0))
-            .rounded(px(999.0))
+            .pr(px(3.0))
             .flex()
             .flex_col()
-            .items_center()
+            .items_end()
             .cursor_pointer()
-            .hover(|s| s.bg(rgba(0xffffff0b)))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    if this.ctrl.hovered_scrollbar.as_ref() != Some(&key_for_hover) {
+                        this.ctrl.hovered_scrollbar = Some(key_for_hover.clone());
+                        cx.notify();
+                    }
+                } else if this.ctrl.hovered_scrollbar.as_ref() == Some(&key_for_hover) {
+                    this.ctrl.hovered_scrollbar = None;
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(move |_, ev: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                let cur_max = f32::from(handle_for_wheel.max_offset().y).max(0.0);
+                if cur_max > 0.5 {
+                    let dy = f32::from(ev.delta.pixel_delta(px(36.0)).y);
+                    let cur_y = f32::from(handle_for_wheel.offset().y);
+                    let next_y = (cur_y + dy).clamp(-cur_max, 0.0);
+                    handle_for_wheel.set_offset(point(px(0.0), px(next_y)));
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    this.ctrl.active_scrollbar = Some(key_for_down.clone());
                     scroll_handle_to_pointer_y(&handle_for_down, f32::from(ev.position.y));
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(move |_, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    if this.ctrl.active_scrollbar.as_ref() == Some(&key_for_up) {
+                        this.ctrl.active_scrollbar = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if ev.pressed_button == Some(MouseButton::Left) {
                     scroll_handle_to_pointer_y(&handle_for_move, f32::from(ev.position.y));
+                    cx.notify();
+                } else if this.ctrl.active_scrollbar.is_some() {
+                    this.ctrl.active_scrollbar = None;
                     cx.notify();
                 }
             }))
             .child(div().w_full().h(gpui::relative(top_spacer_ratio)))
             .child(
                 div()
-                    .w(px(4.5))
                     .h(gpui::relative(thumb_ratio))
                     .min_h(px(24.0))
                     .rounded(px(999.0))
-                    .bg(rgba(0xc7daff44))
-                    .group_hover(group_name, |s| s.w(px(7.5)).bg(rgba(0xc7daffa8))),
+                    .with_spring(anim_id, snappy_spring(target), move |el, v| {
+                        let t = v.clamp(0.0, 1.0);
+                        el.w(px(3.0 + 3.0 * t))
+                            .bg(lerp_rgba(idle_color, target_color, t))
+                    }),
             )
             .into_any_element(),
     )
@@ -123,18 +192,18 @@ pub fn dark_scrollbar_indicator(scroll_ratio: f32, viewport_ratio: f32) -> AnyEl
     }
     let top_offset = (scroll_ratio.clamp(0.0, 1.0) * (1.0 - thumb_h)).clamp(0.0, 0.88);
     div()
-        .w(px(5.5))
+        .w(px(3.0))
         .h_full()
-        .py(px(2.0))
+        .py(px(4.0))
         .flex()
         .flex_col()
         .child(div().w_full().h(gpui::relative(top_offset)))
         .child(
             div()
-                .w(px(5.5))
+                .w(px(3.0))
                 .h(gpui::relative(thumb_h))
                 .rounded(px(999.0))
-                .bg(rgba(0xc7daff36)),
+                .bg(rgba(0xc7daff42)),
         )
         .into_any_element()
 }

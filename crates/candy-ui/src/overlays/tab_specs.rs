@@ -281,6 +281,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 .text_color(tokens.fg_secondary)
                 .child(mi_text),
             &ctrl.scrolls.specs_mi,
+            ctrl,
             cx,
         );
         div()

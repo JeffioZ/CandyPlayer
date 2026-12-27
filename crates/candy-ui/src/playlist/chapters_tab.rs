@@ -94,6 +94,7 @@ pub fn render_chapters_tab(
             "chapters-scrollbar",
             list,
             &ctrl.scrolls.playlist_chapters,
+            ctrl,
             cx,
         ))
         .into_any_element()

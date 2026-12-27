@@ -178,7 +178,7 @@ pub fn render_sub_popover(
             .unwrap_or_else(|| "无（点击轮换）".into());
 
         let scroll_list =
-            with_vertical_scrollbar("sub-trk-scrollbar", list, &ctrl.scrolls.sub_tracks, cx);
+            with_vertical_scrollbar("sub-trk-scrollbar", list, &ctrl.scrolls.sub_tracks, ctrl, cx);
 
         animate_pane_reveal(
             "sub-pane-tracks",

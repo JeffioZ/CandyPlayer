@@ -110,7 +110,7 @@ impl AppController {
             };
             let _ = self.settings.save_atomic(&self.paths.config_toml);
         }
-        self.close_active_popover();
+        self.close_child_window(crate::child_window::ChildWindowKind::FolderImport);
         let mut items = pending.scan.direct_files;
         if include_subfolders {
             items.extend(pending.scan.subdir_files);

@@ -291,7 +291,7 @@ pub fn render_tools_popover(
             ),
         ));
 
-    let scroll_area = with_vertical_scrollbar("tools-scrollbar", list, &ctrl.scrolls.tools, cx);
+    let scroll_area = with_vertical_scrollbar("tools-scrollbar", list, &ctrl.scrolls.tools, ctrl, cx);
 
     Some(present_anchored_bottom_popover(
         anim_id,

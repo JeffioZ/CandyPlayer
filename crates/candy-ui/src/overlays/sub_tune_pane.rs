@@ -493,7 +493,7 @@ pub fn render_sub_style_tune_tab(
             tokens,
         ));
 
-    let scroll_adj = with_vertical_scrollbar("sub-tune-scrollbar", adj, &ctrl.scrolls.sub_tune, cx);
+    let scroll_adj = with_vertical_scrollbar("sub-tune-scrollbar", adj, &ctrl.scrolls.sub_tune, ctrl, cx);
     animate_pane_reveal("sub-pane-tune", div().child(scroll_adj))
 }
 

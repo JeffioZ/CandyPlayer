@@ -219,7 +219,7 @@ pub fn render_titlebar(
                 30.0,
                 14.5,
                 tokens,
-                ctrl.active_popover == Some(crate::controller::ActivePopover::Settings),
+                false,
                 false,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();

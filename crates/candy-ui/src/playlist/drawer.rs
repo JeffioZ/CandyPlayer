@@ -208,6 +208,7 @@ pub fn render_playlist_drawer(
                     "pl-queue-scrollbar",
                     list,
                     &ctrl.scrolls.playlist_queue,
+                    ctrl,
                     cx,
                 );
 

@@ -1,24 +1,18 @@
 //! `Ctrl+U` Open Network Stream / URL modal (`http/https/m3u8/rtsp/rtmp/smb/dav`).
 
 use crate::app_shell::PlayerShell;
+use crate::child_window::ChildWindowKind;
 use crate::components::button::{icon_button, primary_button, secondary_button};
-use crate::components::motion::elevated_modal_shadow;
 use crate::components::svg_icon::IconKind;
-use crate::controller::ActivePopover;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Styled, div, ease_out_quint, px,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled,
+    WindowControlArea, div, px,
 };
-use std::time::Duration;
 
-pub fn render_open_url_modal(
+pub fn render_open_url_window_content(
     shell: &PlayerShell,
     cx: &mut Context<PlayerShell>,
-) -> Option<AnyElement> {
-    let is_closing = shell.ctrl.is_popover_closing(ActivePopover::OpenUrl);
-    if shell.ctrl.active_popover != Some(ActivePopover::OpenUrl) && !is_closing {
-        return None;
-    }
+) -> AnyElement {
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let raw = ctrl.open_url_input.trim();
@@ -31,58 +25,44 @@ pub fn render_open_url_modal(
         "输入或粘贴流媒体网址（如 https://… / .m3u8 / rtsp://）".to_string()
     };
 
-    Some(
-        div()
-            .id("open-url-scrim")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(tokens.l4_scrim)
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("open-url-modal")
-                    .w(px(520.0))
-                    .p(px(18.0))
-                    .rounded(px(16.0))
-                    .border_1()
-                    .border_color(tokens.border_modal)
-                    .bg(tokens.l3_modal)
-                    .shadow(elevated_modal_shadow())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(14.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(tokens.fg_primary)
-                                    .child(ctrl.i18n.tr("open_url_nas").to_string()),
-                            )
-                            .child(icon_button(
-                                "open-url-close-btn",
-                                IconKind::Close,
-                                26.0,
-                                12.5,
-                                tokens,
-                                false,
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ctrl.close_active_popover();
-                                    cx.notify();
-                                }),
-                            )),
-                    )
+    div()
+        .id("open-url-modal")
+        .size_full()
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .window_control_area(WindowControlArea::Drag)
+                        .py(px(2.0))
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(tokens.fg_primary)
+                        .child(ctrl.i18n.tr("open_url_nas").to_string()),
+                )
+                .child(icon_button(
+                    "open-url-close-btn",
+                    IconKind::Close,
+                    26.0,
+                    12.5,
+                    tokens,
+                    false,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.close_child_window(ChildWindowKind::OpenUrl);
+                        cx.notify();
+                    }),
+                )),
+        )
                     .child(
                         div()
                             .w_full()
@@ -160,7 +140,7 @@ pub fn render_open_url_modal(
                                         cx.listener(|this, _, _, cx| {
                                             let url = this.ctrl.open_url_input.trim().to_string();
                                             if !url.is_empty() {
-                                                this.ctrl.close_active_popover();
+                                                this.ctrl.close_child_window(ChildWindowKind::OpenUrl);
                                                 this.ctrl.open_url(&url);
                                                 cx.notify();
                                             }
@@ -168,19 +148,5 @@ pub fn render_open_url_modal(
                                     )),
                             ),
                     )
-                    .with_animation(
-                        if is_closing { "open-url-exit" } else { "open-url-pop" },
-                        Animation::new(Duration::from_millis(if is_closing { 130 } else { 190 }))
-                            .with_easing(ease_out_quint()),
-                        move |el, t| {
-                            if is_closing {
-                                el.opacity((1.0 - t).max(0.0)).mt(px(6.0 * t))
-                            } else {
-                                el.opacity(t).mt(px(-6.0 * (1.0 - t)))
-                            }
-                        },
-                    ),
-            )
-            .into_any_element(),
-    )
+                    .into_any_element()
 }
