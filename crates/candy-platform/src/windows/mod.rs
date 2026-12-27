@@ -116,4 +116,28 @@ impl PlatformServices for WindowsPlatformServices {
     ) -> Option<(u32, u32, Vec<u8>)> {
         thumbnails::extract_shell_thumbnail_bgra(path, width, height)
     }
+
+    fn reveal_in_file_manager(&self, path: &std::path::Path) -> Result<()> {
+        power::reveal_in_explorer(path)
+    }
+
+    fn open_directory(&self, dir: &std::path::Path) -> Result<()> {
+        power::open_directory_in_explorer(dir)
+    }
+
+    fn execute_system_power_action(&self, action: crate::SystemPowerAction) -> Result<()> {
+        power::execute_win32_power_action(action)
+    }
+
+    fn is_session_locked(&self) -> bool {
+        power::is_win32_session_locked()
+    }
+
+    fn set_explorer_context_menu(&self, enabled: bool) -> Result<()> {
+        assoc::set_hkcu_explorer_context_menu(enabled)
+    }
+
+    fn local_clock_hhmm(&self) -> String {
+        power::win32_local_clock_hhmm()
+    }
 }

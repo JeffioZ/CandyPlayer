@@ -6,6 +6,8 @@ pub mod context_menu;
 pub mod drop_zones;
 pub mod error_card;
 pub mod format_osd;
+pub mod gif_snap_modal;
+pub mod goto_time_modal;
 pub mod open_url_modal;
 pub mod quick_search;
 pub mod speed_popover;

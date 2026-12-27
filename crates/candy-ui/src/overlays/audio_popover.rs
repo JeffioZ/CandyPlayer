@@ -28,7 +28,7 @@ pub fn render_audio_popover(
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let tune_tab = ctrl.audio_popover_tune_tab;
-    let left_px = compute_control_popover_left(win_w, 372.0, 227.0);
+    let left_px = compute_control_popover_left(win_w, 372.0, 191.0);
     let max_list_h = (win_h - 220.0).clamp(150.0, 280.0);
     let anim_id = SharedString::from(if is_closing {
         format!("audio-pop-exit-{}", ctrl.popover_seq)
@@ -101,7 +101,7 @@ pub fn render_audio_popover(
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(tokens.fg_primary)
                                         .child(trk.title.clone()),
@@ -163,7 +163,7 @@ pub fn render_audio_popover(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(tokens.fg_secondary)
                         .cursor_pointer()
                         .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
@@ -179,12 +179,45 @@ pub fn render_audio_popover(
     } else {
         let delay = ctrl.snapshot.audio_delay_ms;
         let is_pure_audio = ctrl.snapshot.media_kind == MediaKind::Audio;
+        let dev_idx: u8 = match ctrl.settings.av.audio_device.as_str() {
+            "avr-earc" => 1,
+            "usb-dac" => 2,
+            "headphone" => 3,
+            _ => 0,
+        };
         animate_pane_reveal(
             "audio-pane-tune",
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
+                .child(adj_row(
+                    "输出设备",
+                    pill_group(
+                        "aud-dev-seg",
+                        &[
+                            (0u8, "默认"),
+                            (1, "HDMI"),
+                            (2, "DAC"),
+                            (3, "耳机"),
+                        ],
+                        dev_idx,
+                        tokens,
+                        cx.listener(|this, &idx, _, cx| {
+                            this.ctrl.settings.av.audio_device = match idx {
+                                1 => "avr-earc",
+                                2 => "usb-dac",
+                                3 => "headphone",
+                                _ => "auto",
+                            }
+                            .into();
+                            this.ctrl.apply_engine_smart_policy();
+                            let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                            cx.notify();
+                        }),
+                    ),
+                    tokens,
+                ))
                 .child(adj_row(
                     "声音场景",
                     pill_group(
@@ -228,10 +261,39 @@ pub fn render_audio_popover(
                         ))
                         .child(
                             div()
-                                .w(px(54.0))
-                                .text_center()
-                                .text_size(px(11.5))
-                                .text_color(tokens.fg_primary)
+                                .id("aud-delay-reset")
+                                .w(px(58.0))
+                                .h(px(22.0))
+                                .rounded(px(5.0))
+                                .bg(if delay != 0 {
+                                    rgba(0xf0b44c1a)
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(if delay != 0 {
+                                    tokens.accent_hdr
+                                } else {
+                                    tokens.fg_primary
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        if this.ctrl.snapshot.audio_delay_ms != 0 {
+                                            this.ctrl.snapshot.audio_delay_ms = 0;
+                                            let _ = this
+                                                .ctrl
+                                                .engine
+                                                .set_property_str("audio-delay", "0.000");
+                                            this.ctrl.show_hud("音轨延迟已归零", None, false);
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
                                 .child(format!("{delay}ms")),
                         )
                         .child(secondary_button(
@@ -342,7 +404,15 @@ pub fn render_audio_popover(
                     cx.notify();
                 }),
             ))
-            .child(body),
+            .child(
+                div()
+                    .w_full()
+                    .h(px((max_list_h + 44.0).clamp(190.0, 290.0)))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            ),
     ))
 }
 

@@ -12,10 +12,16 @@ use crate::components::motion::soft_chrome_spring;
 use crate::controller::{ActivePopover, AppController, PlaylistTab};
 use crate::overlays::{
     audio_popover::render_audio_popover, canvas_loader::render_canvas_loader,
-    contact_sheet::render_contact_sheet_modal, context_menu::render_context_menu,
+    contact_sheet::render_contact_sheet_modal,
+    context_menu::{
+        render_context_menu, render_playlist_row_menu, render_timeline_context_menu,
+    },
     drop_zones::render_drop_zones,
-    error_card::{render_error_recovery_card, render_undo_toast},
-    format_osd::render_format_osd, open_url_modal::render_open_url_modal,
+    error_card::{
+        render_error_recovery_card, render_power_countdown_banner, render_undo_toast,
+    },
+    format_osd::render_format_osd, gif_snap_modal::render_gif_snap_modal,
+    goto_time_modal::render_goto_time_modal, open_url_modal::render_open_url_modal,
     quick_search::render_quick_search_modal,
     speed_popover::render_speed_popover, sub_popover::render_sub_popover,
     tab_specs::render_specs_card,
@@ -82,6 +88,7 @@ impl PlayerShell {
         }
         self.ctrl.pointer_inside_window = inside;
         if inside {
+            self.ctrl.stealth_hidden = false;
             self.ctrl.last_pointer_activity = Instant::now();
             if !self.ctrl.chrome_visible {
                 self.ctrl.chrome_visible = true;
@@ -93,8 +100,12 @@ impl PlayerShell {
         // Restore OS cursor & close hover-only popups; Empty Welcome Stage keeps chrome resident (no startup flash-and-vanish!)
         self.ctrl.platform.set_cursor_visible(true);
         self.ctrl.volume_hover_open = false;
+        self.ctrl.hovered_tooltip = None;
         self.ctrl.timeline_hovered = false;
         self.ctrl.timeline_hover_ratio = None;
+        if self.ctrl.settings.general.stealth_mode && self.ctrl.active_popover.is_none() {
+            self.ctrl.stealth_hidden = true;
+        }
         if self.ctrl.snapshot.media_kind != MediaKind::Empty
             && !self.ctrl.settings.general.chrome_always_visible
             && self.ctrl.active_popover.is_none()
@@ -129,9 +140,73 @@ impl PlayerShell {
     fn on_periodic_tick(&mut self, cx: &mut Context<Self>) {
         let mut dirty = false;
 
-        if self.ctrl.snapshot.media_path.is_some() {
-            self.ctrl.sync_from_engine();
+        if self.ctrl.snapshot.media_path.is_some() && self.ctrl.sync_from_engine() {
             dirty = true;
+        }
+
+        if let Some(save_at) = self.ctrl.settings_dirty_save_at
+            && Instant::now() >= save_at
+        {
+            self.ctrl.settings_dirty_save_at = None;
+            let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
+        }
+
+        if self.ctrl.last_battery_poll.elapsed() >= Duration::from_secs(15) {
+            self.ctrl.last_battery_poll = Instant::now();
+            let next_bat = self.ctrl.platform.read_battery_status();
+            if next_bat != self.ctrl.cached_battery {
+                self.ctrl.cached_battery = next_bat;
+                if self.ctrl.is_fullscreen {
+                    dirty = true;
+                }
+            }
+        }
+
+        if self.ctrl.is_fullscreen {
+            let next_clock = self.ctrl.platform.local_clock_hhmm();
+            if !next_clock.is_empty() && next_clock != self.ctrl.cached_clock_hhmm {
+                self.ctrl.cached_clock_hhmm = next_clock;
+                dirty = true;
+            }
+        }
+
+        // Sleep timer expiration -> arm 15s safe countdown before quitting
+        if let Some(deadline) = self.ctrl.sleep_timer_deadline
+            && Instant::now() >= deadline
+        {
+            self.ctrl.sleep_timer_deadline = None;
+            self.ctrl.pending_power_countdown = Some((
+                candy_core::state::AfterPlayAction::QuitPlayer,
+                Instant::now() + Duration::from_secs(15),
+            ));
+            dirty = true;
+        }
+
+        // Pending power action countdown banner tick & execution
+        if let Some((act, deadline)) = self.ctrl.pending_power_countdown {
+            if Instant::now() >= deadline {
+                self.ctrl.pending_power_countdown = None;
+                self.execute_after_play_action(act, cx);
+                return;
+            }
+            dirty = true;
+        }
+
+        // Pause on window minimize or OS session lock (when enabled)
+        if self.ctrl.settings.playback.pause_on_minimize_or_lock
+            && self.ctrl.snapshot.is_playing
+        {
+            let locked = self.ctrl.platform.is_session_locked();
+            #[cfg(target_os = "windows")]
+            let minimized = self.hdr_host.is_some_and(|h| h.is_iconic());
+            #[cfg(not(target_os = "windows"))]
+            let minimized = false;
+            if locked || minimized {
+                let _ = self.ctrl.engine.set_paused(true);
+                self.ctrl.snapshot.is_playing = false;
+                self.ctrl.auto_paused_by_system = true;
+                dirty = true;
+            }
         }
 
         if self.ctrl.snapshot.is_playing
@@ -274,6 +349,72 @@ impl PlayerShell {
         }
     }
 
+    pub fn execute_after_play_action(
+        &mut self,
+        action: candy_core::state::AfterPlayAction,
+        cx: &mut Context<Self>,
+    ) {
+        use candy_core::state::AfterPlayAction as A;
+        use candy_platform::SystemPowerAction as P;
+        match action {
+            A::None => {}
+            A::QuitPlayer => self.begin_graceful_window_close(cx),
+            A::SystemSleep => {
+                let _ = self.ctrl.engine.set_paused(true);
+                self.ctrl.snapshot.is_playing = false;
+                let _ = self.ctrl.platform.execute_system_power_action(P::Sleep);
+            }
+            A::LockScreen => {
+                let _ = self.ctrl.engine.set_paused(true);
+                self.ctrl.snapshot.is_playing = false;
+                let _ = self.ctrl.platform.execute_system_power_action(P::LockScreen);
+            }
+            A::Shutdown => {
+                self.ctrl.on_app_shutdown();
+                let _ = self.ctrl.platform.execute_system_power_action(P::Shutdown);
+            }
+        }
+    }
+
+    /// Asynchronously extract a 160x90 timeline scrub preview frame via `ffmpeg`, cached per 2s bucket.
+    pub fn request_scrub_thumbnail_async(&mut self, bucket_sec: u32, cx: &mut Context<Self>) {
+        let Some(src) = self.ctrl.snapshot.media_path.clone().filter(|p| p.is_file()) else {
+            return;
+        };
+        let key = (src.to_string_lossy().into_owned(), bucket_sec);
+        if let Some(cached) = self.ctrl.scrub_thumb_cache.get(&key) {
+            self.ctrl.scrub_thumb = Some((bucket_sec, std::sync::Arc::clone(cached)));
+            return;
+        }
+        if self.ctrl.scrub_thumb_pending_bucket == Some(bucket_sec) {
+            return;
+        }
+        self.ctrl.scrub_thumb_pending_bucket = Some(bucket_sec);
+        let key_clone = key.clone();
+        cx.spawn(async move |weak, cx| {
+            let img = cx
+                .background_executor()
+                .spawn(async move { extract_scrub_frame_render_image(&src, bucket_sec) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.ctrl.scrub_thumb_pending_bucket == Some(bucket_sec) {
+                    this.ctrl.scrub_thumb_pending_bucket = None;
+                }
+                if let Some(frame) = img {
+                    if this.ctrl.scrub_thumb_cache.len() >= 24 {
+                        this.ctrl.scrub_thumb_cache.clear();
+                    }
+                    this.ctrl
+                        .scrub_thumb_cache
+                        .insert(key_clone, std::sync::Arc::clone(&frame));
+                    this.ctrl.scrub_thumb = Some((bucket_sec, frame));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Lazily load and disk-cache playlist thumbnails in bounded batches when the thumbnail drawer is open.
     fn ensure_playlist_thumbnails(&mut self, cx: &mut Context<Self>) {
         if self.ctrl.active_popover != Some(ActivePopover::Playlist)
@@ -388,13 +529,59 @@ fn rgba_to_render_image(mut rgba_img: image::RgbaImage) -> Option<std::sync::Arc
     )))
 }
 
+fn extract_scrub_frame_render_image(
+    src: &std::path::Path,
+    bucket_sec: u32,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let tmp = std::env::temp_dir().join(format!(
+        "candy_scrub_{}_{bucket_sec}.jpg",
+        std::process::id()
+    ));
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-ss",
+        &bucket_sec.to_string(),
+        "-i",
+    ])
+    .arg(src)
+    .args([
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2:color=#0B0E14",
+        "-q:v",
+        "5",
+    ])
+    .arg(&tmp);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let ok = cmd.status().is_ok_and(|s| s.success());
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    let out = image::open(&tmp)
+        .ok()
+        .and_then(|dyn_img| rgba_to_render_image(dyn_img.to_rgba8()));
+    let _ = std::fs::remove_file(&tmp);
+    out
+}
+
 impl Focusable for PlayerShell {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle { self.focus_handle.clone() }
 }
 
 impl Render for PlayerShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus_handle.is_focused(window) {
+        if !self.ctrl.focus_initialized {
+            self.ctrl.focus_initialized = true;
             self.focus_handle.focus(window, cx);
         }
 
@@ -408,7 +595,8 @@ impl Render for PlayerShell {
         let video_underlay_active = kind == MediaKind::Video
             && !is_audio_stage
             && self.ctrl.engine.is_live_mpv()
-            && !self.ctrl.boss_hidden;
+            && !self.ctrl.boss_hidden
+            && !self.ctrl.stealth_hidden;
 
         let cur_mini_geom = (
             mini_active,
@@ -440,6 +628,7 @@ impl Render for PlayerShell {
         if mini_active {
             return div()
                 .id("player-mini-root")
+                .font_family(crate::theme::tokens::ui_font_family())
                 .track_focus(&self.focus_handle)
                 .size_full()
                 .bg(rgba(0x00000000))
@@ -470,11 +659,17 @@ impl Render for PlayerShell {
         }
 
         let stage_bg = if video_underlay_active { rgba(0x00000000) } else { tokens.l0_stage };
+        let shell_opacity = if self.ctrl.stealth_hidden || self.ctrl.boss_hidden {
+            0.0
+        } else {
+            close_opacity
+        };
 
         let mut root = div()
             .id("player-shell-root")
+            .font_family(crate::theme::tokens::ui_font_family())
             .track_focus(&self.focus_handle)
-            .size_full().bg(stage_bg).opacity(close_opacity).relative().overflow_hidden()
+            .size_full().bg(stage_bg).opacity(shell_opacity).relative().overflow_hidden()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.handle_pointer_inside_change(*hovered) { cx.notify(); }
             }))
@@ -524,6 +719,8 @@ impl Render for PlayerShell {
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     this.ctrl.active_popover = None;
+                    this.ctrl.playlist_row_menu = None;
+                    this.ctrl.timeline_menu = None;
                     this.ctrl.context_menu_pos =
                         Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                     cx.notify();
@@ -562,6 +759,8 @@ impl Render for PlayerShell {
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, win, cx| {
                             if this.ctrl.context_menu_pos.take().is_some()
+                                || this.ctrl.playlist_row_menu.take().is_some()
+                                || this.ctrl.timeline_menu.take().is_some()
                                 || this.ctrl.close_active_popover()
                             {
                                 cx.notify();
@@ -610,10 +809,18 @@ impl Render for PlayerShell {
                                 cx.notify();
                             }
                             MouseWheelAction::Seek => {
-                                let step = if dy > 0.0 { 5.0 } else { -5.0 };
+                                let step = if dy > 0.0 {
+                                    f64::from(this.ctrl.settings.playback.seek_forward_secs)
+                                } else {
+                                    -f64::from(this.ctrl.settings.playback.seek_backward_secs)
+                                };
                                 let _ = this.ctrl.engine.seek_relative(step);
                                 this.ctrl.show_hud(
-                                    if step > 0.0 { "快进 +5s" } else { "快退 -5s" },
+                                    if step > 0.0 {
+                                        format!("快进 +{step:.0}s")
+                                    } else {
+                                        format!("快退 {step:.0}s")
+                                    },
                                     None,
                                     false,
                                 );
@@ -681,6 +888,7 @@ impl Render for PlayerShell {
             render_format_osd(self),
             render_hold_speed_pill(self),
             render_status_hud(self),
+            render_power_countdown_banner(self, cx),
             render_specs_card(self, cx),
             render_canvas_loader(self, window),
             render_error_recovery_card(self, cx),
@@ -694,14 +902,44 @@ impl Render for PlayerShell {
             render_drop_zones(self),
             render_quick_search_modal(self, cx),
             render_open_url_modal(self, cx),
+            render_goto_time_modal(self, cx),
+            render_gif_snap_modal(self, cx),
             render_contact_sheet_modal(self, cx),
             render_settings_modal(self, cx),
+            render_playlist_row_menu(self, win_w, win_h, cx),
+            render_timeline_context_menu(self, win_w, win_h, cx),
             render_context_menu(self, win_w, win_h, cx),
         ]
         .into_iter()
         .flatten()
         {
             root = root.child(overlay);
+        }
+
+        // Floating control-bar / titlebar tooltip pill (hidden whenever any popover or context menu is open)
+        if self.ctrl.active_popover.is_none()
+            && self.ctrl.context_menu_pos.is_none()
+            && let Some(tip) = self.ctrl.hovered_tooltip.as_ref()
+        {
+            let is_titlebar_tip = tip.anchor_id.starts_with("titlebar-") || tip.anchor_id.starts_with("win-");
+            let pill = crate::components::tooltip::tooltip_pill(
+                tip.label.clone(),
+                tip.shortcut.clone().map(SharedString::from),
+                tokens,
+            );
+            let mut wrap = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(pill);
+            if is_titlebar_tip {
+                wrap = wrap.top(px(52.0));
+            } else {
+                wrap = wrap.bottom(px(102.0));
+            }
+            root = root.child(wrap);
         }
 
         // Subtle 180ms settle fade when toggling fullscreen so the mode switch feels composed rather than harsh.

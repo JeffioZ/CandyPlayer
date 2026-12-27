@@ -38,7 +38,6 @@ pub fn find_sibling_episodes(opened_file: &Path) -> Vec<PathBuf> {
                     && sig.season == target_sig.season
             })
         })
-        .take(MAX_SIBLING_EPISODES)
         .collect();
 
     if !matched.iter().any(|p| p == opened_file) {
@@ -49,6 +48,9 @@ pub fn find_sibling_episodes(opened_file: &Path) -> Vec<PathBuf> {
         let nb = b.file_name().unwrap_or_default().to_string_lossy();
         natural_cmp(&na, &nb)
     });
+    if matched.len() > MAX_SIBLING_EPISODES {
+        matched.truncate(MAX_SIBLING_EPISODES);
+    }
     matched
 }
 

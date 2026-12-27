@@ -3,6 +3,7 @@
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
 use crate::components::pill_group::pill_group;
+use crate::components::select::dropdown_select;
 use crate::components::switch::toggle_switch;
 use crate::settings::{settings_group, settings_row, settings_row_with_hint};
 use crate::theme::loader::I18nDict;
@@ -24,23 +25,34 @@ pub fn render_tab_general(
         OpenWindowBehavior::FitAspect => "保持当前窗口宽度，仅按片源比例调整高度去黑边",
     };
 
+    let lang_options = vec![
+        (UiLanguage::System, i18n.tr("lang_system").to_string()),
+        (UiLanguage::ZhCn, "简体中文".to_string()),
+        (UiLanguage::ZhTw, "繁體中文".to_string()),
+        (UiLanguage::En, "English".to_string()),
+        (UiLanguage::Ja, "日本語".to_string()),
+    ];
+
     let win_group = settings_group(
         i18n.tr("set_grp_window"),
         vec![
             settings_row(
                 i18n.tr("set_lang"),
                 false,
-                pill_group(
-                    "set-lang-seg",
-                    &[
-                        (UiLanguage::ZhCn, "简中"),
-                        (UiLanguage::ZhTw, "繁體"),
-                        (UiLanguage::En, "EN"),
-                        (UiLanguage::Ja, "日本語"),
-                    ],
+                dropdown_select(
+                    "set-lang-dd",
+                    &lang_options,
                     g.language,
+                    shell.ctrl.lang_dropdown_open,
+                    156.0,
                     tokens,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.ctrl.lang_dropdown_open = !this.ctrl.lang_dropdown_open;
+                        cx.notify();
+                    }),
                     cx.listener(|this, &lang, _, cx| {
+                        this.ctrl.lang_dropdown_open = false;
                         this.ctrl.settings.general.language = lang;
                         this.ctrl.i18n = I18nDict::load(lang);
                         let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
@@ -134,6 +146,23 @@ pub fn render_tab_general(
                 ),
                 tokens,
             ),
+            settings_row_with_hint(
+                "允许多开程序",
+                "开启后可同时运行多个播放窗口；关闭时重复启动会唤起已有窗口",
+                toggle_switch(
+                    "set-multi-instance",
+                    g.allow_multi_instance,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.settings.general.allow_multi_instance =
+                            !this.ctrl.settings.general.allow_multi_instance;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
         ],
         tokens,
     );
@@ -217,7 +246,7 @@ pub fn render_tab_general(
                 tokens,
             ),
             settings_row_with_hint(
-                i18n.tr("set_cur_version"),
+                format!("{} v{}", i18n.tr("set_cur_version"), env!("CARGO_PKG_VERSION")),
                 i18n.tr("set_cur_version_hint"),
                 secondary_button(
                     "set-check-upd-btn",
@@ -226,7 +255,11 @@ pub fn render_tab_general(
                     false,
                     false,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.show_hud("当前已是最新正式版本 v0.1.0", None, false);
+                        this.ctrl.show_hud(
+                            format!("当前已是最新正式版本 v{}", env!("CARGO_PKG_VERSION")),
+                            None,
+                            false,
+                        );
                         cx.notify();
                     }),
                 ),

@@ -1,7 +1,9 @@
 pub mod button;
 pub mod motion;
 pub mod pill_group;
+pub mod popover_row;
 pub mod scrollbar;
+pub mod select;
 pub mod slider;
 pub mod spinner;
 pub mod svg_icon;

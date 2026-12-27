@@ -111,6 +111,30 @@ impl DeferredPlaybackEngine {
             EngineSlot::WarmingUp(_) => None,
         }
     }
+
+    /// Atomically either return the ready engine (outside lock) or enqueue a mutation into `WarmingUp`.
+    /// Eliminates TOCTOU command drops between `ready_engine()` and `slot.lock()`.
+    fn dispatch_or_queue<F, Q>(&self, run_ready: F, queue: Q) -> Result<()>
+    where
+        F: FnOnce(&dyn PlaybackEngine) -> Result<()>,
+        Q: FnOnce(&mut PendingCommands),
+    {
+        let ready = {
+            let mut guard = self.slot.lock();
+            match &mut *guard {
+                EngineSlot::Ready(e) => Some(Arc::clone(e)),
+                EngineSlot::WarmingUp(p) => {
+                    queue(p);
+                    None
+                }
+            }
+        };
+        if let Some(engine) = ready {
+            run_ready(engine.as_ref())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl PlaybackEngine for DeferredPlaybackEngine {
@@ -124,163 +148,121 @@ impl PlaybackEngine for DeferredPlaybackEngine {
     }
 
     fn attach_window_handle(&self, raw_wid: i64) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.attach_window_handle(raw_wid);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.wid = Some(raw_wid);
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.attach_window_handle(raw_wid),
+            |p| p.wid = Some(raw_wid),
+        )
     }
 
     fn load_media(&self, path: &Path, start_sec: f64) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.load_media(path, start_sec);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.media = Some((path.to_path_buf(), start_sec));
-            p.paused = Some(false);
-            self.eager_wake.notify_all();
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.load_media(path, start_sec),
+            |p| {
+                p.media = Some((path.to_path_buf(), start_sec));
+                p.paused = Some(false);
+                self.eager_wake.notify_all();
+            },
+        )
     }
 
     fn set_paused(&self, paused: bool) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.set_paused(paused);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.paused = Some(paused);
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.set_paused(paused),
+            |p| p.paused = Some(paused),
+        )
     }
 
     fn stop(&self) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.stop();
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.media = None;
-            p.paused = Some(true);
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.stop(),
+            |p| {
+                p.media = None;
+                p.paused = Some(true);
+            },
+        )
     }
 
     fn seek_absolute(&self, sec: f64) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.seek_absolute(sec);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock()
-            && let Some((_, start)) = &mut p.media
-        {
-            *start = sec.max(0.0);
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.seek_absolute(sec),
+            |p| {
+                if let Some((_, start)) = &mut p.media {
+                    *start = sec.max(0.0);
+                }
+            },
+        )
     }
 
     fn seek_relative(&self, delta_sec: f64) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.seek_relative(delta_sec);
-        }
-        Ok(())
+        self.dispatch_or_queue(|e| e.seek_relative(delta_sec), |_| {})
     }
 
     fn frame_step(&self, forward: bool) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.frame_step(forward);
-        }
-        Ok(())
+        self.dispatch_or_queue(|e| e.frame_step(forward), |_| {})
     }
 
     fn set_volume(&self, volume_percent: u16) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.set_volume(volume_percent);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.volume = Some(volume_percent);
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.set_volume(volume_percent),
+            |p| p.volume = Some(volume_percent),
+        )
     }
 
     fn set_muted(&self, muted: bool) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.set_muted(muted);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.muted = Some(muted);
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.set_muted(muted),
+            |p| p.muted = Some(muted),
+        )
     }
 
     fn set_speed(&self, speed: f64) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.set_speed(speed);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.speed = Some(speed);
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.set_speed(speed),
+            |p| p.speed = Some(speed),
+        )
     }
 
     fn select_audio_track(&self, track_id: i64) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.select_audio_track(track_id);
-        }
-        Ok(())
+        self.dispatch_or_queue(|e| e.select_audio_track(track_id), |_| {})
     }
 
     fn add_external_audio(&self, path: &Path) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.add_external_audio(path);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.ext_audios.push(path.to_path_buf());
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.add_external_audio(path),
+            |p| p.ext_audios.push(path.to_path_buf()),
+        )
     }
 
     fn select_subtitles(&self, primary: Option<i64>, secondary: Option<i64>) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.select_subtitles(primary, secondary);
-        }
-        Ok(())
+        self.dispatch_or_queue(|e| e.select_subtitles(primary, secondary), |_| {})
     }
 
     fn add_external_subtitle(&self, path: &Path) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.add_external_subtitle(path);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.ext_subs.push(path.to_path_buf());
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.add_external_subtitle(path),
+            |p| p.ext_subs.push(path.to_path_buf()),
+        )
     }
 
     fn apply_policy(&self, plan: &EnginePolicyPlan) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.apply_policy(plan);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.policy = Some(plan.clone());
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.apply_policy(plan),
+            |p| p.policy = Some(plan.clone()),
+        )
     }
 
     fn set_property_str(&self, name: &str, value: &str) -> Result<()> {
-        if let Some(e) = self.ready_engine() {
-            return e.set_property_str(name, value);
-        }
-        if let EngineSlot::WarmingUp(p) = &mut *self.slot.lock() {
-            p.props.push((name.to_string(), value.to_string()));
-        }
-        Ok(())
+        self.dispatch_or_queue(
+            |e| e.set_property_str(name, value),
+            |p| p.props.push((name.to_string(), value.to_string())),
+        )
     }
 
     fn take_screenshot(&self, output_path: &Path, include_subtitles: bool) -> Result<()> {
         if let Some(e) = self.ready_engine() {
             return e.take_screenshot(output_path, include_subtitles);
         }
-        Ok(())
+        anyhow::bail!("playback engine is still warming up")
     }
 
     fn poll_telemetry(&self) -> EngineTelemetry {

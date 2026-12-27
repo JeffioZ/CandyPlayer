@@ -71,22 +71,34 @@ pub fn build_smart_policy(
         }
     } else {
         props.push(("target-colorspace-hint".into(), "no".into()));
+        props.push(("target-peak".into(), "auto".into()));
         props.push(("hdr-compute-peak".into(), "yes".into()));
         props.push(("tone-mapping".into(), "bt.2446a".into()));
         props.push(("gamut-mapping-mode".into(), "perceptual".into()));
     }
 
-    // 4. HDR 120nit UI & subtitle dimming (prevents blinding pure-white subtitles in dark cinema scenes)
+    // 4. HDR ~140nit soft-dimmed UI & subtitle calibration (suppresses 1000-nit glare while staying razor-sharp, never muddy gray)
     let should_dim_hdr_ui =
         hdr_passthrough && source_is_hdr && settings.av.hdr_ui_dim_120nit;
     let subtitle_color_hex = if should_dim_hdr_ui
-        && settings.av.subtitle_color_hex.eq_ignore_ascii_case("#F8FAFC")
+        && (settings.av.subtitle_color_hex.eq_ignore_ascii_case("#F8FAFC")
+            || settings.av.subtitle_color_hex.eq_ignore_ascii_case("#FFFFFF"))
     {
-        "#CDD2DA".to_string()
+        "#D4DAE2".to_string()
     } else {
         settings.av.subtitle_color_hex.clone()
     };
     props.push(("sub-color".into(), subtitle_color_hex.clone()));
+    props.push(("sub-border-color".into(), "#D8090B0F".into()));
+    props.push((
+        "sub-ass-override".into(),
+        if settings.av.ass_override_default {
+            "force"
+        } else {
+            "no"
+        }
+        .into(),
+    ));
     props.push((
         "sub-font".into(),
         resolve_paired_font_family(&settings.av.subtitle_font_preset),
@@ -149,12 +161,16 @@ pub fn build_smart_policy(
     match video_mode {
         VideoMode::Original => {
             props.push(("deband".into(), "no".into()));
+            props.push(("scale".into(), "bilinear".into()));
         }
         VideoMode::Cinema => {
             props.push(("deband".into(), "yes".into()));
+            props.push(("scale".into(), "spline36".into()));
         }
         VideoMode::Anime4K => {
             props.push(("deband".into(), "yes".into()));
+            props.push(("scale".into(), "ewa_lanczossharp".into()));
+            props.push(("cscale".into(), "ewa_lanczossharp".into()));
         }
     }
 

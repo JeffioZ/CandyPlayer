@@ -27,7 +27,7 @@ pub fn render_lrc_scroller(
             .gap(px(10.0))
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(px(14.0))
                     .text_color(tokens.fg_muted)
                     .child("未找到同步歌词"),
             )
@@ -44,7 +44,9 @@ pub fn render_lrc_scroller(
             .into_any_element();
     };
 
-    let pos_ms = (ctrl.snapshot.position_sec.max(0.0) * 1000.0).round() as u64;
+    let pos_ms = ((ctrl.snapshot.position_sec.max(0.0) * 1000.0) - ctrl.lyric_delay_ms as f64)
+        .max(0.0)
+        .round() as u64;
     let active_idx = doc.active_line_index(pos_ms);
     let show_trans = ctrl.settings.av.show_bilingual_lyric_translation;
     let main_px = f32::from(ctrl.settings.av.lyric_font_size_px.clamp(16, 30));
@@ -101,7 +103,7 @@ pub fn render_lrc_scroller(
         {
             row = row.child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(px(14.0))
                     .text_color(tokens.fg_secondary)
                     .child(tr.clone()),
             );

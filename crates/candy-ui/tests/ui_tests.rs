@@ -101,4 +101,220 @@ fn hdr_120nit_token_dimming_and_anti_flicker_latch_and_cadence_aura() {
     let (tap_img, active) = cadence.render_frame();
     assert!(active);
     assert_eq!(tap_img.size(0).width.0, 336);
+    assert!(hdr_dim.playhead_thumb.r < sdr.playhead_thumb.r);
+}
+
+#[test]
+fn i18n_four_languages_have_identical_keys_and_polished_terms() {
+    use std::collections::BTreeMap;
+    let files = [
+        ("zh-CN", include_str!("../../../assets/i18n/zh-CN.json")),
+        ("zh-TW", include_str!("../../../assets/i18n/zh-TW.json")),
+        ("en", include_str!("../../../assets/i18n/en.json")),
+        ("ja", include_str!("../../../assets/i18n/ja.json")),
+    ];
+    let parsed: Vec<(&str, BTreeMap<String, String>)> = files
+        .into_iter()
+        .map(|(lang, raw)| {
+            let map: BTreeMap<String, String> =
+                serde_json::from_str(raw).expect("valid i18n json");
+            (lang, map)
+        })
+        .collect();
+    let base_keys: Vec<&String> = parsed[0].1.keys().collect();
+    for (lang, map) in &parsed[1..] {
+        let keys: Vec<&String> = map.keys().collect();
+        assert_eq!(base_keys, keys, "i18n key mismatch for {lang}");
+    }
+    assert_eq!(parsed[1].1["set_hdmi_pass"], "HDMI 位元流直通");
+    assert!(!parsed[3].1["set_grp_keymap_list"].contains("録音"));
+    assert_eq!(parsed[2].1["mini_mode"], "Mini Mode");
+    for (lang, map) in &parsed {
+        assert!(
+            !map["set_cur_version"].contains("0.1.0"),
+            "set_cur_version in {lang} should not hardcode version"
+        );
+    }
+}
+
+#[test]
+fn keymap_lookup_fts_privacy_subtitle_boundaries_and_smart_policy() {
+    use candy_core::config::keymaps::KeymapPreset;
+    use candy_core::state::{
+        AudioScene, ChannelMode, MediaKind, MediaOrigin, VideoMode,
+    };
+    use candy_core::storage::history_repo::{HistoryEntry, HistoryRepo};
+    use candy_core::storage::search_fts::QuickSearchIndex;
+    use candy_core::subtitle::matcher::score_subtitle_priority;
+    use candy_engine::smart_policy::{DisplayCapabilities, build_smart_policy};
+
+    // 1. Keymap lookup & custom overrides + modifier normalization
+    let mut km = KeymapTable::default();
+    assert_eq!(
+        km.lookup_action(KeymapPreset::PotPlayer, "Space"),
+        Some(ShortcutAction::PlayPause)
+    );
+    assert_eq!(
+        km.lookup_action(KeymapPreset::Vlc, "Ctrl+L"),
+        Some(ShortcutAction::PlaylistToggle)
+    );
+    km.bind_custom("play", "Shift+Ctrl+P");
+    assert_eq!(
+        km.lookup_action(KeymapPreset::PotPlayer, "ctrl+shift+p"),
+        Some(ShortcutAction::PlayPause)
+    );
+
+    // 2. Privacy: HistoryRepo::clear_all() also clears FTS index
+    let db = LibraryDb::open_in_memory().unwrap();
+    let hist = HistoryRepo::new(db.clone());
+    let fts = QuickSearchIndex::new(db);
+    hist.upsert_history(&HistoryEntry {
+        path: "C:/secret/private_clip.mkv".into(),
+        title: "SecretClip".into(),
+        media_kind: MediaKind::Video,
+        origin: MediaOrigin::Local,
+        duration_sec: 120.0,
+        progress_ratio: 0.5,
+        format_tags: "MKV".into(),
+        artist: String::new(),
+        album: String::new(),
+        last_played_at: 1_700_000_000,
+    })
+    .unwrap();
+    assert!(!fts.search("SecretClip", 10).unwrap().is_empty());
+    hist.clear_all().unwrap();
+    assert!(fts.search("SecretClip", 10).unwrap().is_empty());
+
+    // 3. Subtitle matcher token boundaries (Deutsch/Disc/French must not false-positive as tc/sc/en)
+    assert_eq!(score_subtitle_priority("Deutsch", Some("deu"), false), 10);
+    assert_eq!(score_subtitle_priority("Disc 1 Commentary", Some("jpn"), false), 10);
+    assert_eq!(score_subtitle_priority("French", Some("fra"), false), 10);
+    assert!(score_subtitle_priority("Movie.chs.ass", Some("zh-cn"), true) >= 300);
+
+    // 4. SmartPolicy HDR -> SDR resets target-peak and wires sub-ass-override
+    let mut settings = Settings::default();
+    assert_eq!(
+        settings.general.language,
+        candy_core::config::settings::UiLanguage::System
+    );
+    assert_eq!(
+        candy_core::config::settings::UiLanguage::System.resolve_with_locale("zh-TW"),
+        candy_core::config::settings::UiLanguage::ZhTw
+    );
+    assert_eq!(
+        candy_core::config::settings::UiLanguage::System.resolve_with_locale("zh-CN"),
+        candy_core::config::settings::UiLanguage::ZhCn
+    );
+    assert_eq!(
+        candy_core::config::settings::UiLanguage::System.resolve_with_locale("ja-JP"),
+        candy_core::config::settings::UiLanguage::Ja
+    );
+    assert_eq!(
+        candy_core::config::settings::UiLanguage::System.resolve_with_locale("en-US"),
+        candy_core::config::settings::UiLanguage::En
+    );
+    settings.av.ass_override_default = true;
+    let plan = build_smart_policy(
+        &settings,
+        DisplayCapabilities {
+            display_hdr_enabled: false,
+            max_luminance_nits: Some(1000),
+            ..Default::default()
+        },
+        true,
+        2,
+        false,
+        false,
+        false,
+        VideoMode::Anime4K,
+        AudioScene::Original,
+        ChannelMode::Auto,
+    );
+    assert!(plan
+        .mpv_properties
+        .iter()
+        .any(|(k, v)| k == "target-peak" && v == "auto"));
+    assert!(plan
+        .mpv_properties
+        .iter()
+        .any(|(k, v)| k == "sub-ass-override" && v == "force"));
+    assert!(plan
+        .mpv_properties
+        .iter()
+        .any(|(k, v)| k == "scale" && v == "ewa_lanczossharp"));
+}
+
+#[test]
+fn playlist_multi_select_reorder_batch_delete_and_clear_with_undo() {
+    use candy_core::state::{MediaKind, MediaOrigin};
+    use candy_core::storage::playlist_repo::PlaylistItem;
+
+    let tmp = std::env::temp_dir().join("candyplayer_ui_pl_ops_test");
+    let paths = DataPaths::from_root(tmp.clone(), true);
+    let logger = LogController::init(&paths.root, false).unwrap();
+    let db = LibraryDb::open_in_memory().unwrap();
+    let engine = Arc::new(MockPlaybackEngine::new());
+    let platform = create_platform_services();
+    let mut ctrl = AppController::new(
+        paths,
+        Settings::default(),
+        KeymapTable::default(),
+        db,
+        logger,
+        engine,
+        platform,
+    );
+
+    let make_item = |name: &str| PlaylistItem {
+        path: format!("C:/media/{name}.mkv"),
+        title: name.into(),
+        folder_group: String::new(),
+        media_kind: MediaKind::Video,
+        origin: MediaOrigin::Local,
+        duration_sec: 120.0,
+        format_tags: "MKV".into(),
+        artist: String::new(),
+        album: String::new(),
+        added_unix: 1_700_000_000,
+    };
+    ctrl.playlist_items = vec![
+        make_item("ep01"),
+        make_item("ep02"),
+        make_item("ep03"),
+        make_item("ep04"),
+    ];
+    ctrl.playlist_repo.replace_all(&ctrl.playlist_items).unwrap();
+
+    // 1. Shift-range multi-select ep02..=ep04
+    let vis: Vec<String> = ctrl.playlist_items.iter().map(|i| i.path.clone()).collect();
+    ctrl.toggle_playlist_selection(&vis[1], false, &vis);
+    ctrl.toggle_playlist_selection(&vis[3], true, &vis);
+    assert_eq!(ctrl.playlist_selected.len(), 3);
+
+    // 2. Drag-reorder multi-block (ep03, ep04) before ep01
+    ctrl.reorder_playlist_items(&[vis[2].clone(), vis[3].clone()], &vis[0]);
+    let titles: Vec<&str> = ctrl.playlist_items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, vec!["ep03", "ep04", "ep01", "ep02"]);
+
+    // 3. Step-move selected item up
+    ctrl.clear_playlist_selection();
+    ctrl.playlist_selected.insert("C:/media/ep02.mkv".into());
+    ctrl.move_selected_playlist_items(-1);
+    let titles: Vec<&str> = ctrl.playlist_items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, vec!["ep03", "ep04", "ep02", "ep01"]);
+
+    // 4. Batch remove + Ctrl+Z undo
+    ctrl.playlist_selected.insert("C:/media/ep04.mkv".into());
+    ctrl.remove_selected_playlist_items();
+    assert_eq!(ctrl.playlist_items.len(), 2);
+    ctrl.undo_last_playlist_removal();
+    assert_eq!(ctrl.playlist_items.len(), 4);
+
+    // 5. Clear entire playlist + Ctrl+Z undo
+    ctrl.clear_entire_playlist();
+    assert!(ctrl.playlist_items.is_empty());
+    ctrl.undo_last_playlist_removal();
+    assert_eq!(ctrl.playlist_items.len(), 4);
+
+    let _ = std::fs::remove_dir_all(tmp);
 }

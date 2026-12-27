@@ -23,7 +23,7 @@ pub fn render_speed_popover(
     }
     let tokens = shell.ctrl.tokens();
     let cur = shell.ctrl.snapshot.speed;
-    let left_px = compute_control_popover_left(win_w, 304.0, 307.0);
+    let left_px = compute_control_popover_left(win_w, 304.0, 271.0);
     let anim_id = SharedString::from(if is_closing {
         format!("speed-pop-exit-{}", shell.ctrl.popover_seq)
     } else {
@@ -53,7 +53,7 @@ pub fn render_speed_popover(
                 } else {
                     tokens.control_fill
                 })
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(if active {
                     tokens.fg_inverse

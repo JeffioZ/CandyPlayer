@@ -45,7 +45,7 @@ pub fn render_quick_search_modal(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .text_color(tokens.fg_muted)
                 .child("未找到匹配项（仅检索已添加至播放器的资源）"),
         );
@@ -53,6 +53,7 @@ pub fn render_quick_search_modal(
         for (idx, hit) in ctrl.quick_search_hits.iter().enumerate() {
             let target_path = PathBuf::from(&hit.path);
             let row_id = SharedString::from(format!("qs-hit-{idx}"));
+            let selected = idx == ctrl.quick_search_selected_idx;
             let sub = if hit.artist.is_empty() {
                 hit.origin_label.clone()
             } else {
@@ -65,33 +66,53 @@ pub fn render_quick_search_modal(
                     .px(px(12.0))
                     .py(px(8.0))
                     .rounded(px(9.0))
+                    .border_1()
+                    .border_color(if selected {
+                        tokens.selected_row_border
+                    } else {
+                        gpui::rgba(0x00000000)
+                    })
+                    .bg(if selected {
+                        tokens.selected_row_bg
+                    } else {
+                        gpui::rgba(0x00000000)
+                    })
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(10.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(tokens.control_hover))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.ctrl.active_popover = None;
+                            this.ctrl.close_active_popover();
                             this.ctrl.open_path(target_path.clone(), true);
                             cx.notify();
                         }),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(13.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(tokens.fg_primary)
                                     .child(hit.title.clone()),
                             )
                             .child(
                                 div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_size(px(11.0))
                                     .text_color(tokens.fg_muted)
                                     .child(sub),
@@ -160,7 +181,7 @@ pub fn render_quick_search_modal(
                                     .child(render_icon(IconKind::Search, 15.0, tokens.fg_muted))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(13.0))
                                             .text_color(if ctrl.quick_search_query.is_empty() {
                                                 tokens.fg_muted
                                             } else {

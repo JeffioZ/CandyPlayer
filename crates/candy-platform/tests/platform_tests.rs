@@ -48,3 +48,45 @@ fn magnetic_snap_alt_bypass_and_cursor_deadzone() {
     assert!(!exceeds_wake_deadzone(100.0, 100.0, 101.5, 101.0));
     assert!(exceeds_wake_deadzone(100.0, 100.0, 104.2, 100.0));
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+fn association_icon_categories_and_default_icon_resource_ids() {
+    use candy_platform::windows::assoc::{
+        AssocIconKind, classify_extension_icon_kind, resolve_default_icon_spec,
+    };
+    use std::path::Path;
+
+    assert_eq!(classify_extension_icon_kind("mkv"), AssocIconKind::Video);
+    assert_eq!(classify_extension_icon_kind(".MP4"), AssocIconKind::Video);
+    assert_eq!(classify_extension_icon_kind("flac"), AssocIconKind::Audio);
+    assert_eq!(classify_extension_icon_kind("dsf"), AssocIconKind::Audio);
+    assert_eq!(classify_extension_icon_kind("iso"), AssocIconKind::Disc);
+    assert_eq!(classify_extension_icon_kind("bdmv"), AssocIconKind::Disc);
+    assert_eq!(classify_extension_icon_kind("m3u8"), AssocIconKind::Playlist);
+    assert_eq!(classify_extension_icon_kind("dpl"), AssocIconKind::Playlist);
+    assert_eq!(classify_extension_icon_kind("ass"), AssocIconKind::Subtitle);
+    assert_eq!(classify_extension_icon_kind("lrc"), AssocIconKind::Subtitle);
+
+    let exe = Path::new(r"C:\Apps\CandyPlayer\candyplayer.exe");
+    assert_eq!(
+        resolve_default_icon_spec(exe, AssocIconKind::Video, None),
+        r#""C:\Apps\CandyPlayer\candyplayer.exe",-101"#
+    );
+    assert_eq!(
+        resolve_default_icon_spec(exe, AssocIconKind::Audio, None),
+        r#""C:\Apps\CandyPlayer\candyplayer.exe",-102"#
+    );
+    assert_eq!(
+        resolve_default_icon_spec(exe, AssocIconKind::Disc, None),
+        r#""C:\Apps\CandyPlayer\candyplayer.exe",-103"#
+    );
+    assert_eq!(
+        resolve_default_icon_spec(exe, AssocIconKind::Playlist, None),
+        r#""C:\Apps\CandyPlayer\candyplayer.exe",-104"#
+    );
+    assert_eq!(
+        resolve_default_icon_spec(exe, AssocIconKind::Subtitle, None),
+        r#""C:\Apps\CandyPlayer\candyplayer.exe",-105"#
+    );
+}

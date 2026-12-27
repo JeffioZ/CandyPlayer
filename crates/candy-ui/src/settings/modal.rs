@@ -1,4 +1,4 @@
-//! Centered dual-column Preferences Center (`760 x 540`, `196px` sidebar + right scrollable pane).
+//! Centered dual-column Preferences Center (`780 x 540`, `196px` sidebar + right scrollable pane).
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::icon_button;
@@ -46,7 +46,7 @@ pub fn render_settings_modal(
         .py(px(16.0))
         .border_r_1()
         .border_color(tokens.border_subtle)
-        .bg(rgba(0xffffff06))
+        .bg(tokens.pill_track)
         .flex()
         .flex_col()
         .justify_between();
@@ -88,7 +88,7 @@ pub fn render_settings_modal(
                 .flex()
                 .items_center()
                 .gap(px(9.0))
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .font_weight(if active {
                     gpui::FontWeight::SEMIBOLD
                 } else {
@@ -107,7 +107,11 @@ pub fn render_settings_modal(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         this.ctrl.settings_tab = tab;
+                        this.ctrl.lang_dropdown_open = false;
                         this.ctrl.recording_hotkey_action = None;
+                        if tab == SettingsTab::Advanced {
+                            this.ctrl.refresh_advanced_caches();
+                        }
                         this.ctrl.scrolls.settings.set_offset(gpui::point(px(0.0), px(0.0)));
                         cx.notify();
                     }),
@@ -117,10 +121,11 @@ pub fn render_settings_modal(
         );
     }
 
+    let ver = env!("CARGO_PKG_VERSION");
     let mode_tag = if ctrl.paths.is_portable {
-        "v0.1.0 · Portable"
+        format!("v{ver} · Portable")
     } else {
-        "v0.1.0"
+        format!("v{ver}")
     };
     sidebar = sidebar.child(nav_col).child(
         div()
@@ -209,6 +214,7 @@ pub fn render_settings_modal(
                     false,
                     false,
                     cx.listener(|this, _, _, cx| {
+                        this.ctrl.lang_dropdown_open = false;
                         this.ctrl.close_active_popover();
                         this.ctrl.recording_hotkey_action = None;
                         cx.notify();

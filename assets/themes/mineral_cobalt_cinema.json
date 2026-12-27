@@ -12,7 +12,7 @@
     "control_fill": "rgba(255, 255, 255, 0.07)",
     "control_hover": "rgba(199, 218, 255, 0.14)",
     "control_pressed": "rgba(199, 218, 255, 0.10)",
-    "pill_track": "rgba(255, 255, 255, 0.045)"
+    "pill_track": "rgba(255, 255, 255, 0.05)"
   },
   "borders": {
     "subtle": "rgba(199, 218, 255, 0.09)",
@@ -38,19 +38,19 @@
     "osd_badge_main": "#FFFFFF"
   },
   "hdr_dimmed_120nit": {
-    "fg_primary": "#C4CAD3",
-    "fg_secondary": "#8B93A0",
-    "fg_muted": "#687285",
+    "fg_primary": "#D0D6DF",
+    "fg_secondary": "#9CA5B4",
+    "fg_muted": "#8590A3",
     "fg_inverse": "#0B152E",
-    "accent_primary": "#5C86D6",
-    "accent_primary_hover": "#799CE0",
-    "accent_primary_active": "#4E77C4",
-    "accent_hdr": "#CFA258",
-    "accent_ok": "#44B689",
-    "accent_danger": "#D46D6D",
-    "subtitle_main": "#CDD2DA",
-    "subtitle_sub": "rgba(198, 204, 214, 0.78)",
-    "osd_badge_main": "#D6DCE4"
+    "accent_primary": "#6894E8",
+    "accent_primary_hover": "#88AEF2",
+    "accent_primary_active": "#5682D6",
+    "accent_hdr": "#D9AC5E",
+    "accent_ok": "#4BC493",
+    "accent_danger": "#E0747A",
+    "subtitle_main": "#D4DAE2",
+    "subtitle_sub": "rgba(212, 218, 226, 0.82)",
+    "osd_badge_main": "#DCE2EA"
   },
   "radii": {
     "sm": 8.0,

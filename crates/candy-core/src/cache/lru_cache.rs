@@ -49,6 +49,17 @@ impl DiskLruCache {
         format!("{namespace}_{hash:016x}_{suffix}")
     }
 
+    pub fn get_path(&self, key: &str) -> Option<PathBuf> {
+        let path = self.root.join(key);
+        if !path.is_file() {
+            return None;
+        }
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        Some(path)
+    }
+
     pub fn get(&self, key: &str) -> Option<Vec<u8>> {
         let path = self.root.join(key);
         let bytes = fs::read(&path).ok()?;
@@ -62,7 +73,7 @@ impl DiskLruCache {
     pub fn put(&self, key: &str, data: &[u8]) -> Result<PathBuf> {
         fs::create_dir_all(&self.root)?;
         let path = self.root.join(key);
-        fs::write(&path, data)?;
+        crate::config::atomic_write_bytes(&path, data)?;
         self.evict_if_needed()?;
         Ok(path)
     }

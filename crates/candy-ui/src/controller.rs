@@ -34,11 +34,28 @@ use candy_engine::backend::PlaybackEngine;
 use candy_engine::mediainfo::inspect_mediainfo_report;
 use candy_engine::smart_policy::{DisplayCapabilities, build_smart_policy};
 use candy_network::updater::UpdateStage;
-use gpui::{RenderImage, ScrollHandle};
+use gpui::{Bounds, Pixels, RenderImage, ScrollHandle};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Real painted `Bounds<Pixels>` cache for 1px-accurate continuous scrubbing without hardcoded offsets.
+#[derive(Default, Clone)]
+pub struct InteractiveBoundsCache {
+    pub timeline_rail: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub volume_rail: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// Active hover tooltip state for chrome & control-bar buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTooltip {
+    pub label: String,
+    pub shortcut: Option<String>,
+    pub anchor_id: &'static str,
+}
 
 #[derive(Default)]
 pub struct UiScrollHandles {
@@ -58,7 +75,7 @@ pub struct UiScrollHandles {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivePopover {
-    Speed, Video, Audio, Subtitle, Tools, Playlist, Settings, QuickSearch, ContactSheet, OpenSplitMenu, OpenUrl,
+    Speed, Video, Audio, Subtitle, Tools, Playlist, Settings, QuickSearch, ContactSheet, OpenSplitMenu, OpenUrl, GoToTime, GifSnap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,9 +90,23 @@ pub enum PlaylistTab {
     Queue, Recent, Chapters,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudKind {
+    #[default]
+    Default,
+    Play,
+    Pause,
+    Volume,
+    Mute,
+    Speed,
+    Seek,
+    Warning,
+}
+
 #[derive(Debug, Clone)]
 pub struct StatusHudToast {
     pub seq: u32,
+    pub kind: HudKind,
     pub message: String,
     pub meter_ratio: Option<f32>,
     pub is_warning: bool,
@@ -108,10 +139,18 @@ pub struct AppController {
     pub playlist_tab: PlaylistTab,
     pub playlist_search_open: bool,
     pub playlist_loop_menu_open: bool,
+    pub playlist_select_mode: bool,
+    pub playlist_selected: HashSet<String>,
+    pub playlist_select_anchor: Option<String>,
+    pub playlist_clear_confirm_until: Option<Instant>,
+    pub playlist_row_menu: Option<(String, f32, f32)>,
+    pub watched_paths: HashSet<String>,
     pub playlist_thumbs: HashMap<String, Option<Arc<RenderImage>>>,
     pub thumb_loading: HashSet<String>,
     pub loop_mode: LoopMode,
     pub after_play_action: AfterPlayAction,
+    pub sleep_timer_deadline: Option<Instant>,
+    pub pending_power_countdown: Option<(AfterPlayAction, Instant)>,
     pub show_remaining_time: bool,
     pub is_fullscreen: bool,
     pub fullscreen_transition_seq: u32,
@@ -123,6 +162,10 @@ pub struct AppController {
     pub timeline_hovered: bool,
     pub timeline_hover_ratio: Option<f32>,
     pub timeline_dragging: bool,
+    pub timeline_menu: Option<(f64, f32, f32)>,
+    pub scrub_thumb: Option<(u32, Arc<RenderImage>)>,
+    pub scrub_thumb_pending_bucket: Option<u32>,
+    pub scrub_thumb_cache: HashMap<(String, u32), Arc<RenderImage>>,
     pub volume_hover_open: bool,
     pub active_popover: Option<ActivePopover>,
     pub closing_popover: Option<(ActivePopover, Instant)>,
@@ -139,6 +182,10 @@ pub struct AppController {
     pub intro_skip_sec: Option<f64>,
     pub outro_skip_sec: Option<f64>,
     pub scrolls: UiScrollHandles,
+    pub bounds_cache: InteractiveBoundsCache,
+    pub hovered_tooltip: Option<ActiveTooltip>,
+    pub lang_dropdown_open: bool,
+    pub stealth_hidden: bool,
     pub specs_card_open: bool,
     pub specs_mediainfo_tab: bool,
     pub cached_mediainfo_text: String,
@@ -151,7 +198,14 @@ pub struct AppController {
     pub hotkey_conflict_notice: Option<String>,
     pub quick_search_query: String,
     pub quick_search_hits: Vec<QuickSearchHit>,
+    pub quick_search_selected_idx: usize,
     pub open_url_input: String,
+    pub goto_time_input: String,
+    pub gif_start_sec: f64,
+    pub gif_duration_sec: f64,
+    pub gif_width: u16,
+    pub gif_fps: u8,
+    pub gif_exporting: bool,
     pub contact_sheet_grid: u8,
     pub contact_sheet_header: bool,
     pub mini_lyrics_dock_open: bool,
@@ -159,6 +213,7 @@ pub struct AppController {
     pub current_audio_meta: Option<AudioMetadata>,
     pub current_cover: CoverSource,
     pub current_lyrics: Option<LyricDocument>,
+    pub last_auto_scrolled_lyric_idx: Option<usize>,
     pub status_hud: Option<StatusHudToast>,
     pub hud_seq: u32,
     pub closing_hold_speed_until: Option<Instant>,
@@ -171,6 +226,20 @@ pub struct AppController {
     pub boss_hidden: bool,
     pub shutdown_done: bool,
     pub update_stage: UpdateStage,
+    pub cached_battery: candy_platform::BatteryStatus,
+    pub cached_clock_hhmm: String,
+    pub last_battery_poll: Instant,
+    pub auto_paused_by_system: bool,
+    pub cached_recent_groups: Vec<(
+        candy_core::storage::history_repo::HistoryDateGroup,
+        Vec<candy_core::storage::history_repo::HistoryEntry>,
+    )>,
+    pub recent_cache_dirty: bool,
+    pub cached_gpus: Option<Vec<candy_platform::GpuAdapterInfo>>,
+    pub cached_cache_bytes: Option<u64>,
+    pub settings_dirty_save_at: Option<Instant>,
+    pub focus_initialized: bool,
+    pub eof_handled_for_media: bool,
 }
 
 impl AppController {
@@ -209,10 +278,18 @@ impl AppController {
             playlist_tab: PlaylistTab::Queue,
             playlist_search_open: false,
             playlist_loop_menu_open: false,
+            playlist_select_mode: false,
+            playlist_selected: HashSet::new(),
+            playlist_select_anchor: None,
+            playlist_clear_confirm_until: None,
+            playlist_row_menu: None,
+            watched_paths: HashSet::new(),
             playlist_thumbs: HashMap::new(),
             thumb_loading: HashSet::new(),
             loop_mode: LoopMode::Sequential,
             after_play_action: AfterPlayAction::None,
+            sleep_timer_deadline: None,
+            pending_power_countdown: None,
             show_remaining_time: false,
             is_fullscreen: false,
             fullscreen_transition_seq: 0,
@@ -224,6 +301,10 @@ impl AppController {
             timeline_hovered: false,
             timeline_hover_ratio: None,
             timeline_dragging: false,
+            timeline_menu: None,
+            scrub_thumb: None,
+            scrub_thumb_pending_bucket: None,
+            scrub_thumb_cache: HashMap::new(),
             volume_hover_open: false,
             active_popover: None,
             closing_popover: None,
@@ -240,6 +321,10 @@ impl AppController {
             intro_skip_sec: None,
             outro_skip_sec: None,
             scrolls: UiScrollHandles::default(),
+            bounds_cache: InteractiveBoundsCache::default(),
+            hovered_tooltip: None,
+            lang_dropdown_open: false,
+            stealth_hidden: false,
             specs_card_open: false,
             specs_mediainfo_tab: false,
             cached_mediainfo_text: String::new(),
@@ -252,7 +337,14 @@ impl AppController {
             hotkey_conflict_notice: None,
             quick_search_query: String::new(),
             quick_search_hits: Vec::new(),
+            quick_search_selected_idx: 0,
             open_url_input: String::new(),
+            goto_time_input: String::new(),
+            gif_start_sec: 0.0,
+            gif_duration_sec: 3.0,
+            gif_width: 640,
+            gif_fps: 15,
+            gif_exporting: false,
             contact_sheet_grid: 4,
             contact_sheet_header: true,
             mini_lyrics_dock_open: true,
@@ -260,6 +352,7 @@ impl AppController {
             current_audio_meta: None,
             current_cover: CoverSource::VinylVectorFallback,
             current_lyrics: None,
+            last_auto_scrolled_lyric_idx: None,
             status_hud: None,
             hud_seq: 0,
             closing_hold_speed_until: None,
@@ -272,6 +365,17 @@ impl AppController {
             boss_hidden: false,
             shutdown_done: false,
             update_stage: UpdateStage::default(),
+            cached_battery: platform_svc.read_battery_status(),
+            cached_clock_hhmm: platform_svc.local_clock_hhmm(),
+            last_battery_poll: Instant::now(),
+            auto_paused_by_system: false,
+            cached_recent_groups: Vec::new(),
+            recent_cache_dirty: true,
+            cached_gpus: None,
+            cached_cache_bytes: None,
+            settings_dirty_save_at: None,
+            focus_initialized: false,
+            eof_handled_for_media: false,
             platform: platform_svc,
         }
     }
@@ -289,10 +393,26 @@ impl AppController {
     }
 
     pub fn show_hud(&mut self, msg: impl Into<String>, meter: Option<f32>, warn: bool) {
+        let kind = if warn {
+            HudKind::Warning
+        } else {
+            HudKind::Default
+        };
+        self.show_hud_typed(kind, msg, meter, warn);
+    }
+
+    pub fn show_hud_typed(
+        &mut self,
+        kind: HudKind,
+        msg: impl Into<String>,
+        meter: Option<f32>,
+        warn: bool,
+    ) {
         self.hud_seq = self.hud_seq.wrapping_add(1);
         let fade_out_at = Instant::now() + Duration::from_millis(1250);
         self.status_hud = Some(StatusHudToast {
             seq: self.hud_seq,
+            kind,
             message: msg.into(),
             meter_ratio: meter,
             is_warning: warn,
@@ -303,6 +423,8 @@ impl AppController {
 
     pub fn toggle_popover(&mut self, target: ActivePopover) {
         self.context_menu_pos = None;
+        self.playlist_row_menu = None;
+        self.timeline_menu = None;
         self.playlist_loop_menu_open = false;
         let prev = self.active_popover;
         let next = (prev != Some(target)).then_some(target);
@@ -317,14 +439,37 @@ impl AppController {
         }
         self.popover_seq = self.popover_seq.wrapping_add(1);
         self.active_popover = next;
-        if self.active_popover == Some(ActivePopover::QuickSearch) {
-            self.refresh_quick_search();
+        match self.active_popover {
+            Some(ActivePopover::QuickSearch) => {
+                self.quick_search_selected_idx = 0;
+                self.refresh_quick_search();
+            }
+            Some(ActivePopover::Playlist) => {
+                self.refresh_recent_groups_if_dirty();
+            }
+            Some(ActivePopover::Settings) => {
+                self.refresh_advanced_caches();
+            }
+            Some(ActivePopover::GoToTime) => {
+                self.goto_time_input = format_timecode(self.snapshot.position_sec, false);
+            }
+            Some(ActivePopover::GifSnap) => {
+                self.gif_start_sec = self.snapshot.position_sec.max(0.0);
+            }
+            _ => {}
         }
     }
 
     pub fn handle_escape_hierarchy(&mut self) -> bool {
         if self.recording_hotkey_action.take().is_some() {
             self.hotkey_conflict_notice = None;
+            true
+        } else if self.playlist_row_menu.take().is_some() || self.timeline_menu.take().is_some() {
+            true
+        } else if self.active_popover == Some(ActivePopover::Playlist)
+            && (self.playlist_select_mode || !self.playlist_selected.is_empty())
+        {
+            self.clear_playlist_selection();
             true
         } else if self.context_menu_pos.take().is_some() || self.close_active_popover() {
             true
@@ -343,6 +488,8 @@ impl AppController {
             return;
         }
         self.persist_current_media_progress();
+        self.scrub_thumb = None;
+        self.scrub_thumb_pending_bucket = None;
         apply_media_switch_reset(&mut self.snapshot, MediaKind::Video, &self.settings);
         self.snapshot.origin = candy_core::state::MediaOrigin::Stream;
         self.loading_latch.set_active(true);
@@ -435,6 +582,8 @@ impl AppController {
 
     pub(crate) fn start_single_media(&mut self, path: PathBuf) {
         self.persist_current_media_progress();
+        self.scrub_thumb = None;
+        self.scrub_thumb_pending_bucket = None;
         let next_kind = match classify_path(&path) {
             Some(ExtensionMediaRole::Audio) => MediaKind::Audio,
             _ if path
@@ -482,6 +631,15 @@ impl AppController {
         let _ = self.engine.set_volume(self.snapshot.volume_percent);
         let _ = self.engine.set_speed(self.snapshot.speed);
         let _ = self.engine.load_media(&path, start_sec);
+        if !self.settings.av.auto_load_sibling_fonts {
+            let _ = self.engine.set_property_str("sub-fonts-dir", "");
+        }
+        if self.settings.av.gyro_stabilization && next_kind == MediaKind::Video {
+            let gyro = candy_engine::gyro::probe_gyro_metadata(&path);
+            if gyro != candy_engine::gyro::GyroTrackKind::None {
+                self.show_hud(format!("检测到陀螺仪元数据 ({gyro:?})"), None, false);
+            }
+        }
         for sub in find_companion_subtitles(&path) {
             let _ = self.engine.add_external_subtitle(&sub);
         }
@@ -506,8 +664,26 @@ impl AppController {
 
     pub fn apply_engine_smart_policy(&mut self) {
         let monitors = self.platform.enumerate_monitors();
-        let gpus = self.platform.enumerate_gpus();
-        let battery = self.platform.read_battery_status();
+        let gpus = self
+            .cached_gpus
+            .get_or_insert_with(|| self.platform.enumerate_gpus())
+            .clone();
+        let battery = self.cached_battery.clone();
+
+        // Honor Multi-GPU preference on Windows D3D11 when multiple adapters are present
+        if gpus.len() > 1 {
+            use candy_core::config::settings::GpuPreference;
+            let adapter_name = match self.settings.advanced.gpu_preference {
+                GpuPreference::Auto => None,
+                GpuPreference::Discrete => gpus.iter().find(|g| g.is_discrete).map(|g| g.name.as_str()),
+                GpuPreference::Integrated => gpus.iter().find(|g| !g.is_discrete).map(|g| g.name.as_str()),
+            };
+            if let Some(name) = adapter_name {
+                let _ = self.engine.set_property_str("d3d11-adapter", name);
+            } else {
+                let _ = self.engine.set_property_str("d3d11-adapter", "");
+            }
+        }
         let primary_mon = monitors.first();
         let caps = DisplayCapabilities {
             display_hdr_enabled: primary_mon.is_some_and(|m| m.hdr_active),

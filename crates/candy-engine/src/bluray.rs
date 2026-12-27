@@ -32,7 +32,7 @@ pub fn resolve_media_open_target(path: &Path) -> String {
 pub fn detect_bdmv_root(path: &Path) -> Option<PathBuf> {
     if path.is_dir() {
         if path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("BDMV")) {
-            return path.parent().map(Path::to_path_buf);
+            return non_empty_parent(path);
         }
         if path.join("BDMV").is_dir() {
             return Some(path.to_path_buf());
@@ -45,7 +45,7 @@ pub fn detect_bdmv_root(path: &Path) -> Option<PathBuf> {
     {
         let parent = path.parent()?;
         if parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("BDMV")) {
-            return parent.parent().map(Path::to_path_buf);
+            return non_empty_parent(parent);
         }
     }
     if path
@@ -56,10 +56,16 @@ pub fn detect_bdmv_root(path: &Path) -> Option<PathBuf> {
         let playlist_dir = path.parent()?;
         let bdmv_dir = playlist_dir.parent()?;
         if bdmv_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("BDMV")) {
-            return bdmv_dir.parent().map(Path::to_path_buf);
+            return non_empty_parent(bdmv_dir);
         }
     }
     None
+}
+
+fn non_empty_parent(path: &Path) -> Option<PathBuf> {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
 }
 
 pub fn detect_dvd_root(path: &Path) -> Option<PathBuf> {

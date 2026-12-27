@@ -55,6 +55,7 @@ pub fn render_chapters_tab(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(10.0))
                 .cursor_pointer()
                 .hover(|s| s.bg(tokens.control_fill))
                 .on_mouse_down(
@@ -67,12 +68,18 @@ pub fn render_chapters_tab(
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(12.0))
                         .text_color(tokens.fg_primary)
                         .child(ch.title.clone()),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_size(px(11.0))
                         .text_color(tokens.fg_muted)
                         .child(format_timecode(ch.start_sec, false)),

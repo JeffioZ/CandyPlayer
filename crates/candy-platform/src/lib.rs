@@ -65,6 +65,13 @@ pub enum TaskbarPlaybackState {
     PausedAmber,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemPowerAction {
+    Sleep,
+    LockScreen,
+    Shutdown,
+}
+
 pub trait PlatformServices: Send + Sync {
     fn enumerate_gpus(&self) -> Vec<GpuAdapterInfo>;
     fn enumerate_monitors(&self) -> Vec<MonitorDescriptor>;
@@ -86,6 +93,34 @@ pub trait PlatformServices: Send + Sync {
     ) -> Option<(u32, u32, Vec<u8>)> {
         None
     }
+    fn reveal_in_file_manager(&self, _path: &std::path::Path) -> Result<()> {
+        Ok(())
+    }
+    fn open_directory(&self, _dir: &std::path::Path) -> Result<()> {
+        Ok(())
+    }
+    fn execute_system_power_action(&self, _action: SystemPowerAction) -> Result<()> {
+        Ok(())
+    }
+    fn is_session_locked(&self) -> bool {
+        false
+    }
+    fn set_explorer_context_menu(&self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+    fn local_clock_hhmm(&self) -> String {
+        String::new()
+    }
+}
+
+/// Attempt to acquire the single-instance OS mutex. Returns `false` if another instance is already active.
+pub fn acquire_single_instance_lock() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::power::try_acquire_single_instance_mutex();
+    }
+    #[allow(unreachable_code)]
+    true
 }
 
 pub fn create_platform_services() -> Arc<dyn PlatformServices> {

@@ -4,12 +4,13 @@ use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
 use crate::components::motion::{compute_control_popover_left, present_anchored_bottom_popover};
 use crate::components::pill_group::pill_group_optional;
+use crate::components::popover_row::popover_labeled_row;
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::controller::{ActivePopover, format_timecode};
 use candy_core::state::MediaKind;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px, rgba,
+    Styled, div, px,
 };
 
 pub fn render_tools_popover(
@@ -24,8 +25,10 @@ pub fn render_tools_popover(
     }
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
-    let is_audio = ctrl.snapshot.media_kind == MediaKind::Audio || ctrl.snapshot.audio_only_mode;
-    let left_px = compute_control_popover_left(win_w, 308.0, 138.0);
+    let is_empty = ctrl.snapshot.media_kind == MediaKind::Empty;
+    let is_audio =
+        !is_empty && (ctrl.snapshot.media_kind == MediaKind::Audio || ctrl.snapshot.audio_only_mode);
+    let left_px = compute_control_popover_left(win_w, 308.0, 66.0);
     let max_body_h = (win_h - 172.0).clamp(160.0, 380.0);
     let anim_id = SharedString::from(if is_closing {
         format!("tools-pop-exit-{}", ctrl.popover_seq)
@@ -54,8 +57,9 @@ pub fn render_tools_popover(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(tool_row(
+        .child(popover_labeled_row(
             "视频截图",
+            tokens,
             div()
                 .flex()
                 .gap(px(6.0))
@@ -64,13 +68,9 @@ pub fn render_tools_popover(
                     "截图",
                     tokens,
                     false,
-                    is_audio,
+                    is_empty || is_audio,
                     cx.listener(|this, _, _, cx| {
-                        let dest = std::env::temp_dir().join("CandyPlayer_Capture.png");
-                        let inc = this.ctrl.settings.playback.screenshot_include_subtitles;
-                        let _ = this.ctrl.engine.take_screenshot(&dest, inc);
-                        this.ctrl
-                            .show_hud(format!("已保存截图 · {}", dest.display()), None, false);
+                        this.ctrl.capture_screenshot(None);
                         cx.notify();
                     }),
                 ))
@@ -79,17 +79,43 @@ pub fn render_tools_popover(
                     "缩略图",
                     tokens,
                     false,
-                    is_audio,
+                    is_empty || is_audio,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.active_popover = Some(ActivePopover::ContactSheet);
+                        this.ctrl.toggle_popover(ActivePopover::ContactSheet);
+                        cx.notify();
+                    }),
+                ))
+                .child(secondary_button(
+                    "tool-gif-btn",
+                    "GIF",
+                    tokens,
+                    false,
+                    is_empty || is_audio,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.toggle_popover(ActivePopover::GifSnap);
                         cx.notify();
                     }),
                 ))
                 .into_any_element(),
-            tokens,
         ))
-        .child(tool_row(
+        .child(popover_labeled_row(
+            "时间跳转",
+            tokens,
+            secondary_button(
+                "tool-goto-btn",
+                "跳转到指定时间…",
+                tokens,
+                false,
+                is_empty,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.toggle_popover(ActivePopover::GoToTime);
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child(popover_labeled_row(
             "A-B 区间循环",
+            tokens,
             div()
                 .flex()
                 .gap(px(6.0))
@@ -98,7 +124,7 @@ pub fn render_tools_popover(
                     ab_label,
                     tokens,
                     ctrl.snapshot.ab_loop.is_some(),
-                    false,
+                    is_empty,
                     cx.listener(|this, _, _, cx| {
                         let pos = this.ctrl.snapshot.position_sec;
                         this.ctrl.snapshot.ab_loop = match this.ctrl.snapshot.ab_loop {
@@ -122,7 +148,14 @@ pub fn render_tools_popover(
                                 );
                                 Some((a, Some(pos)))
                             }
-                            _ => Some((pos, None)),
+                            _ => {
+                                this.ctrl.show_hud(
+                                    format!("已重置 A 点 {}", format_timecode(pos, false)),
+                                    None,
+                                    false,
+                                );
+                                Some((pos, None))
+                            }
                         };
                         cx.notify();
                     }),
@@ -132,7 +165,7 @@ pub fn render_tools_popover(
                     "清除",
                     tokens,
                     false,
-                    ctrl.snapshot.ab_loop.is_none(),
+                    is_empty || ctrl.snapshot.ab_loop.is_none(),
                     cx.listener(|this, _, _, cx| {
                         this.ctrl.snapshot.ab_loop = None;
                         this.ctrl.show_hud("已清除 A-B 循环", None, false);
@@ -140,10 +173,10 @@ pub fn render_tools_popover(
                     }),
                 ))
                 .into_any_element(),
-            tokens,
         ))
-        .child(tool_row(
+        .child(popover_labeled_row(
             "片头 / 片尾跳过",
+            tokens,
             div()
                 .flex()
                 .gap(px(6.0))
@@ -152,7 +185,7 @@ pub fn render_tools_popover(
                     intro_lbl,
                     tokens,
                     ctrl.intro_skip_sec.is_some(),
-                    false,
+                    is_empty,
                     cx.listener(|this, _, _, cx| {
                         if this.ctrl.intro_skip_sec.take().is_some() {
                             this.ctrl.show_hud("已清除跳过片头标记", None, false);
@@ -173,7 +206,7 @@ pub fn render_tools_popover(
                     outro_lbl,
                     tokens,
                     ctrl.outro_skip_sec.is_some(),
-                    false,
+                    is_empty,
                     cx.listener(|this, _, _, cx| {
                         if this.ctrl.outro_skip_sec.take().is_some() {
                             this.ctrl.show_hud("已清除跳过片尾标记", None, false);
@@ -190,10 +223,61 @@ pub fn render_tools_popover(
                     }),
                 ))
                 .into_any_element(),
-            tokens,
         ))
-        .child(tool_row(
+        .child(popover_labeled_row(
+            "定时关闭",
+            tokens,
+            {
+                let rem_min = ctrl
+                    .sleep_timer_deadline
+                    .map(|d| {
+                        let secs = d.saturating_duration_since(std::time::Instant::now()).as_secs();
+                        secs.div_ceil(60).max(1)
+                    });
+                let active_preset = if ctrl.sleep_timer_deadline.is_none() {
+                    Some(0u16)
+                } else {
+                    None
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(rem_min.map(|m| {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(tokens.accent_hdr)
+                            .child(format!("剩 {m}分"))
+                    }))
+                    .child(pill_group_optional(
+                        "tools-sleep-timer",
+                        &[(0u16, "关"), (15, "15分"), (30, "30分"), (60, "60分")],
+                        active_preset,
+                        tokens,
+                        cx.listener(|this, &mins, _, cx| {
+                            if mins == 0 {
+                                this.ctrl.sleep_timer_deadline = None;
+                                this.ctrl.show_hud("已关闭定时休眠", None, false);
+                            } else {
+                                this.ctrl.sleep_timer_deadline = Some(
+                                    std::time::Instant::now()
+                                        + std::time::Duration::from_secs(u64::from(mins) * 60),
+                                );
+                                this.ctrl.show_hud(
+                                    format!("已设定 {mins} 分钟后退出播放器"),
+                                    None,
+                                    false,
+                                );
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element()
+            },
+        ))
+        .child(popover_labeled_row(
             "窗口尺寸",
+            tokens,
             pill_group_optional(
                 "tools-win-scale",
                 &[(0u8, "0.5x"), (1u8, "1.0x"), (2u8, "1.5x"), (3u8, "2.0x")],
@@ -205,7 +289,6 @@ pub fn render_tools_popover(
                     cx.notify();
                 }),
             ),
-            tokens,
         ));
 
     let scroll_area = with_vertical_scrollbar("tools-scrollbar", list, &ctrl.scrolls.tools, cx);
@@ -236,31 +319,8 @@ pub fn render_tools_popover(
                     .text_size(px(13.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(tokens.fg_primary)
-                    .child("实用工具"),
+                    .child(ctrl.i18n.tr("tools_more").to_string()),
             )
             .child(scroll_area),
     ))
-}
-
-fn tool_row(
-    label: &'static str,
-    right: AnyElement,
-    tokens: crate::theme::tokens::ThemeTokens,
-) -> AnyElement {
-    div()
-        .w_full()
-        .py(px(4.0))
-        .border_b_1()
-        .border_color(rgba(0xffffff0e))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(tokens.fg_secondary)
-                .child(label),
-        )
-        .child(right)
-        .into_any_element()
 }

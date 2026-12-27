@@ -250,7 +250,7 @@ pub fn render_empty_stage(
         .child(
             div()
                 .mt(px(4.0))
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .text_color(tokens.fg_secondary)
                 .child(sub_copy),
         )
@@ -274,7 +274,7 @@ fn menu_item_row(
         .flex()
         .items_center()
         .justify_between()
-        .text_size(px(12.5))
+        .text_size(px(13.0))
         .text_color(tokens.fg_primary)
         .cursor_pointer()
         .hover(|s| s.bg(tokens.control_hover))

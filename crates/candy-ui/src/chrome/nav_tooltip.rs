@@ -22,7 +22,7 @@ pub fn render_nav_preview_card(
         .gap(px(3.0))
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(px(11.0))
                 .text_color(tokens.fg_muted)
                 .child(heading),
         )

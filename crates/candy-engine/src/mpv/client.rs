@@ -33,11 +33,24 @@ impl MpvPlaybackEngine {
         if raw.is_null() {
             anyhow::bail!("mpv_create returned null");
         }
+        // RAII guard ensures `raw` is destroyed on any early `?` error before `MpvPlaybackEngine` takes ownership.
+        struct HandleGuard<'a> {
+            api: &'a MpvApi,
+            raw: *mut mpv_handle,
+        }
+        impl Drop for HandleGuard<'_> {
+            fn drop(&mut self) {
+                if !self.raw.is_null() {
+                    unsafe { (self.api.terminate_destroy)(self.raw) };
+                }
+            }
+        }
+        let mut guard = HandleGuard { api: &api, raw };
 
         for (k, v) in base_gpu_next_init_options() {
             let ck = to_cstring(k)?;
             let cv = to_cstring(v)?;
-            let rc = unsafe { (api.set_option_string)(raw, ck.as_ptr(), cv.as_ptr()) };
+            let rc = unsafe { (api.set_option_string)(guard.raw, ck.as_ptr(), cv.as_ptr()) };
             if rc < 0 {
                 tracing::debug!("mpv base option {k}={v} skipped ({rc})");
             }
@@ -47,7 +60,7 @@ impl MpvPlaybackEngine {
             for (k, v) in load_geek_engine_conf(conf_path) {
                 if let (Ok(ck), Ok(cv)) = (to_cstring(&k), to_cstring(&v)) {
                     unsafe {
-                        let _ = (api.set_option_string)(raw, ck.as_ptr(), cv.as_ptr());
+                        let _ = (api.set_option_string)(guard.raw, ck.as_ptr(), cv.as_ptr());
                     }
                 }
             }
@@ -57,7 +70,7 @@ impl MpvPlaybackEngine {
             let ck = to_cstring("wid")?;
             let rc = unsafe {
                 (api.set_option)(
-                    raw,
+                    guard.raw,
                     ck.as_ptr(),
                     MPV_FORMAT_INT64,
                     (&mut wid as *mut i64).cast::<c_void>(),
@@ -66,21 +79,22 @@ impl MpvPlaybackEngine {
             api.check_err(rc, "set_option(wid)")?;
         }
 
-        if let Ok(lvl) = to_cstring("v") {
+        // Use "warn" level to avoid flooding the mpv event queue with hundreds of verbose log events per second.
+        if let Ok(lvl) = to_cstring("warn") {
             unsafe {
-                let _ = (api.request_log_messages)(raw, lvl.as_ptr());
+                let _ = (api.request_log_messages)(guard.raw, lvl.as_ptr());
             }
         }
 
-        let rc = unsafe { (api.initialize)(raw) };
-        if let Err(e) = api.check_err(rc, "mpv_initialize") {
-            unsafe { (api.terminate_destroy)(raw) };
-            return Err(e);
-        }
+        let rc = unsafe { (api.initialize)(guard.raw) };
+        api.check_err(rc, "mpv_initialize")?;
+        let owned_raw = guard.raw;
+        guard.raw = ptr::null_mut();
+        drop(guard);
 
         Ok(Self {
             api,
-            handle: Mutex::new(RawHandlePtr(raw)),
+            handle: Mutex::new(RawHandlePtr(owned_raw)),
         })
     }
 

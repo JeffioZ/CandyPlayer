@@ -3,7 +3,10 @@
 use crate::app_shell::PlayerShell;
 use crate::components::button::{icon_button, primary_button, secondary_button};
 use crate::components::svg_icon::IconKind;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
+    px,
+};
 use std::time::Instant;
 
 pub fn render_error_recovery_card(
@@ -32,6 +35,7 @@ pub fn render_error_recovery_card(
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .flex()
@@ -39,7 +43,7 @@ pub fn render_error_recovery_card(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(13.5))
+                                    .text_size(px(14.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(tokens.accent_hdr)
                                     .child(err.title.clone()),
@@ -60,13 +64,13 @@ pub fn render_error_recovery_card(
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(tokens.fg_primary)
                             .child(err.display_path.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(tokens.fg_muted)
                             .child(err.detail.clone()),
                     )
@@ -92,7 +96,7 @@ pub fn render_error_recovery_card(
                                 "跳下一项",
                                 tokens,
                                 false,
-                                false,
+                                shell.ctrl.playlist_items.len() <= 1,
                                 cx.listener(|this, _, _, cx| {
                                     this.ctrl.snapshot.active_error = None;
                                     this.ctrl.step_playlist(1);
@@ -148,6 +152,7 @@ pub fn render_undo_toast(
             .flex()
             .items_center()
             .gap(px(10.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .text_size(px(12.0))
@@ -165,6 +170,80 @@ pub fn render_undo_toast(
                     cx.notify();
                 }),
             ))
+            .into_any_element(),
+    )
+}
+
+/// 15-second safe countdown banner before executing armed `AfterPlayAction` (`Quit / Sleep / Lock / Shutdown`).
+pub fn render_power_countdown_banner(
+    shell: &PlayerShell,
+    cx: &mut Context<PlayerShell>,
+) -> Option<AnyElement> {
+    let (action, deadline) = shell.ctrl.pending_power_countdown?;
+    let rem = deadline
+        .saturating_duration_since(Instant::now())
+        .as_secs()
+        .max(1);
+    let tokens = shell.ctrl.tokens();
+    let act_name = match action {
+        candy_core::state::AfterPlayAction::None => return None,
+        candy_core::state::AfterPlayAction::QuitPlayer => "退出播放器",
+        candy_core::state::AfterPlayAction::SystemSleep => "系统睡眠",
+        candy_core::state::AfterPlayAction::LockScreen => "锁定屏幕",
+        candy_core::state::AfterPlayAction::Shutdown => "关闭电脑",
+    };
+
+    Some(
+        div()
+            .id("power-countdown-banner")
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(62.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .h(px(40.0))
+                    .px(px(14.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(tokens.accent_hdr)
+                    .bg(tokens.l3_modal)
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(tokens.accent_hdr)
+                            .child(format!("{rem} 秒后将{act_name}")),
+                    )
+                    .child(secondary_button(
+                        "power-cd-now-btn",
+                        "立即执行",
+                        tokens,
+                        false,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.ctrl.pending_power_countdown = None;
+                            this.execute_after_play_action(action, cx);
+                        }),
+                    ))
+                    .child(primary_button(
+                        "power-cd-cancel-btn",
+                        "取消",
+                        tokens,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.ctrl.pending_power_countdown = None;
+                            this.ctrl.show_hud("已取消定时动作", None, false);
+                            cx.notify();
+                        }),
+                    )),
+            )
             .into_any_element(),
     )
 }

@@ -5,7 +5,7 @@ use crate::components::button::secondary_button;
 use crate::components::motion::{compute_control_popover_left, present_anchored_bottom_popover};
 use crate::components::pill_group::{pill_group, pill_group_optional};
 use crate::components::scrollbar::with_vertical_scrollbar;
-use crate::components::slider::tune_slider_row;
+use crate::components::slider::tune_slider_row_with_reset;
 use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::ActivePopover;
 use candy_core::config::settings::OpenWindowBehavior;
@@ -28,7 +28,7 @@ pub fn render_video_popover(
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let tune = ctrl.snapshot.video_tuning;
-    let left_px = compute_control_popover_left(win_w, 372.0, 265.0);
+    let left_px = compute_control_popover_left(win_w, 372.0, 229.0);
     let max_body_h = (win_h - 172.0).clamp(180.0, 405.0);
     let anim_id = SharedString::from(if is_closing {
         format!("video-pop-exit-{}", ctrl.popover_seq)
@@ -60,7 +60,7 @@ pub fn render_video_popover(
         .child(transform_btn(
             "vid-rot-ccw",
             IconKind::RotateCcw,
-            false,
+            tune.rotation_deg == 270,
             tokens,
             cx.listener(|this, _, _, cx| {
                 let next = (this.ctrl.snapshot.video_tuning.rotation_deg + 270) % 360;
@@ -73,7 +73,7 @@ pub fn render_video_popover(
         .child(transform_btn(
             "vid-rot-cw",
             IconKind::RotateCw,
-            tune.rotation_deg != 0,
+            tune.rotation_deg == 90 || tune.rotation_deg == 180,
             tokens,
             cx.listener(|this, _, _, cx| {
                 let next = (this.ctrl.snapshot.video_tuning.rotation_deg + 90) % 360;
@@ -234,7 +234,7 @@ pub fn render_video_popover(
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(tune_slider_row(
+                .child(tune_slider_row_with_reset(
                     "vid-bright",
                     "亮度",
                     (f32::from(tune.brightness) + 30.0) / 60.0,
@@ -247,8 +247,13 @@ pub fn render_video_popover(
                         let _ = this.ctrl.engine.set_property_str("brightness", &v.to_string());
                         cx.notify();
                     }),
+                    Some(cx.listener(|this, _, _, cx| {
+                        this.ctrl.snapshot.video_tuning.brightness = 0;
+                        let _ = this.ctrl.engine.set_property_str("brightness", "0");
+                        cx.notify();
+                    })),
                 ))
-                .child(tune_slider_row(
+                .child(tune_slider_row_with_reset(
                     "vid-contrast",
                     "对比度",
                     (f32::from(tune.contrast) + 30.0) / 60.0,
@@ -261,8 +266,13 @@ pub fn render_video_popover(
                         let _ = this.ctrl.engine.set_property_str("contrast", &v.to_string());
                         cx.notify();
                     }),
+                    Some(cx.listener(|this, _, _, cx| {
+                        this.ctrl.snapshot.video_tuning.contrast = 0;
+                        let _ = this.ctrl.engine.set_property_str("contrast", "0");
+                        cx.notify();
+                    })),
                 ))
-                .child(tune_slider_row(
+                .child(tune_slider_row_with_reset(
                     "vid-sat",
                     "饱和度",
                     (f32::from(tune.saturation) + 40.0) / 80.0,
@@ -275,8 +285,13 @@ pub fn render_video_popover(
                         let _ = this.ctrl.engine.set_property_str("saturation", &v.to_string());
                         cx.notify();
                     }),
+                    Some(cx.listener(|this, _, _, cx| {
+                        this.ctrl.snapshot.video_tuning.saturation = 0;
+                        let _ = this.ctrl.engine.set_property_str("saturation", "0");
+                        cx.notify();
+                    })),
                 ))
-                .child(tune_slider_row(
+                .child(tune_slider_row_with_reset(
                     "vid-hue",
                     "色相",
                     (f32::from(tune.hue) + 60.0) / 120.0,
@@ -289,8 +304,13 @@ pub fn render_video_popover(
                         let _ = this.ctrl.engine.set_property_str("hue", &v.to_string());
                         cx.notify();
                     }),
+                    Some(cx.listener(|this, _, _, cx| {
+                        this.ctrl.snapshot.video_tuning.hue = 0;
+                        let _ = this.ctrl.engine.set_property_str("hue", "0");
+                        cx.notify();
+                    })),
                 ))
-                .child(tune_slider_row(
+                .child(tune_slider_row_with_reset(
                     "vid-gamma",
                     "伽马",
                     (f32::from(tune.gamma) + 20.0) / 40.0,
@@ -303,6 +323,11 @@ pub fn render_video_popover(
                         let _ = this.ctrl.engine.set_property_str("gamma", &v.to_string());
                         cx.notify();
                     }),
+                    Some(cx.listener(|this, _, _, cx| {
+                        this.ctrl.snapshot.video_tuning.gamma = 0;
+                        let _ = this.ctrl.engine.set_property_str("gamma", "0");
+                        cx.notify();
+                    })),
                 )),
         )
         .child(

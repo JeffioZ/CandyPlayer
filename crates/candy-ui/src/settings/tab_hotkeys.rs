@@ -170,7 +170,7 @@ pub fn render_tab_hotkeys(
         let action = spec.action;
         let btn_id = SharedString::from(format!("hotkey-rec-{idx}"));
         let display_text = if is_recording {
-            "请按键… (Esc 取消)".to_string()
+            "请按键… (退格清空 / Esc 取消)".to_string()
         } else if chord.is_empty() {
             "未绑定".to_string()
         } else {
@@ -193,7 +193,7 @@ pub fn render_tab_hotkeys(
             } else {
                 tokens.control_fill
             })
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(if is_recording {
                 tokens.accent_hdr
             } else {
@@ -227,7 +227,7 @@ pub fn render_tab_hotkeys(
                 .border_1()
                 .border_color(tokens.accent_hdr)
                 .bg(rgba(0xf0b44c1f))
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(tokens.accent_hdr)
                 .child(conflict.clone()),
         );

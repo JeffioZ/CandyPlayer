@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>CandyPlayer</string>
+  <key>CFBundleExecutable</key>
+  <string>candyplayer</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.candyfamily.candyplayer</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>CandyPlayer</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <!-- 1. Video Files (mirrors Windows Resource ID 101 / CandyPlayer.Video) -->
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>CandyPlayer Video File</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-video</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.movie</string>
+        <string>public.video</string>
+        <string>public.mpeg-4</string>
+        <string>com.apple.quicktime-movie</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>mp4</string><string>mkv</string><string>mov</string><string>avi</string>
+        <string>wmv</string><string>flv</string><string>f4v</string><string>webm</string>
+        <string>m4v</string><string>mpg</string><string>mpeg</string><string>mpe</string>
+        <string>rmvb</string><string>rm</string><string>asf</string><string>3gp</string>
+        <string>3g2</string><string>divx</string><string>m2ts</string><string>ts</string>
+        <string>mts</string><string>m2t</string><string>tp</string><string>trp</string>
+        <string>ogv</string><string>ogm</string><string>vdr</string><string>wtv</string>
+        <string>dvr-ms</string><string>mxf</string><string>y4m</string><string>nut</string>
+        <string>bik</string><string>smk</string><string>roq</string><string>nsv</string>
+        <string>amv</string><string>dat</string><string>m1v</string><string>m2v</string>
+        <string>mpv</string><string>mp2v</string><string>h264</string><string>h265</string>
+        <string>hevc</string><string>av1</string><string>vp9</string><string>dv</string>
+      </array>
+    </dict>
+    <!-- 2. Audio & Lossless Music Files (mirrors Windows Resource ID 102 / CandyPlayer.Audio) -->
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>CandyPlayer Audio File</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-audio</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.audio</string>
+        <string>public.mp3</string>
+        <string>org.xiph.flac</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>flac</string><string>alac</string><string>ape</string><string>wav</string>
+        <string>aiff</string><string>aif</string><string>wv</string><string>dsf</string>
+        <string>dff</string><string>mka</string><string>tta</string><string>tak</string>
+        <string>mlp</string><string>thd</string><string>dts</string><string>dtshd</string>
+        <string>ac3</string><string>eac3</string><string>mp3</string><string>aac</string>
+        <string>m4a</string><string>ogg</string><string>oga</string><string>opus</string>
+        <string>wma</string><string>m4b</string><string>mp2</string><string>amr</string>
+        <string>mid</string><string>midi</string><string>ra</string><string>weba</string>
+      </array>
+    </dict>
+    <!-- 3. Blu-ray / DVD Disc Images (mirrors Windows Resource ID 103 / CandyPlayer.Disc) -->
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>CandyPlayer Disc Image</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-disc</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.iso-image</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>iso</string><string>bdmv</string><string>mpls</string>
+        <string>ifo</string><string>vob</string><string>bup</string>
+      </array>
+    </dict>
+    <!-- 4. Playlists (mirrors Windows Resource ID 104 / CandyPlayer.Playlist) -->
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>CandyPlayer Playlist</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-playlist</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.m3u-playlist</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>m3u</string><string>m3u8</string><string>dpl</string><string>pls</string>
+        <string>xspf</string><string>cue</string><string>wpl</string><string>asx</string>
+      </array>
+    </dict>
+    <!-- 5. Subtitles & Synced Lyrics (mirrors Windows Resource ID 105 / CandyPlayer.Subtitle) -->
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>CandyPlayer Subtitle / Lyrics</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>doc-subtitle</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>srt</string><string>ass</string><string>ssa</string><string>vtt</string>
+        <string>sup</string><string>sub</string><string>idx</string><string>smi</string>
+        <string>sami</string><string>lrc</string><string>elrc</string><string>ttml</string>
+        <string>yrc</string><string>qrc</string><string>trc</string><string>krc</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

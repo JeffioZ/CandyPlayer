@@ -20,6 +20,9 @@ fn main() {
 
     let paths = DataPaths::resolve();
     let settings = Settings::load_or_default(&paths.config_toml);
+    if !settings.general.allow_multi_instance && !candy_platform::acquire_single_instance_lock() {
+        return;
+    }
     let keymaps = KeymapTable::load_or_default(&paths.keymaps_toml);
     let logger = LogController::init(&paths.root, settings.advanced.debug_logging)
         .expect("failed to initialize LogController");
@@ -37,7 +40,22 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         cx.set_app_identity("com.candyfamily.candyplayer", "CandyPlayer");
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit(); }).detach();
-        let bounds = Bounds::centered(None, size(px(init_w), px(init_h)), cx);
+        let bounds = if let Some((sx, sy)) = settings.general.saved_window_pos {
+            let monitors = platform.enumerate_monitors();
+            let on_any_monitor = monitors.iter().any(|m| {
+                sx >= m.work_area.left - 80
+                    && sx <= m.work_area.right - 160
+                    && sy >= m.work_area.top - 40
+                    && sy <= m.work_area.bottom - 120
+            });
+            if on_any_monitor {
+                Bounds::new(gpui::point(px(sx as f32), px(sy as f32)), size(px(init_w), px(init_h)))
+            } else {
+                Bounds::centered(None, size(px(init_w), px(init_h)), cx)
+            }
+        } else {
+            Bounds::centered(None, size(px(init_w), px(init_h)), cx)
+        };
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {

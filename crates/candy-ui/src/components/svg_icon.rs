@@ -19,6 +19,7 @@ static VINYL_FALLBACK_RENDER: LazyLock<Arc<RenderImage>> =
 pub enum IconKind {
     Play,
     Pause,
+    Stop,
     Prev,
     Next,
     VolumeOn,
@@ -76,6 +77,7 @@ impl IconKind {
         match self {
             Self::Play => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path d="M6.4 4.2a1 1 0 0 1 1.52-.85l8.4 5.8a1 1 0 0 1 0 1.7l-8.4 5.8a1 1 0 0 1-1.52-.85V4.2z"/></svg>"#,
             Self::Pause => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><rect x="5" y="4" width="3.4" height="12" rx="1.1"/><rect x="11.6" y="4" width="3.4" height="12" rx="1.1"/></svg>"#,
+            Self::Stop => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><rect x="5" y="5" width="10" height="10" rx="2.2"/></svg>"#,
             Self::Prev => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><rect x="4" y="4.5" width="2" height="11" rx="0.8"/><path d="M15.2 4.8a.9.9 0 0 0-1.38-.75L7 9.25a.9.9 0 0 0 0 1.5l6.82 5.2a.9.9 0 0 0 1.38-.75V4.8z"/></svg>"#,
             Self::Next => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><rect x="14" y="4.5" width="2" height="11" rx="0.8"/><path d="M4.8 4.8a.9.9 0 0 1 1.38-.75L13 9.25a.9.9 0 0 1 0 1.5l-6.82 5.2a.9.9 0 0 1-1.38-.75V4.8z"/></svg>"#,
             Self::VolumeOn => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.8h3l4-3.3v11l-4-3.3h-3z"/><path d="M13.8 7.2a4 4 0 0 1 0 5.6"/><path d="M16 5.2a7 7 0 0 1 0 9.6"/></svg>"#,

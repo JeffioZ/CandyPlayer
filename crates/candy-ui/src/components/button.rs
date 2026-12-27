@@ -1,7 +1,7 @@
 //! Unified multi-state buttons aligned 1:1 with `DESIGN.md` Section 二 & CandyKit `pin_toggle_icon_btn`.
 
 use crate::components::svg_icon::{IconKind, render_icon};
-use crate::theme::tokens::ThemeTokens;
+use crate::theme::tokens::{FONT_BASE, FONT_SM, RADIUS_SM, ThemeTokens};
 use gpui::{
     AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgba,
@@ -19,13 +19,13 @@ pub fn primary_button(
         .id(id)
         .h(px(32.0))
         .px(px(14.0))
-        .rounded(px(9.0))
+        .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
         .justify_center()
         .bg(tokens.accent_primary)
         .text_color(tokens.fg_inverse)
-        .text_size(px(12.5))
+        .text_size(px(FONT_BASE))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(label.into());
 
@@ -57,14 +57,14 @@ pub fn secondary_button(
     };
     let mut el = div()
         .id(id)
-        .h(px(26.0))
+        .h(px(28.0))
         .px(px(10.0))
-        .rounded(px(7.0))
+        .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(tokens.border_control)
         .bg(tokens.control_fill)
         .text_color(fg)
-        .text_size(px(11.5))
+        .text_size(px(FONT_SM))
         .font_weight(gpui::FontWeight::MEDIUM)
         .flex()
         .items_center()

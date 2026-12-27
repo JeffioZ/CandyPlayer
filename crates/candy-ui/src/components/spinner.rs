@@ -1,7 +1,10 @@
 //! Shared Mineral Cobalt vector arc Spinner (`13px / 22px / 26px`) & `>= 420ms` anti-flicker loading latch.
 
 use crate::theme::tokens::ThemeTokens;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px, svg};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled,
+    Transformation, div, px, radians, svg,
+};
 use std::time::{Duration, Instant};
 
 pub const MIN_LOADING_DISPLAY: Duration = Duration::from_millis(420);
@@ -34,7 +37,12 @@ pub fn spinner_arc(size: SpinnerSize, tokens: ThemeTokens) -> AnyElement {
             svg()
                 .data(SPINNER_ARC_SVG)
                 .size(px(s))
-                .text_color(tokens.accent_primary),
+                .text_color(tokens.accent_primary)
+                .with_animation(
+                    "candy-spinner-rotate",
+                    Animation::new(Duration::from_millis(820)).repeat(),
+                    |el, delta| el.with_transformation(Transformation::rotate(radians(delta * std::f32::consts::TAU))),
+                ),
         )
         .into_any_element()
 }

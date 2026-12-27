@@ -29,7 +29,12 @@ pub fn enumerate_dxgi_gpus() -> Vec<GpuAdapterInfo> {
         }
         let name = utf16_z_to_string(&desc.Description);
         let vram_mb = (desc.DedicatedVideoMemory as u64) / (1024 * 1024);
-        let is_discrete = vram_mb >= 1024 && desc.VendorId != 0x8086;
+        // Intel Arc discrete GPUs (0x8086) have >= 4 GB dedicated VRAM; AMD/NVIDIA dGPUs >= 2 GB.
+        let is_discrete = if desc.VendorId == 0x8086 {
+            vram_mb >= 4096
+        } else {
+            vram_mb >= 2048
+        };
         gpus.push(GpuAdapterInfo {
             index: idx - 1,
             name,

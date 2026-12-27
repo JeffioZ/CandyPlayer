@@ -12,17 +12,21 @@ pub fn score_subtitle_priority(title: &str, lang: Option<&str>, is_external: boo
         title.to_ascii_lowercase(),
         lang.unwrap_or("").to_ascii_lowercase()
     );
+    let tokens: Vec<&str> = hay
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '&')
+        .filter(|t| !t.is_empty())
+        .collect();
+    let has_token = |codes: &[&str]| tokens.iter().any(|t| codes.contains(t));
 
     let is_bilingual = ["双语", "简英", "繁英", "中英", "chs&eng", "cht&eng", "bilingual"]
         .iter()
         .any(|k| hay.contains(k));
-    let is_chs = ["简", "chs", "sc", "zh-cn", "zh-hans", "chi", "zho"]
-        .iter()
-        .any(|k| hay.contains(k));
-    let is_cht = ["繁", "cht", "tc", "zh-tw", "zh-hk", "zh-hant", "big5"]
-        .iter()
-        .any(|k| hay.contains(k));
-    let is_en = ["eng", "en", "english", "英"].iter().any(|k| hay.contains(k));
+    let is_chs = hay.contains('简')
+        || has_token(&["chs", "sc", "zh-cn", "zh-hans", "chi", "zho", "gb"]);
+    let is_cht = hay.contains('繁')
+        || has_token(&["cht", "tc", "zh-tw", "zh-hk", "zh-hant", "big5"]);
+    let is_en = hay.contains('英')
+        || has_token(&["eng", "en", "en-us", "en-gb", "english"]);
 
     let lang_score = if is_bilingual {
         400

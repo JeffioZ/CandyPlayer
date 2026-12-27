@@ -62,7 +62,7 @@ pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
             .rounded(px(6.5))
             .bg(bg)
             .text_color(fg)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .font_weight(weight)
             .flex()
             .items_center()

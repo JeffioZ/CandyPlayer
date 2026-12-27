@@ -23,10 +23,11 @@ pub fn render_context_menu(
     let is_empty = ctrl.snapshot.media_kind == MediaKind::Empty;
     let is_audio = !is_empty
         && (ctrl.snapshot.media_kind == MediaKind::Audio || ctrl.snapshot.audio_only_mode);
-    let menu_w = 232.0f32;
-    let menu_h = 374.0f32;
+    let menu_w = 236.0f32;
+    let menu_h = 524.0f32;
     let x = raw_x.clamp(8.0, (win_w - menu_w - 8.0).max(8.0));
     let y = raw_y.clamp(8.0, (win_h - menu_h - 8.0).max(8.0));
+    let scale_disabled = is_empty || ctrl.snapshot.mini_audio_mode;
 
     let mut scale_pills = div()
         .p(px(2.0))
@@ -38,33 +39,35 @@ pub fn render_context_menu(
         .items_center()
         .gap(px(2.0));
     for (idx, lbl) in ["0.5x", "1.0x", "1.5x", "2.0x"].into_iter().enumerate() {
-        let active =
-            !ctrl.snapshot.mini_audio_mode && ctrl.window_scale_preset == Some(idx as u8);
+        let active = !scale_disabled && ctrl.window_scale_preset == Some(idx as u8);
         let id = SharedString::from(format!("ctx-scale-chip-{idx}"));
-        scale_pills = scale_pills.child(
-            div()
-                .id(id)
-                .h(px(21.0))
-                .px(px(6.0))
-                .rounded(px(5.0))
-                .bg(if active {
-                    tokens.accent_primary
-                } else {
-                    rgba(0x00000000)
-                })
-                .text_size(px(10.5))
-                .font_weight(if active {
-                    gpui::FontWeight::SEMIBOLD
-                } else {
-                    gpui::FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    tokens.fg_inverse
-                } else {
-                    tokens.fg_secondary
-                })
-                .flex()
-                .items_center()
+        let mut chip = div()
+            .id(id)
+            .h(px(21.0))
+            .px(px(6.0))
+            .rounded(px(5.0))
+            .bg(if active {
+                tokens.accent_primary
+            } else {
+                rgba(0x00000000)
+            })
+            .text_size(px(11.0))
+            .font_weight(if active {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
+            .text_color(if active {
+                tokens.fg_inverse
+            } else {
+                tokens.fg_secondary
+            })
+            .flex()
+            .items_center()
+            .child(lbl);
+
+        if !scale_disabled {
+            chip = chip
                 .cursor_pointer()
                 .hover(|s| {
                     if active {
@@ -81,21 +84,22 @@ pub fn render_context_menu(
                         this.apply_window_scale(sc, idx as u8, win);
                         cx.notify();
                     }),
-                )
-                .child(lbl),
-        );
+                );
+        }
+        scale_pills = scale_pills.child(chip);
     }
 
     let scale_row = div()
         .w_full()
         .h(px(30.0))
         .px(px(10.0))
+        .opacity(if scale_disabled { 0.35 } else { 1.0 })
         .flex()
         .items_center()
         .justify_between()
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .text_color(tokens.fg_primary)
                 .child("窗口尺寸"),
         )
@@ -121,7 +125,11 @@ pub fn render_context_menu(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(ctx_item(
                 "ctx-play",
-                "播放 / 暂停",
+                if ctrl.snapshot.is_playing {
+                    "暂停"
+                } else {
+                    "播放"
+                },
                 Some("Space"),
                 is_empty,
                 tokens,
@@ -132,12 +140,38 @@ pub fn render_context_menu(
                 }),
             ))
             .child(ctx_item(
+                "ctx-stop",
+                "停止播放",
+                None,
+                is_empty,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.context_menu_pos = None;
+                    this.ctrl.stop_playback();
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_item(
+                "ctx-goto-time",
+                "跳转到指定时间…",
+                Some("Ctrl+G"),
+                is_empty,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.context_menu_pos = None;
+                    this.ctrl.toggle_popover(ActivePopover::GoToTime);
+                    cx.notify();
+                }),
+            ))
+            .child(sep(tokens))
+            .child(ctx_item(
                 "ctx-open",
                 "打开文件…",
                 Some("Ctrl+O"),
                 false,
                 tokens,
                 cx.listener(|this, _, _, cx| {
+                    this.ctrl.context_menu_pos = None;
                     this.open_files_async(cx);
                     cx.notify();
                 }),
@@ -149,6 +183,7 @@ pub fn render_context_menu(
                 false,
                 tokens,
                 cx.listener(|this, _, _, cx| {
+                    this.ctrl.context_menu_pos = None;
                     this.open_folder_async(cx);
                     cx.notify();
                 }),
@@ -187,11 +222,7 @@ pub fn render_context_menu(
                 tokens,
                 cx.listener(|this, _, _, cx| {
                     this.ctrl.context_menu_pos = None;
-                    let dest = std::env::temp_dir().join("CandyPlayer_Capture.png");
-                    let inc = this.ctrl.settings.playback.screenshot_include_subtitles;
-                    let _ = this.ctrl.engine.take_screenshot(&dest, inc);
-                    this.ctrl
-                        .show_hud(format!("已保存截图 · {}", dest.display()), None, false);
+                    this.ctrl.capture_screenshot(None);
                     cx.notify();
                 }),
             ))
@@ -203,7 +234,19 @@ pub fn render_context_menu(
                 tokens,
                 cx.listener(|this, _, _, cx| {
                     this.ctrl.context_menu_pos = None;
-                    this.ctrl.active_popover = Some(ActivePopover::ContactSheet);
+                    this.ctrl.toggle_popover(ActivePopover::ContactSheet);
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_item(
+                "ctx-gif-snap",
+                "截取 GIF 动图…",
+                None,
+                is_empty || is_audio,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.context_menu_pos = None;
+                    this.ctrl.toggle_popover(ActivePopover::GifSnap);
                     cx.notify();
                 }),
             ))
@@ -229,7 +272,11 @@ pub fn render_context_menu(
             ))
             .child(ctx_item(
                 "ctx-mini-bar",
-                "切换迷你音乐条",
+                if ctrl.snapshot.mini_audio_mode {
+                    "退出迷你模式"
+                } else {
+                    "进入迷你模式"
+                },
                 Some("Ctrl+M"),
                 !is_audio,
                 tokens,
@@ -275,6 +322,7 @@ pub fn render_context_menu(
                     if this.ctrl.specs_card_open {
                         this.ctrl.close_specs_card();
                     } else {
+                        this.ctrl.closing_specs_until = None;
                         this.ctrl.specs_card_open = true;
                     }
                     cx.notify();
@@ -321,7 +369,7 @@ fn ctx_item(
         .flex()
         .items_center()
         .justify_between()
-        .text_size(px(12.5))
+        .text_size(px(13.0))
         .text_color(tokens.fg_primary)
         .child(label);
 
@@ -337,4 +385,270 @@ fn ctx_item(
             .on_mouse_down(MouseButton::Left, on_click);
     }
     row.into_any_element()
+}
+
+/// Right-click context menu for any Playlist row (`播放 / 在文件夹中显示 / 添加同目录相似文件 / 查看规格 / 移除`).
+pub fn render_playlist_row_menu(
+    shell: &PlayerShell,
+    win_w: f32,
+    win_h: f32,
+    cx: &mut Context<PlayerShell>,
+) -> Option<AnyElement> {
+    let (item_path, raw_x, raw_y) = shell.ctrl.playlist_row_menu.as_ref()?;
+    let tokens = shell.ctrl.tokens();
+    let menu_w = 204.0f32;
+    let menu_h = 176.0f32;
+    let x = raw_x.clamp(8.0, (win_w - menu_w - 8.0).max(8.0));
+    let y = raw_y.clamp(8.0, (win_h - menu_h - 8.0).max(8.0));
+
+    let p_play = std::path::PathBuf::from(item_path);
+    let p_reveal = std::path::PathBuf::from(item_path);
+    let p_sib = std::path::PathBuf::from(item_path);
+    let p_specs = std::path::PathBuf::from(item_path);
+    let p_del = item_path.clone();
+    let is_local = p_reveal.exists();
+
+    Some(animate_card_drop(
+        "pl-row-ctx-drop",
+        y,
+        div()
+            .id("playlist-row-context-menu")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .p(px(6.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(tokens.border_modal)
+            .bg(tokens.l3_modal)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(ctx_item(
+                "pl-ctx-play",
+                "立即播放",
+                None,
+                false,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.playlist_row_menu = None;
+                    this.ctrl.open_path(p_play.clone(), true);
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_item(
+                "pl-ctx-reveal",
+                "在文件夹中显示",
+                None,
+                !is_local,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.playlist_row_menu = None;
+                    let _ = this.ctrl.platform.reveal_in_file_manager(&p_reveal);
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_item(
+                "pl-ctx-siblings",
+                "添加同目录相似文件",
+                None,
+                !is_local,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.playlist_row_menu = None;
+                    this.ctrl.enqueue_siblings_of(&p_sib);
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_item(
+                "pl-ctx-specs",
+                "查看媒体规格",
+                None,
+                !is_local,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.playlist_row_menu = None;
+                    if this.ctrl.snapshot.media_path.as_ref() != Some(&p_specs) {
+                        this.ctrl.open_path(p_specs.clone(), true);
+                    }
+                    this.ctrl.specs_card_open = true;
+                    this.ctrl.specs_mediainfo_tab = true;
+                    cx.notify();
+                }),
+            ))
+            .child(sep(tokens))
+            .child(ctx_item(
+                "pl-ctx-remove",
+                "从列表移除",
+                None,
+                false,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.playlist_row_menu = None;
+                    if this.ctrl.playlist_repo.remove_with_undo(&p_del).unwrap_or(false) {
+                        this.ctrl.playlist_items =
+                            this.ctrl.playlist_repo.list_all().unwrap_or_default();
+                        this.ctrl.playlist_selected.remove(&p_del);
+                        this.ctrl.undo_banner = Some(crate::controller::UndoBanner {
+                            message: "已从播放列表移除 1 项".into(),
+                            expires_at: std::time::Instant::now()
+                                + std::time::Duration::from_millis(4500),
+                        });
+                    }
+                    cx.notify();
+                }),
+            )),
+    ))
+}
+
+/// Right-click context menu directly on the Timeline rail (`设 A/B 点 / 片头片尾跳过 / 精确跳转`).
+pub fn render_timeline_context_menu(
+    shell: &PlayerShell,
+    win_w: f32,
+    win_h: f32,
+    cx: &mut Context<PlayerShell>,
+) -> Option<AnyElement> {
+    let (target_sec, raw_x, raw_y) = shell.ctrl.timeline_menu?;
+    let tokens = shell.ctrl.tokens();
+    let has_ab = shell.ctrl.snapshot.ab_loop.is_some();
+    let menu_w = 216.0f32;
+    let menu_h = 206.0f32;
+    let x = raw_x.clamp(8.0, (win_w - menu_w - 8.0).max(8.0));
+    let y = (raw_y - menu_h - 8.0).clamp(8.0, (win_h - menu_h - 8.0).max(8.0));
+    let tc = crate::controller::format_timecode(target_sec, false);
+
+    Some(animate_card_drop(
+        "tl-ctx-drop",
+        y,
+        div()
+            .id("timeline-context-menu")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .p(px(6.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(tokens.border_modal)
+            .bg(tokens.l3_modal)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(tokens.fg_muted)
+                    .child(format!("时间点 · {tc}")),
+            )
+            .child(ctx_item(
+                "tl-ctx-ab-a",
+                "从此处设 A 点",
+                None,
+                false,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.timeline_menu = None;
+                    let b = this.ctrl.snapshot.ab_loop.and_then(|(_, b)| b).filter(|&b| b > target_sec + 0.2);
+                    this.ctrl.snapshot.ab_loop = Some((target_sec, b));
+                    this.ctrl.show_hud(
+                        format!("已设 A 点 {}", crate::controller::format_timecode(target_sec, false)),
+                        None,
+                        false,
+                    );
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_item(
+                "tl-ctx-ab-b",
+                "从此处设 B 点",
+                None,
+                false,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.timeline_menu = None;
+                    let a = this.ctrl.snapshot.ab_loop.map_or(0.0, |(a, _)| a);
+                    if target_sec > a + 0.2 {
+                        this.ctrl.snapshot.ab_loop = Some((a, Some(target_sec)));
+                        this.ctrl.show_hud(
+                            format!(
+                                "A-B 循环 {} → {}",
+                                crate::controller::format_timecode(a, false),
+                                crate::controller::format_timecode(target_sec, false)
+                            ),
+                            None,
+                            false,
+                        );
+                    } else {
+                        this.ctrl.show_hud("B 点需晚于 A 点", None, true);
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_item(
+                "tl-ctx-ab-clr",
+                "取消 A-B 循环",
+                None,
+                !has_ab,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.timeline_menu = None;
+                    this.ctrl.snapshot.ab_loop = None;
+                    this.ctrl.show_hud("已取消 A-B 循环", None, false);
+                    cx.notify();
+                }),
+            ))
+            .child(sep(tokens))
+            .child(ctx_item(
+                "tl-ctx-intro",
+                "设为片头跳过点",
+                None,
+                false,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.timeline_menu = None;
+                    this.ctrl.intro_skip_sec = Some(target_sec);
+                    this.ctrl.show_hud(
+                        format!("已设片头跳过 → {}", crate::controller::format_timecode(target_sec, false)),
+                        None,
+                        false,
+                    );
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_item(
+                "tl-ctx-outro",
+                "设为片尾跳过点",
+                None,
+                false,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.timeline_menu = None;
+                    this.ctrl.outro_skip_sec = Some(target_sec);
+                    this.ctrl.show_hud(
+                        format!("已设片尾跳过 → {}", crate::controller::format_timecode(target_sec, false)),
+                        None,
+                        false,
+                    );
+                    cx.notify();
+                }),
+            ))
+            .child(sep(tokens))
+            .child(ctx_item(
+                "tl-ctx-goto",
+                "跳转到指定时间…",
+                Some("Ctrl+G"),
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.timeline_menu = None;
+                    this.ctrl.toggle_popover(ActivePopover::GoToTime);
+                    cx.notify();
+                }),
+            )),
+    ))
 }

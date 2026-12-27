@@ -544,7 +544,6 @@ name = "candy-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel",
  "chardetng",
  "encoding_rs",
  "flate2",
@@ -564,7 +563,6 @@ name = "candy-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel",
  "candy-core",
  "image",
  "libloading 0.9.1",
@@ -587,7 +585,6 @@ name = "candy-platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "objc2 0.6.5",
  "parking_lot",
  "serde",
  "windows 0.62.2",

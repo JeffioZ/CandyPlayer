@@ -31,16 +31,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, GWLP_WNDPROC, GetClientRect, GetCursorPos,
-    GetWindowLongW, GetWindowRect, GWL_STYLE, HICON, HTCAPTION, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-    IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MINMAXINFO,
-    NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW, SM_CXBORDER, SM_CYBORDER, SW_HIDE, SW_RESTORE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SendMessageW, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE,
-    WM_CLOSE, WM_DESTROY, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING,
-    WM_NCCALCSIZE, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED,
-    WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED,
-    WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect,
+    GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowRect, GWL_STYLE, HICON, HTCAPTION,
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE,
+    LR_SHARED, LoadImageW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW,
+    SM_CMONITORS, SM_CXBORDER, SM_CYBORDER, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowLongPtrW,
+    SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_ENTERSIZEMOVE,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCLBUTTONDOWN,
+    WM_SETICON, WM_SIZE, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC, WS_BORDER,
+    WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_DLGFRAME, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -57,6 +58,8 @@ static SAVED_MAIN_T: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_R: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_B: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_STYLE: AtomicU32 = AtomicU32::new(0);
+static LAST_MOVING_X: AtomicI32 = AtomicI32::new(i32::MIN);
+static LAST_MOVING_Y: AtomicI32 = AtomicI32::new(i32::MIN);
 
 const CLASS_NAME_UTF16: &[u16] = &[
     b'C' as u16, b'a' as u16, b'n' as u16, b'd' as u16, b'y' as u16, b'V' as u16, b'i' as u16,
@@ -108,12 +111,9 @@ impl DualLayerHdrHost {
         SLAVE_VIDEO_HWND.store(video_hwnd.0 as isize, Ordering::SeqCst);
 
         unsafe {
-            let prev = SetWindowLongPtrW(
-                ui_hwnd,
-                GWLP_WNDPROC,
-                ui_master_subclass_proc as *const () as usize as isize,
-            );
-            if prev != 0 {
+            let subclass_ptr = ui_master_subclass_proc as *const () as usize as isize;
+            let prev = SetWindowLongPtrW(ui_hwnd, GWLP_WNDPROC, subclass_ptr);
+            if prev != 0 && prev != subclass_ptr {
                 ORIG_UI_WNDPROC.store(prev, Ordering::SeqCst);
             }
             // Force immediate WM_NCCALCSIZE recalculation so the 2px left/right non-client white strip is eliminated before Frame 1!
@@ -367,6 +367,22 @@ impl DualLayerHdrHost {
         unsafe { IsZoomed(ui).as_bool() || IsIconic(ui).as_bool() }
     }
 
+    pub fn is_iconic(&self) -> bool {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        unsafe { IsIconic(ui).as_bool() }
+    }
+
+    /// Return current outer window `(left, top)` in physical screen pixels when not maximized/minimized.
+    pub fn query_window_origin(&self) -> Option<(i32, i32)> {
+        if self.is_zoomed_or_iconic() {
+            return None;
+        }
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        let mut wr = RECT::default();
+        unsafe { GetWindowRect(ui, &mut wr).ok()? };
+        Some((wr.left, wr.top))
+    }
+
     /// Schedule a single-frame atomic centered client resize strictly outside GPUI's `App` borrow
     /// (avoids 1-frame DWM-vs-D3D11 phase-lag jitter on centered logos during multi-step `SetWindowPos` loops).
     pub fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool) {
@@ -408,8 +424,8 @@ fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
     }
 }
 
-/// Subtle 1px dark slate border (`BGR: 0x0018_1411`, barely brighter than `#090B0F` stage) so windowed frames feel crisp rather than thick.
-pub const WINDOW_SUBTLE_BORDER_COLOR: u32 = 0x0018_1411;
+/// Subtle 1px Mineral Cobalt slate border (`BGR: 0x0028_201A` / RGB `#1A2028`) for crisp hardware-antialiased Win11 rounded corners.
+pub const WINDOW_SUBTLE_BORDER_COLOR: u32 = 0x0028_201A;
 
 /// Apply Win11 dark immersive border, rounded corners (`10px`), and optional DWM transient acrylic blur.
 pub fn apply_dark_rounded_chrome(hwnd_raw: isize, enable_transient_backdrop_blur: bool) {
@@ -491,12 +507,23 @@ unsafe extern "system" fn ui_master_subclass_proc(
         _ => {}
     }
 
+    if msg == WM_ENTERSIZEMOVE {
+        LAST_MOVING_X.store(i32::MIN, Ordering::Relaxed);
+        LAST_MOVING_Y.store(i32::MIN, Ordering::Relaxed);
+    }
+
     if msg == WM_MOVING && lparam.0 != 0 && EDGE_SNAP_ENABLED.load(Ordering::Relaxed) {
         let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
         let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
         let cx = (rc.left + rc.right) / 2;
         let cy = (rc.top + rc.bottom) / 2;
         let work = query_work_area_at(cx, cy);
+        let scale = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
+        let prev_x = LAST_MOVING_X.swap(rc.left, Ordering::Relaxed);
+        let prev_y = LAST_MOVING_Y.swap(rc.top, Ordering::Relaxed);
+        let dx = if prev_x == i32::MIN { 0 } else { rc.left - prev_x };
+        let dy = if prev_y == i32::MIN { 0 } else { rc.top - prev_y };
+        let has_adjacent_monitor = unsafe { GetSystemMetrics(SM_CMONITORS) > 1 };
         let snapped = compute_magnetic_snap(
             RectPx {
                 left: rc.left,
@@ -505,10 +532,10 @@ unsafe extern "system" fn ui_master_subclass_proc(
                 bottom: rc.bottom,
             },
             work,
-            1.0,
-            0,
-            0,
-            false,
+            scale,
+            dx,
+            dy,
+            has_adjacent_monitor,
             alt_down,
         );
         rc.left = snapped.left;
@@ -562,9 +589,17 @@ unsafe extern "system" fn ui_master_subclass_proc(
         WM_DESTROY => {
             let vid = SLAVE_VIDEO_HWND.swap(0, Ordering::SeqCst);
             MASTER_UI_HWND.store(0, Ordering::SeqCst);
+            let orig = ORIG_UI_WNDPROC.swap(0, Ordering::SeqCst);
+            if orig != 0 {
+                unsafe {
+                    let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig);
+                }
+            }
             if vid != 0 {
                 unsafe {
-                    let _ = ShowWindow(HWND(vid as *mut c_void), SW_HIDE);
+                    let vh = HWND(vid as *mut c_void);
+                    let _ = ShowWindow(vh, SW_HIDE);
+                    let _ = DestroyWindow(vh);
                 }
             }
         }

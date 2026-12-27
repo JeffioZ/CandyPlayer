@@ -1,8 +1,18 @@
-//! Generates a multi-resolution (`16..256px`) 32-bit RGBA `.ico` directly from `assets/icons/logo-dark.svg`
-//! and embeds it as Win32 Icon Resource ID `1` into `candyplayer.exe` (Explorer, Taskbar, Alt+Tab, Titlebar).
+//! Generates multi-resolution (`16..256px`) 32-bit RGBA `.ico` resources and embeds them into `candyplayer.exe`:
+//! - Resource ID `1`: Main application icon (`assets/icons/logo-dark.svg`)
+//! - Resource ID `101`: Video file association icon (`CandyPlayer.Video`)
+//! - Resource ID `102`: Audio file association icon (`CandyPlayer.Audio`)
+//! - Resource ID `103`: Disc / Blu-ray / ISO association icon (`CandyPlayer.Disc`)
+//! - Resource ID `104`: Playlist association icon (`CandyPlayer.Playlist`)
+//! - Resource ID `105`: Subtitle / Lyrics association icon (`CandyPlayer.Subtitle`)
 
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/icons/logo-dark.svg");
+    println!("cargo:rerun-if-changed=../../assets/icons/doc-video.svg");
+    println!("cargo:rerun-if-changed=../../assets/icons/doc-audio.svg");
+    println!("cargo:rerun-if-changed=../../assets/icons/doc-disc.svg");
+    println!("cargo:rerun-if-changed=../../assets/icons/doc-playlist.svg");
+    println!("cargo:rerun-if-changed=../../assets/icons/doc-subtitle.svg");
     println!("cargo:rerun-if-changed=build.rs");
 
     #[cfg(target_os = "windows")]
@@ -28,22 +38,41 @@ mod windows_icon {
 
     pub fn embed() {
         let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-        let svg_path = manifest_dir.join("../../assets/icons/logo-dark.svg");
+        let icons_dir = manifest_dir.join("../../assets/icons");
         let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-        let svg_bytes = fs::read(&svg_path).expect("failed to read assets/icons/logo-dark.svg");
-        let ico_bytes = render_svg_to_multi_size_ico(&svg_bytes);
-
+        let svg_bytes = fs::read(icons_dir.join("logo-dark.svg"))
+            .expect("failed to read assets/icons/logo-dark.svg");
+        let app_ico_bytes = render_svg_to_multi_size_ico(&svg_bytes);
         let out_ico = out_dir.join("candyplayer.ico");
-        fs::write(&out_ico, &ico_bytes).expect("failed to write OUT_DIR/candyplayer.ico");
+        fs::write(&out_ico, &app_ico_bytes).expect("failed to write OUT_DIR/candyplayer.ico");
 
-        // Also keep `assets/icons/app.ico` synced for portable shortcuts / installers
-        let asset_ico = manifest_dir.join("../../assets/icons/app.ico");
-        let _ = fs::write(&asset_ico, &ico_bytes);
+        let mut rc_content = format!(
+            "1 ICON \"{}\"\n",
+            out_ico.to_string_lossy().replace('\\', "/")
+        );
 
-        let ico_escaped = out_ico.to_string_lossy().replace('\\', "/");
+        let category_icons: &[(u16, &str, &str)] = &[
+            (101, "doc-video.svg", "assoc_video.ico"),
+            (102, "doc-audio.svg", "assoc_audio.ico"),
+            (103, "doc-disc.svg", "assoc_disc.ico"),
+            (104, "doc-playlist.svg", "assoc_playlist.ico"),
+            (105, "doc-subtitle.svg", "assoc_subtitle.ico"),
+        ];
+
+        for &(res_id, svg_name, ico_name) in category_icons {
+            let cat_svg = fs::read(icons_dir.join(svg_name))
+                .unwrap_or_else(|e| panic!("failed to read assets/icons/{svg_name}: {e}"));
+            let cat_ico = render_svg_to_multi_size_ico(&cat_svg);
+            let cat_path = out_dir.join(ico_name);
+            fs::write(&cat_path, &cat_ico).expect("failed to write category association ico");
+            rc_content.push_str(&format!(
+                "{res_id} ICON \"{}\"\n",
+                cat_path.to_string_lossy().replace('\\', "/")
+            ));
+        }
+
         let rc_path = out_dir.join("candyplayer.rc");
-        let rc_content = format!("1 ICON \"{ico_escaped}\"\n");
         fs::write(&rc_path, rc_content).expect("failed to write candyplayer.rc");
 
         embed_resource::compile(&rc_path, embed_resource::NONE)

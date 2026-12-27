@@ -1,28 +1,116 @@
-//! User-scope (`HKCU\Software\Classes`) file associations + Win11 UCPD compliant Settings & HDR Calibration deep links.
+//! User-scope (`HKCU\Software\Classes`) file associations with 5 embedded category `DefaultIcon` resources
+//! (`ID 101..=105` inside `candyplayer.exe`) + Win11 UCPD compliant Settings & HDR Calibration deep links.
 
 use anyhow::{Context, Result};
 use std::env;
+use std::path::Path;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegSetValueExW,
+    RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::PCWSTR;
 
-const PROG_ID: &str = "CandyPlayer.Media";
+/// Semantic category icon embedded as a Win32 `ICON` resource in `candyplayer.exe` (`build.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AssocIconKind {
+    Video = 101,
+    Audio = 102,
+    Disc = 103,
+    Playlist = 104,
+    Subtitle = 105,
+}
 
-/// Register selected extensions under `HKCU\Software\Classes` (no admin UAC prompt, never runs unless explicitly requested).
+impl AssocIconKind {
+    pub const ALL: [Self; 5] = [
+        Self::Video,
+        Self::Audio,
+        Self::Disc,
+        Self::Playlist,
+        Self::Subtitle,
+    ];
+
+    pub const fn prog_id(self) -> &'static str {
+        match self {
+            Self::Video => "CandyPlayer.Video",
+            Self::Audio => "CandyPlayer.Audio",
+            Self::Disc => "CandyPlayer.Disc",
+            Self::Playlist => "CandyPlayer.Playlist",
+            Self::Subtitle => "CandyPlayer.Subtitle",
+        }
+    }
+
+    pub const fn friendly_name(self) -> &'static str {
+        match self {
+            Self::Video => "CandyPlayer Video File",
+            Self::Audio => "CandyPlayer Audio File",
+            Self::Disc => "CandyPlayer Disc Image",
+            Self::Playlist => "CandyPlayer Playlist",
+            Self::Subtitle => "CandyPlayer Subtitle / Lyrics",
+        }
+    }
+
+    pub const fn icon_resource_id(self) -> u16 {
+        self as u16
+    }
+}
+
+/// Map a file extension (with or without leading dot) to its semantic category icon resource.
+pub fn classify_extension_icon_kind(ext: &str) -> AssocIconKind {
+    let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match clean.as_str() {
+        "iso" | "bdmv" | "mpls" | "ifo" | "vob" | "bup" | "nrg" | "mds" | "mdf" => {
+            AssocIconKind::Disc
+        }
+        "m3u" | "m3u8" | "dpl" | "pls" | "xspf" | "cue" | "wpl" | "asx" => {
+            AssocIconKind::Playlist
+        }
+        "srt" | "ass" | "ssa" | "vtt" | "sup" | "sub" | "idx" | "smi" | "sami" | "lrc"
+        | "elrc" | "ttml" | "yrc" | "qrc" | "trc" | "krc" => AssocIconKind::Subtitle,
+        "flac" | "alac" | "ape" | "wav" | "aiff" | "aif" | "wv" | "dsf" | "dff" | "mka"
+        | "tta" | "tak" | "mlp" | "thd" | "dts" | "dtshd" | "ac3" | "eac3" | "mp3" | "aac"
+        | "m4a" | "ogg" | "oga" | "opus" | "wma" | "m4b" | "mp2" | "amr" | "mid" | "midi"
+        | "ra" | "weba" => AssocIconKind::Audio,
+        _ => AssocIconKind::Video,
+    }
+}
+
+/// Format Windows `DefaultIcon` registry value (`"<exe>",-<res_id>` or a custom `.ico` override path).
+pub fn resolve_default_icon_spec(
+    exe_path: &Path,
+    kind: AssocIconKind,
+    custom_override: Option<&Path>,
+) -> String {
+    if let Some(custom) = custom_override
+        && custom.is_file()
+    {
+        return format!("\"{}\",0", custom.display());
+    }
+    format!("\"{}\",-{}", exe_path.display(), kind.icon_resource_id())
+}
+
+/// Register selected extensions under `HKCU\Software\Classes` with per-category `ProgID` & embedded `DefaultIcon`
+/// (no admin UAC prompt, never runs unless explicitly requested).
 pub fn register_hkcu_associations(extensions: &[String]) -> Result<usize> {
     let exe = env::current_exe().context("failed to resolve executable path")?;
     let open_cmd = format!("\"{}\" \"%1\"", exe.display());
 
-    write_hkcu_str(&format!("Software\\Classes\\{PROG_ID}"), None, "CandyPlayer Media File")?;
-    write_hkcu_str(
-        &format!("Software\\Classes\\{PROG_ID}\\shell\\open\\command"),
-        None,
-        &open_cmd,
-    )?;
+    for kind in AssocIconKind::ALL {
+        let prog_id = kind.prog_id();
+        let icon_spec = resolve_default_icon_spec(&exe, kind, None);
+        write_hkcu_str(&format!("Software\\Classes\\{prog_id}"), None, kind.friendly_name())?;
+        write_hkcu_str(
+            &format!("Software\\Classes\\{prog_id}\\DefaultIcon"),
+            None,
+            &icon_spec,
+        )?;
+        write_hkcu_str(
+            &format!("Software\\Classes\\{prog_id}\\shell\\open\\command"),
+            None,
+            &open_cmd,
+        )?;
+    }
 
     let mut applied = 0usize;
     for ext in extensions {
@@ -30,8 +118,9 @@ pub fn register_hkcu_associations(extensions: &[String]) -> Result<usize> {
         if clean.is_empty() {
             continue;
         }
+        let prog_id = classify_extension_icon_kind(clean).prog_id();
         let key_path = format!("Software\\Classes\\.{clean}\\OpenWithProgids");
-        if write_hkcu_str(&key_path, Some(PROG_ID), "").is_ok() {
+        if write_hkcu_str(&key_path, Some(prog_id), "").is_ok() {
             applied += 1;
         }
     }
@@ -51,18 +140,50 @@ pub fn launch_win11_hdr_calibration() -> Result<()> {
     shell_open_uri("ms-windows-store://pdp/?ProductId=9N7F2SM5D1LR")
 }
 
+/// Register or remove "使用 CandyPlayer 播放" in Windows Explorer right-click menu (HKCU, zero UAC).
+pub fn set_hkcu_explorer_context_menu(enabled: bool) -> Result<()> {
+    let targets = [
+        "Software\\Classes\\*\\shell\\CandyPlayer",
+        "Software\\Classes\\Directory\\shell\\CandyPlayer",
+    ];
+    if enabled {
+        let exe = env::current_exe().context("failed to resolve executable path")?;
+        let icon = format!("\"{}\",0", exe.display());
+        let cmd = format!("\"{}\" \"%1\"", exe.display());
+        for root in targets {
+            write_hkcu_str(root, None, "使用 CandyPlayer 播放")?;
+            write_hkcu_str(root, Some("Icon"), &icon)?;
+            write_hkcu_str(&format!("{root}\\command"), None, &cmd)?;
+        }
+    } else {
+        for root in targets {
+            let sub_w: Vec<u16> = format!("{root}\0").encode_utf16().collect();
+            unsafe {
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(sub_w.as_ptr()));
+            }
+        }
+    }
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+    Ok(())
+}
+
 fn shell_open_uri(uri: &str) -> Result<()> {
     let op: Vec<u16> = "open\0".encode_utf16().collect();
     let target: Vec<u16> = format!("{uri}\0").encode_utf16().collect();
-    unsafe {
-        let _ = ShellExecuteW(
+    let res = unsafe {
+        ShellExecuteW(
             None,
             PCWSTR(op.as_ptr()),
             PCWSTR(target.as_ptr()),
             None,
             None,
             SW_SHOWNORMAL,
-        );
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        anyhow::bail!("ShellExecuteW failed for {uri} (code={})", res.0 as isize);
     }
     Ok(())
 }

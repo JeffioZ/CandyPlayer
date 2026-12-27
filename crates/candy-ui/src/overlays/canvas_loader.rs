@@ -11,7 +11,7 @@ pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Opt
     window.request_animation_frame();
     let tokens = shell.ctrl.tokens();
     let sub = if shell.ctrl.snapshot.loading_subtitle.is_empty() {
-        "初始化零拷贝硬解管线".to_string()
+        "正在准备硬件解码…".to_string()
     } else {
         shell.ctrl.snapshot.loading_subtitle.clone()
     };
@@ -42,7 +42,7 @@ pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Opt
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(13.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(tokens.fg_primary)
                                     .child("正在载入媒体…"),

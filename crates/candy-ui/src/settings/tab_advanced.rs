@@ -18,7 +18,7 @@ pub fn render_tab_advanced(
     let i18n = &ctrl.i18n;
     let adv = &ctrl.settings.advanced;
     let tokens = ctrl.tokens();
-    let gpus = ctrl.platform.enumerate_gpus();
+    let gpu_count = ctrl.cached_gpus.as_ref().map_or(1, Vec::len);
 
     let mut hw_rows = vec![settings_row(
         i18n.tr("set_hwdec"),
@@ -43,7 +43,7 @@ pub fn render_tab_advanced(
     )];
 
     // Single-GPU machines automatically hide Multi-GPU scheduling option (PROPOSAL.md Section 三.2)
-    if gpus.len() > 1 {
+    if gpu_count > 1 {
         hw_rows.push(settings_row(
             i18n.tr("set_gpu_pref"),
             false,
@@ -88,6 +88,14 @@ pub fn render_tab_advanced(
                         {
                             let _ = std::process::Command::new("explorer").arg(&log_dir).spawn();
                         }
+                        #[cfg(target_os = "macos")]
+                        {
+                            let _ = std::process::Command::new("open").arg(&log_dir).spawn();
+                        }
+                        #[cfg(all(unix, not(target_os = "macos")))]
+                        {
+                            let _ = std::process::Command::new("xdg-open").arg(&log_dir).spawn();
+                        }
                     },
                 )
             }))
@@ -108,7 +116,7 @@ pub fn render_tab_advanced(
         tokens,
     ));
 
-    let cache_mb = ctrl.cache.total_bytes() as f64 / (1024.0 * 1024.0);
+    let cache_mb = ctrl.cached_cache_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
     let awaiting_reset_confirm = ctrl
         .factory_reset_confirm_until
         .is_some_and(|u| Instant::now() < u);
@@ -126,6 +134,7 @@ pub fn render_tab_advanced(
                     false,
                     cx.listener(|this, _, _, cx| {
                         let _ = this.ctrl.cache.clear_all();
+                        this.ctrl.cached_cache_bytes = Some(0);
                         this.ctrl.playlist_thumbs.clear();
                         this.ctrl.thumb_loading.clear();
                         this.ctrl.show_hud("已清理本地缩略图与元数据缓存", None, false);
@@ -156,6 +165,8 @@ pub fn render_tab_advanced(
                         {
                             this.ctrl.factory_reset_confirm_until = None;
                             this.ctrl.settings = Settings::default();
+                            this.ctrl.i18n =
+                                crate::theme::loader::I18nDict::load(this.ctrl.settings.general.language);
                             this.ctrl.keymaps.reset_all();
                             this.ctrl.logger.set_enabled(false);
                             let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);

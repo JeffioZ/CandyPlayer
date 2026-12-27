@@ -26,6 +26,7 @@ pub struct LogController {
 struct RedactingRollingWriter {
     log_dir: PathBuf,
     enabled: Arc<Mutex<bool>>,
+    io_lock: Arc<Mutex<()>>,
 }
 
 impl Write for RedactingRollingWriter {
@@ -33,6 +34,7 @@ impl Write for RedactingRollingWriter {
         if !*self.enabled.lock() {
             return Ok(buf.len());
         }
+        let _guard = self.io_lock.lock();
         let _ = fs::create_dir_all(&self.log_dir);
         let text = String::from_utf8_lossy(buf);
         let sanitized = redact_credentials(&text);
@@ -76,12 +78,14 @@ impl LogController {
 
         let writer_dir = log_dir.clone();
         let writer_enabled = Arc::clone(&enabled);
+        let writer_lock = Arc::new(Mutex::new(()));
         let fmt_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
             .with_target(true)
             .with_writer(move || RedactingRollingWriter {
                 log_dir: writer_dir.clone(),
                 enabled: Arc::clone(&writer_enabled),
+                io_lock: Arc::clone(&writer_lock),
             });
 
         let _ = tracing_subscriber::registry()
@@ -146,13 +150,19 @@ pub fn redact_credentials(input: &str) -> String {
     out.push_str(rest);
 
     for secret_key in ["password=", "passwd=", "token=", "api_key=", "secret="] {
-        if let Some(idx) = out.to_ascii_lowercase().find(secret_key) {
-            let val_start = idx + secret_key.len();
+        let mut search_from = 0;
+        while search_from < out.len() {
+            let lower_tail = out[search_from..].to_ascii_lowercase();
+            let Some(rel_idx) = lower_tail.find(secret_key) else {
+                break;
+            };
+            let val_start = search_from + rel_idx + secret_key.len();
             let val_end = out[val_start..]
                 .find(|c: char| ['&', ' ', '\n', '\r', '"', '\''].contains(&c))
                 .map(|off| val_start + off)
                 .unwrap_or(out.len());
             out.replace_range(val_start..val_end, "***");
+            search_from = val_start + 3;
         }
     }
     out

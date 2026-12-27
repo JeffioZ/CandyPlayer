@@ -86,10 +86,13 @@ pub fn render_playlist_drawer(
                     ))
                     .into_any_element()
             } else {
-                let filtered = ctrl.playlist_filter.filter_items(&ctrl.playlist_items);
+                let filtered = ctrl
+                    .playlist_filter
+                    .filter_items_with_watched(&ctrl.playlist_items, &ctrl.watched_paths);
                 let mut list = div()
                     .id("playlist-queue-scroll")
                     .size_full()
+                    .pr(px(8.0))
                     .flex()
                     .flex_col()
                     .gap(px(4.0));
@@ -104,16 +107,61 @@ pub fn render_playlist_drawer(
                             .child("未找到匹配项"),
                     );
                 } else {
+                    let show_checkbox =
+                        ctrl.playlist_select_mode || !ctrl.playlist_selected.is_empty();
+                    let visible_paths = std::sync::Arc::new(
+                        filtered.iter().map(|i| i.path.clone()).collect::<Vec<_>>(),
+                    );
                     for (idx, item) in filtered.into_iter().enumerate() {
                         let is_cur = item.path == active_path;
+                        let is_sel = ctrl.playlist_selected.contains(&item.path);
+                        let drag_payload = if is_sel && ctrl.playlist_selected.len() > 1 {
+                            let paths: Vec<String> = ctrl
+                                .playlist_items
+                                .iter()
+                                .filter(|i| ctrl.playlist_selected.contains(&i.path))
+                                .map(|i| i.path.clone())
+                                .collect();
+                            let count = paths.len();
+                            crate::playlist::DragPlaylistPayload {
+                                paths,
+                                label: format!("移动 {count} 项"),
+                            }
+                        } else {
+                            crate::playlist::DragPlaylistPayload {
+                                paths: vec![item.path.clone()],
+                                label: format!("移动 · {}", item.title),
+                            }
+                        };
                         let thumb = ctrl
                             .playlist_thumbs
                             .get(&item.path)
                             .and_then(|opt| opt.clone());
                         let row = if ctrl.settings.general.playlist_thumbnail_view {
-                            render_thumb_row(idx, item, is_cur, thumb, tokens, cx)
+                            render_thumb_row(
+                                idx,
+                                item,
+                                is_cur,
+                                is_sel,
+                                show_checkbox,
+                                std::sync::Arc::clone(&visible_paths),
+                                drag_payload,
+                                thumb,
+                                tokens,
+                                cx,
+                            )
                         } else {
-                            render_compact_row(idx, item, is_cur, tokens, cx)
+                            render_compact_row(
+                                idx,
+                                item,
+                                is_cur,
+                                is_sel,
+                                show_checkbox,
+                                std::sync::Arc::clone(&visible_paths),
+                                drag_payload,
+                                tokens,
+                                cx,
+                            )
                         };
                         list = list.child(row);
                     }
@@ -249,8 +297,15 @@ pub fn render_playlist_drawer(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
+                    let mut changed = false;
                     if this.ctrl.playlist_loop_menu_open {
                         this.ctrl.playlist_loop_menu_open = false;
+                        changed = true;
+                    }
+                    if this.ctrl.playlist_row_menu.take().is_some() {
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -271,6 +326,9 @@ pub fn render_playlist_drawer(
                         cx.listener(|this, &tab, _, cx| {
                             this.ctrl.playlist_tab = tab;
                             this.ctrl.playlist_loop_menu_open = false;
+                            if tab == PlaylistTab::Recent {
+                                this.ctrl.refresh_recent_groups_if_dirty();
+                            }
                             cx.notify();
                         }),
                     ))
@@ -279,41 +337,49 @@ pub fn render_playlist_drawer(
                             .flex()
                             .items_center()
                             .gap(px(2.0))
-                            .child(icon_button(
-                                "pl-layout-toggle",
-                                if ctrl.settings.general.playlist_thumbnail_view {
-                                    IconKind::ViewThumb
-                                } else {
-                                    IconKind::ViewCompact
-                                },
-                                26.0,
-                                14.0,
-                                tokens,
-                                ctrl.settings.general.playlist_thumbnail_view,
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ctrl.playlist_loop_menu_open = false;
-                                    this.ctrl.settings.general.playlist_thumbnail_view =
-                                        !this.ctrl.settings.general.playlist_thumbnail_view;
-                                    let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(icon_button(
-                                "pl-loop-toggle",
-                                cur_loop_icon,
-                                26.0,
-                                14.0,
-                                tokens,
-                                ctrl.playlist_loop_menu_open || ctrl.loop_mode != LoopMode::Sequential,
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.ctrl.playlist_loop_menu_open =
-                                        !this.ctrl.playlist_loop_menu_open;
-                                    cx.notify();
-                                }),
-                            ))
+                            .children((ctrl.playlist_tab == PlaylistTab::Queue).then(|| {
+                                icon_button(
+                                    "pl-layout-toggle",
+                                    if ctrl.settings.general.playlist_thumbnail_view {
+                                        IconKind::ViewThumb
+                                    } else {
+                                        IconKind::ViewCompact
+                                    },
+                                    26.0,
+                                    14.0,
+                                    tokens,
+                                    ctrl.settings.general.playlist_thumbnail_view,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.ctrl.playlist_loop_menu_open = false;
+                                        this.ctrl.settings.general.playlist_thumbnail_view =
+                                            !this.ctrl.settings.general.playlist_thumbnail_view;
+                                        let _ = this
+                                            .ctrl
+                                            .settings
+                                            .save_atomic(&this.ctrl.paths.config_toml);
+                                        cx.notify();
+                                    }),
+                                )
+                            }))
+                            .children((ctrl.playlist_tab == PlaylistTab::Queue).then(|| {
+                                icon_button(
+                                    "pl-loop-toggle",
+                                    cur_loop_icon,
+                                    26.0,
+                                    14.0,
+                                    tokens,
+                                    ctrl.playlist_loop_menu_open
+                                        || ctrl.loop_mode != LoopMode::Sequential,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.ctrl.playlist_loop_menu_open =
+                                            !this.ctrl.playlist_loop_menu_open;
+                                        cx.notify();
+                                    }),
+                                )
+                            }))
                             .child(icon_button(
                                 "pl-close-btn",
                                 IconKind::Close,

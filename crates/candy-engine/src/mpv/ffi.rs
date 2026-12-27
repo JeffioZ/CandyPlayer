@@ -160,7 +160,7 @@ fn candidate_library_paths() -> Vec<PathBuf> {
     }
 
     let names: &[&str] = if cfg!(target_os = "windows") {
-        &["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"]
+        &["libmpv-2.dll", "mpv-2.dll"]
     } else if cfg!(target_os = "macos") {
         &["libmpv.2.dylib", "libmpv.dylib", "/opt/homebrew/lib/libmpv.2.dylib"]
     } else {
@@ -173,6 +173,11 @@ fn candidate_library_paths() -> Vec<PathBuf> {
         for name in names {
             out.push(dir.join(name));
             out.push(dir.join("lib").join(name));
+            if cfg!(target_os = "macos")
+                && let Some(contents_dir) = dir.parent()
+            {
+                out.push(contents_dir.join("Frameworks").join(name));
+            }
         }
     }
     if let Ok(cwd) = env::current_dir() {

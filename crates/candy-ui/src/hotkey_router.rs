@@ -45,6 +45,13 @@ impl PlayerShell {
             return;
         }
         self.ctrl.close_fade_pump_started = true;
+        #[cfg(target_os = "windows")]
+        if let Some(host) = self.hdr_host
+            && !self.ctrl.is_fullscreen
+            && let Some(pos) = host.query_window_origin()
+        {
+            self.ctrl.settings.general.saved_window_pos = Some(pos);
+        }
         let _ = self.ctrl.engine.set_volume(0);
         let _ = self.ctrl.engine.set_paused(true);
         self.ctrl.on_app_shutdown();
@@ -114,8 +121,24 @@ impl PlayerShell {
             return;
         }
 
-        // 2. Interactive hotkey recorder inside Settings -> Hotkeys
+        // 2. Interactive hotkey recorder inside Settings -> Hotkeys (`Backspace`/`Delete` clears single binding)
         if let Some(target_action) = self.ctrl.recording_hotkey_action {
+            if !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.platform
+                && !ks.modifiers.shift
+                && (key == "backspace" || key == "delete")
+            {
+                if let Some(spec) = SHORTCUT_ACTIONS.iter().find(|s| s.action == target_action) {
+                    self.ctrl.keymaps.unbind_custom(spec.id);
+                    let _ = self.ctrl.keymaps.save_atomic(&self.ctrl.paths.keymaps_toml);
+                    self.ctrl.show_hud(format!("已清除「{}」快捷键", spec.label_zh), None, false);
+                }
+                self.ctrl.recording_hotkey_action = None;
+                self.ctrl.hotkey_conflict_notice = None;
+                cx.notify();
+                return;
+            }
             let chord = format_recorded_chord(ks);
             if let Some(conflict_label) = self.ctrl.keymaps.find_conflict(
                 self.ctrl.settings.keymap_preset,
@@ -154,9 +177,12 @@ impl PlayerShell {
                 }
                 if key == "enter" {
                     let url = self.ctrl.open_url_input.trim().to_string();
-                    if !url.is_empty() {
+                    if url.contains("://") && url.len() > 7 {
                         self.ctrl.close_active_popover();
                         self.ctrl.open_url(&url);
+                        cx.notify();
+                    } else {
+                        self.ctrl.show_hud("请输入包含协议头的有效网址（如 https://）", None, true);
                         cx.notify();
                     }
                     return;
@@ -172,68 +198,253 @@ impl PlayerShell {
             return;
         }
 
-        // 4. Quick Search modal live text typing (`Ctrl+K`)
-        if self.ctrl.active_popover == Some(ActivePopover::QuickSearch) && !ks.modifiers.control {
-            if key == "backspace" {
-                self.ctrl.quick_search_query.pop();
-                self.ctrl.refresh_quick_search();
-                cx.notify();
-                return;
-            }
-            if key == "enter" {
-                if let Some(first) = self.ctrl.quick_search_hits.first().cloned() {
-                    self.ctrl.active_popover = None;
-                    self.ctrl.open_path(PathBuf::from(first.path), true);
+        // 3b. Go-to-Time modal live typing (`Ctrl+G`)
+        if self.ctrl.active_popover == Some(ActivePopover::GoToTime) {
+            if key == "v" && ctrl_or_cmd {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    self.ctrl.goto_time_input.push_str(text.trim());
                     cx.notify();
                 }
                 return;
             }
-            if let Some(ch) = &ks.key_char
-                && !ch.chars().all(char::is_control)
+            if !ctrl_or_cmd {
+                if key == "backspace" {
+                    self.ctrl.goto_time_input.pop();
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    if let Some(target) =
+                        crate::controller_ops::parse_timecode_input(&self.ctrl.goto_time_input)
+                    {
+                        let dur = self.ctrl.snapshot.duration_sec;
+                        let clamped = if dur > 0.1 {
+                            target.clamp(0.0, dur)
+                        } else {
+                            target.max(0.0)
+                        };
+                        let _ = self.ctrl.engine.seek_absolute(clamped);
+                        self.ctrl.snapshot.position_sec = clamped;
+                        self.ctrl.close_active_popover();
+                        self.ctrl.show_hud_typed(
+                            crate::controller::HudKind::Seek,
+                            format!(
+                                "已跳转至 {}",
+                                crate::controller::format_timecode(clamped, false)
+                            ),
+                            None,
+                            false,
+                        );
+                    } else {
+                        self.ctrl.show_hud("请输入有效时间点（如 12:30 或 90）", None, true);
+                    }
+                    cx.notify();
+                    return;
+                }
+                if let Some(ch) = &ks.key_char
+                    && ch.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '：' || c == '.')
+                {
+                    self.ctrl.goto_time_input.push_str(ch);
+                    cx.notify();
+                    return;
+                }
+            }
+            return;
+        }
+
+        // 4. Quick Search modal live text typing, Ctrl+V paste & Arrow Up/Down navigation (`Ctrl+K`)
+        if self.ctrl.active_popover == Some(ActivePopover::QuickSearch) {
+            if key == "v" && ctrl_or_cmd {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    self.ctrl.quick_search_query.push_str(text.trim());
+                    self.ctrl.quick_search_selected_idx = 0;
+                    self.ctrl.refresh_quick_search();
+                    cx.notify();
+                }
+                return;
+            }
+            if !ctrl_or_cmd {
+                if key == "down" {
+                    let len = self.ctrl.quick_search_hits.len();
+                    if len > 0 {
+                        self.ctrl.quick_search_selected_idx =
+                            (self.ctrl.quick_search_selected_idx + 1).min(len - 1);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key == "up" {
+                    self.ctrl.quick_search_selected_idx =
+                        self.ctrl.quick_search_selected_idx.saturating_sub(1);
+                    cx.notify();
+                    return;
+                }
+                if key == "backspace" {
+                    self.ctrl.quick_search_query.pop();
+                    self.ctrl.quick_search_selected_idx = 0;
+                    self.ctrl.refresh_quick_search();
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    let idx = self
+                        .ctrl
+                        .quick_search_selected_idx
+                        .min(self.ctrl.quick_search_hits.len().saturating_sub(1));
+                    if let Some(hit) = self.ctrl.quick_search_hits.get(idx).cloned() {
+                        self.ctrl.close_active_popover();
+                        self.ctrl.open_path(PathBuf::from(hit.path), true);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let Some(ch) = &ks.key_char
+                    && !ch.chars().all(char::is_control)
+                {
+                    self.ctrl.quick_search_query.push_str(ch);
+                    self.ctrl.quick_search_selected_idx = 0;
+                    self.ctrl.refresh_quick_search();
+                    cx.notify();
+                    return;
+                }
+            }
+            return;
+        }
+
+        // 5. Playlist drawer selection shortcuts (`Ctrl+A` select all, `Delete`/`Backspace` remove selected)
+        if self.ctrl.active_popover == Some(ActivePopover::Playlist)
+            && self.ctrl.playlist_tab == crate::controller::PlaylistTab::Queue
+        {
+            if ctrl_or_cmd && !ks.modifiers.alt && !ks.modifiers.shift && key == "a" {
+                self.ctrl.playlist_select_mode = true;
+                self.ctrl.select_all_visible_playlist();
+                cx.notify();
+                return;
+            }
+            if !ctrl_or_cmd
+                && !self.ctrl.playlist_selected.is_empty()
+                && (key == "delete" || key == "backspace")
             {
-                self.ctrl.quick_search_query.push_str(ch);
-                self.ctrl.refresh_quick_search();
+                self.ctrl.remove_selected_playlist_items();
                 cx.notify();
                 return;
             }
         }
 
-        // 5. Core playback & window shortcuts
-        match key.as_str() {
-            "space" => {
+        // 6. Universal non-remappable file/undo/url chords
+        if ctrl_or_cmd && !ks.modifiers.alt && !ks.modifiers.shift {
+            match key.as_str() {
+                "o" => {
+                    self.open_files_async(cx);
+                    cx.notify();
+                    return;
+                }
+                "u" => {
+                    self.ctrl.toggle_popover(ActivePopover::OpenUrl);
+                    cx.notify();
+                    return;
+                }
+                "g" => {
+                    if self.ctrl.snapshot.media_kind != MediaKind::Empty {
+                        self.ctrl.toggle_popover(ActivePopover::GoToTime);
+                        cx.notify();
+                    }
+                    return;
+                }
+                "z" => {
+                    self.ctrl.undo_last_playlist_removal();
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // 6. Resolve user's active KeymapPreset + custom_overrides (`keymaps.toml`)
+        let chord = build_chord_from_keystroke(ks);
+        if let Some(action) = self
+            .ctrl
+            .keymaps
+            .lookup_action(self.ctrl.settings.keymap_preset, &chord)
+        {
+            self.dispatch_shortcut_action(action, ev.is_held, ks.modifiers.shift, window, cx);
+            cx.notify();
+            return;
+        }
+
+        // 7. Shift+Left / Shift+Right 30s coarse seek (works across all presets)
+        if ks.modifiers.shift && !ctrl_or_cmd && !ks.modifiers.alt {
+            match key.as_str() {
+                "right" => {
+                    let _ = self.ctrl.engine.seek_relative(30.0);
+                    self.ctrl.show_hud_typed(
+                        crate::controller::HudKind::Seek,
+                        "快进 +30s",
+                        None,
+                        false,
+                    );
+                    cx.notify();
+                }
+                "left" => {
+                    let _ = self.ctrl.engine.seek_relative(-30.0);
+                    self.ctrl.show_hud_typed(
+                        crate::controller::HudKind::Seek,
+                        "快退 -30s",
+                        None,
+                        false,
+                    );
+                    cx.notify();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn dispatch_shortcut_action(
+        &mut self,
+        action: candy_core::config::keymaps::ShortcutAction,
+        is_held: bool,
+        shift_held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use candy_core::config::keymaps::ShortcutAction as A;
+        use crate::controller::HudKind;
+
+        match action {
+            A::PlayPause => {
                 if self.ctrl.snapshot.media_path.is_none() {
                     self.open_files_async(cx);
                 } else {
                     self.ctrl.toggle_play_pause();
                 }
             }
-            "enter" if !ctrl_or_cmd => {
-                self.toggle_host_fullscreen(window);
-            }
-            "up" => self.ctrl.adjust_volume(5, true),
-            "down" => self.ctrl.adjust_volume(-5, false),
-            "m" if !ctrl_or_cmd => {
-                self.ctrl.snapshot.muted = !self.ctrl.snapshot.muted;
-                let _ = self.ctrl.engine.set_muted(self.ctrl.snapshot.muted);
-                self.ctrl.show_hud(
-                    if self.ctrl.snapshot.muted {
-                        "静音"
-                    } else {
-                        "取消静音"
-                    },
-                    None,
-                    false,
-                );
-            }
-            "m" if ctrl_or_cmd => {
-                if self.ctrl.snapshot.media_kind == MediaKind::Audio
-                    || self.ctrl.snapshot.audio_only_mode
+            A::PrevItem => self.ctrl.step_playlist(-1),
+            A::NextItem => self.ctrl.step_playlist(1),
+            A::SeekBack5s => {
+                if !self.ctrl.snapshot.is_playing
+                    && self.ctrl.settings.playback.pause_arrow_frame_step
                 {
-                    self.ctrl.snapshot.mini_audio_mode = !self.ctrl.snapshot.mini_audio_mode;
+                    let _ = self.ctrl.engine.frame_step(false);
+                    self.ctrl.show_hud_typed(HudKind::Seek, "上一帧", None, false);
+                } else {
+                    let base = f64::from(self.ctrl.settings.playback.seek_backward_secs);
+                    let step = if shift_held { -30.0 } else { -base };
+                    let _ = self.ctrl.engine.seek_relative(step);
+                    self.ctrl.show_hud_typed(
+                        HudKind::Seek,
+                        format!("快退 {step:.0}s"),
+                        None,
+                        false,
+                    );
                 }
             }
-            "right" => {
-                if ev.is_held
+            A::SeekForward5s => {
+                if is_held
                     && self.ctrl.snapshot.is_playing
                     && self.ctrl.settings.playback.hold_right_speed > 1.0
                 {
@@ -244,95 +455,106 @@ impl PlayerShell {
                     && self.ctrl.settings.playback.pause_arrow_frame_step
                 {
                     let _ = self.ctrl.engine.frame_step(true);
-                    self.ctrl.show_hud("下一帧", None, false);
+                    self.ctrl.show_hud_typed(HudKind::Seek, "下一帧", None, false);
                 } else {
-                    let step = if ks.modifiers.shift { 30.0 } else { 5.0 };
+                    let base = f64::from(self.ctrl.settings.playback.seek_forward_secs);
+                    let step = if shift_held { 30.0 } else { base };
                     let _ = self.ctrl.engine.seek_relative(step);
-                    self.ctrl.show_hud(format!("快进 +{step:.0}s"), None, false);
+                    self.ctrl.show_hud_typed(
+                        HudKind::Seek,
+                        format!("快进 +{step:.0}s"),
+                        None,
+                        false,
+                    );
                 }
             }
-            "left" => {
-                if !self.ctrl.snapshot.is_playing
-                    && self.ctrl.settings.playback.pause_arrow_frame_step
-                {
-                    let _ = self.ctrl.engine.frame_step(false);
-                    self.ctrl.show_hud("上一帧", None, false);
-                } else {
-                    let step = if ks.modifiers.shift { -30.0 } else { -5.0 };
-                    let _ = self.ctrl.engine.seek_relative(step);
-                    self.ctrl.show_hud(format!("快退 {step:.0}s"), None, false);
-                }
-            }
-            "f" | "." if !ctrl_or_cmd => {
+            A::VolumeUp => self.ctrl.adjust_volume(5, true),
+            A::VolumeDown => self.ctrl.adjust_volume(-5, false),
+            A::ToggleMute => self.ctrl.toggle_mute(),
+            A::Fullscreen | A::FullscreenNextMonitor => self.toggle_host_fullscreen(window),
+            A::WindowScale05x => self.apply_window_scale(0.5, 0, window),
+            A::WindowScale10x => self.apply_window_scale(1.0, 1, window),
+            A::WindowScale15x => self.apply_window_scale(1.5, 2, window),
+            A::WindowScale20x => self.apply_window_scale(2.0, 3, window),
+            A::FrameStepForward => {
                 let _ = self.ctrl.engine.frame_step(true);
                 self.ctrl.snapshot.is_playing = false;
-                self.ctrl.show_hud("步进下一帧", None, false);
+                self.ctrl.show_hud_typed(HudKind::Seek, "步进下一帧", None, false);
             }
-            "d" | "," if !ctrl_or_cmd => {
+            A::FrameStepBackward => {
                 let _ = self.ctrl.engine.frame_step(false);
                 self.ctrl.snapshot.is_playing = false;
-                self.ctrl.show_hud("步进上一帧", None, false);
+                self.ctrl.show_hud_typed(HudKind::Seek, "步进上一帧", None, false);
             }
-            "," | "p" if ctrl_or_cmd => self.ctrl.toggle_popover(ActivePopover::Settings),
-            "k" if ctrl_or_cmd => self.ctrl.toggle_popover(ActivePopover::QuickSearch),
-            "u" if ctrl_or_cmd => self.ctrl.toggle_popover(ActivePopover::OpenUrl),
-            "o" if ctrl_or_cmd => self.open_files_async(cx),
-            "z" if ctrl_or_cmd => self.ctrl.undo_last_playlist_removal(),
-            "t" if ctrl_or_cmd => {
+            A::SpeedUp => {
+                let next = (self.ctrl.snapshot.speed + 0.1).clamp(0.25, 4.0);
+                self.ctrl.snapshot.speed = next;
+                let _ = self.ctrl.engine.set_speed(next);
+                self.ctrl.show_hud_typed(HudKind::Speed, format!("倍速 {next:.2}x"), None, false);
+            }
+            A::SpeedDown => {
+                let next = (self.ctrl.snapshot.speed - 0.1).clamp(0.25, 4.0);
+                self.ctrl.snapshot.speed = next;
+                let _ = self.ctrl.engine.set_speed(next);
+                self.ctrl.show_hud_typed(HudKind::Speed, format!("倍速 {next:.2}x"), None, false);
+            }
+            A::SpeedReset => {
+                self.ctrl.snapshot.speed = 1.0;
+                let _ = self.ctrl.engine.set_speed(1.0);
+                self.ctrl.show_hud_typed(HudKind::Speed, "倍速 1.00x", None, false);
+            }
+            A::AudioPanel => self.ctrl.toggle_popover(ActivePopover::Audio),
+            A::SubtitlePanel => self.ctrl.toggle_popover(ActivePopover::Subtitle),
+            A::VideoPanel => self.ctrl.toggle_popover(ActivePopover::Video),
+            A::PlaylistToggle => self.ctrl.toggle_popover(ActivePopover::Playlist),
+            A::QuickSearch => self.ctrl.toggle_popover(ActivePopover::QuickSearch),
+            A::TogglePin => {
                 self.ctrl.settings.general.pin_mode = if self.ctrl.is_pinned() {
                     PinMode::Off
                 } else {
                     PinMode::Always
                 };
                 self.sync_host_pin_state();
+                let msg = if self.ctrl.is_pinned() {
+                    "窗口已置顶"
+                } else {
+                    "已取消窗口置顶"
+                };
+                self.ctrl.show_hud(msg, None, false);
+                let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
             }
-            "h" if ctrl_or_cmd => {
-                self.ctrl.snapshot.hwdec_active = !self.ctrl.snapshot.hwdec_active;
-                self.ctrl.apply_engine_smart_policy();
-                self.ctrl.show_hud(
-                    if self.ctrl.snapshot.hwdec_active {
-                        "硬解已启用"
-                    } else {
-                        "已切换软解排障"
-                    },
-                    None,
-                    !self.ctrl.snapshot.hwdec_active,
-                );
+            A::ScreenshotWithSub => self.ctrl.capture_screenshot(Some(true)),
+            A::ScreenshotNoSub => self.ctrl.capture_screenshot(Some(false)),
+            A::SaveContactSheet => self.ctrl.toggle_popover(ActivePopover::ContactSheet),
+            A::MiniAudioMode => {
+                if self.ctrl.snapshot.media_kind == MediaKind::Audio
+                    || self.ctrl.snapshot.audio_only_mode
+                {
+                    self.ctrl.snapshot.mini_audio_mode = !self.ctrl.snapshot.mini_audio_mode;
+                }
             }
-            "c" | "]" => {
-                let next = (self.ctrl.snapshot.speed + 0.1).clamp(0.25, 4.0);
-                self.ctrl.snapshot.speed = next;
-                let _ = self.ctrl.engine.set_speed(next);
-                self.ctrl.show_hud(format!("倍速 {next:.2}x"), None, false);
-            }
-            "x" | "[" => {
-                let next = (self.ctrl.snapshot.speed - 0.1).clamp(0.25, 4.0);
-                self.ctrl.snapshot.speed = next;
-                let _ = self.ctrl.engine.set_speed(next);
-                self.ctrl.show_hud(format!("倍速 {next:.2}x"), None, false);
-            }
-            "z" | "\\" => {
-                self.ctrl.snapshot.speed = 1.0;
-                let _ = self.ctrl.engine.set_speed(1.0);
-                self.ctrl.show_hud("倍速 1.00x", None, false);
-            }
-            "l" | "p" if !ctrl_or_cmd => self.ctrl.toggle_popover(ActivePopover::Playlist),
-            "q" if !ctrl_or_cmd => self.ctrl.toggle_popover(ActivePopover::Video),
-            "tab" => {
+            A::SpecsPanel => {
                 if self.ctrl.specs_card_open {
                     self.ctrl.close_specs_card();
                 } else {
                     self.ctrl.specs_card_open = true;
                 }
             }
-            "1" if !ctrl_or_cmd && !ks.modifiers.alt => self.apply_window_scale(0.5, 0, window),
-            "2" if !ctrl_or_cmd && !ks.modifiers.alt => self.apply_window_scale(1.0, 1, window),
-            "3" if !ctrl_or_cmd && !ks.modifiers.alt => self.apply_window_scale(1.5, 2, window),
-            "4" if !ctrl_or_cmd && !ks.modifiers.alt => self.apply_window_scale(2.0, 3, window),
-            "pageup" => self.ctrl.step_playlist(-1),
-            "pagedown" => self.ctrl.step_playlist(1),
-            "s" if ks.modifiers.alt => self.ctrl.toggle_popover(ActivePopover::ContactSheet),
-            "b" if ks.modifiers.alt && self.ctrl.settings.general.boss_key_enabled => {
+            A::ToggleHwdec => {
+                self.ctrl.snapshot.hwdec_active = !self.ctrl.snapshot.hwdec_active;
+                self.ctrl.apply_engine_smart_policy();
+                self.ctrl.show_hud(
+                    if self.ctrl.snapshot.hwdec_active {
+                        "已切换为硬件解码"
+                    } else {
+                        "已切换为软件解码"
+                    },
+                    None,
+                    !self.ctrl.snapshot.hwdec_active,
+                );
+            }
+            A::Preferences => self.ctrl.toggle_popover(ActivePopover::Settings),
+            A::BossKey if self.ctrl.settings.general.boss_key_enabled => {
                 self.ctrl.boss_hidden = !self.ctrl.boss_hidden;
                 if self.ctrl.boss_hidden {
                     let _ = self.ctrl.engine.set_paused(true);
@@ -340,9 +562,8 @@ impl PlayerShell {
                     self.ctrl.snapshot.is_playing = false;
                 }
             }
-            _ => {}
+            A::BossKey => {}
         }
-        cx.notify();
     }
 
     pub(crate) fn handle_key_up(
@@ -360,6 +581,10 @@ impl PlayerShell {
             cx.notify();
         }
     }
+}
+
+fn build_chord_from_keystroke(ks: &gpui::Keystroke) -> String {
+    format_recorded_chord(ks)
 }
 
 fn format_recorded_chord(ks: &gpui::Keystroke) -> String {

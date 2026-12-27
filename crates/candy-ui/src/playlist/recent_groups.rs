@@ -7,22 +7,13 @@ use gpui::{
     Styled, div, px,
 };
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn render_recent_groups(
     shell: &PlayerShell,
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
     let tokens = shell.ctrl.tokens();
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let groups = shell
-        .ctrl
-        .history_repo
-        .list_grouped(now_unix)
-        .unwrap_or_default();
+    let groups = &shell.ctrl.cached_recent_groups;
 
     if groups.is_empty() {
         return div()
@@ -40,7 +31,7 @@ pub fn render_recent_groups(
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(tokens.fg_muted)
                     .child("播放过的文件会自动按日期归档"),
             )
@@ -94,9 +85,11 @@ pub fn render_recent_groups(
                         div()
                             .flex_1()
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(12.0))
                             .text_color(tokens.fg_primary)
-                            .child(entry.title),
+                            .child(entry.title.clone()),
                     ),
             );
         }

@@ -1,6 +1,40 @@
-//! Mineral Cobalt Cinema Design Tokens (SDR Standard vs HDR ~120nit Soft-Dimmed).
+//! Mineral Cobalt Cinema Design Tokens (SDR Standard vs HDR Soft-Dimmed) + Unified Integer Type & Radius Scale.
 
 use gpui::{Rgba, rgb, rgba};
+
+/// Unified integer typography scale (eliminates blurry fractional sizes and inconsistent text hierarchy).
+pub const FONT_MICRO: f32 = 10.0;
+pub const FONT_XS: f32 = 11.0;
+pub const FONT_SM: f32 = 12.0;
+pub const FONT_BASE: f32 = 13.0;
+pub const FONT_MD: f32 = 14.0;
+pub const FONT_LG: f32 = 16.0;
+
+/// Unified crisp corner radii across controls, cards, popovers, and modals.
+pub const RADIUS_XS: f32 = 6.0;
+pub const RADIUS_SM: f32 = 8.0;
+pub const RADIUS_MD: f32 = 10.0;
+pub const RADIUS_POPOVER: f32 = 14.0;
+pub const RADIUS_MODAL: f32 = 16.0;
+pub const RADIUS_PILL: f32 = 999.0;
+
+/// Primary UI font family with crisp DirectWrite CJK fallback on Windows and SF Pro on macOS.
+pub fn ui_font_family() -> &'static str {
+    if cfg!(target_os = "macos") {
+        ".AppleSystemUIFont"
+    } else {
+        "Segoe UI"
+    }
+}
+
+/// Monospace font family for MediaInfo specs and aligned numeric diagnostics.
+pub fn mono_font_family() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Menlo"
+    } else {
+        "Cascadia Mono"
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {
@@ -40,6 +74,7 @@ pub struct ThemeTokens {
     pub accent_danger: Rgba,
     pub pin_active_bg: Rgba,
     pub pin_active_fg: Rgba,
+    pub playhead_thumb: Rgba,
 }
 
 impl ThemeTokens {
@@ -77,21 +112,25 @@ impl ThemeTokens {
             accent_danger: rgb(0xf57680),
             pin_active_bg: rgba(0x6fa0ff24),
             pin_active_fg: rgb(0x9ebeff),
+            playhead_thumb: rgb(0xffffff),
         }
     }
 
     pub fn hdr_dimmed_120nit() -> Self {
         Self {
             is_hdr_dimmed: true,
-            fg_primary: rgb(0xc4cad3),
-            fg_secondary: rgb(0x8b93a0),
-            fg_muted: rgb(0x687285),
-            accent_primary: rgb(0x5c86d6),
-            accent_primary_hover: rgb(0x799ce0),
-            accent_primary_active: rgb(0x4e77c4),
-            accent_hdr: rgb(0xcfa258),
-            accent_ok: rgb(0x44b689),
-            accent_danger: rgb(0xd46d6d),
+            // Calibrated ~140-nit soft cinema white: suppresses 1000-nit HDR glare while keeping >=4.6:1 razor-sharp contrast.
+            fg_primary: rgb(0xd0d6df),
+            fg_secondary: rgb(0x9ca5b4),
+            fg_muted: rgb(0x8590a3),
+            accent_primary: rgb(0x6894e8),
+            accent_primary_hover: rgb(0x88aef2),
+            accent_primary_active: rgb(0x5682d6),
+            accent_hdr: rgb(0xd9ac5e),
+            accent_ok: rgb(0x4bc493),
+            accent_danger: rgb(0xe0747a),
+            pin_active_fg: rgb(0x88aef2),
+            playhead_thumb: rgb(0xd4dae2),
             ..Self::sdr_mineral_cobalt()
         }
     }

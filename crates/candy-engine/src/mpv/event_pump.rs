@@ -17,7 +17,7 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
     let mut need_spdif_pcm_resync = false;
 
     // Drain queued mpv events without blocking
-    for _ in 0..32 {
+    for _ in 0..256 {
         let ev_ptr = unsafe { (api.wait_event)(handle, 0.0) };
         if ev_ptr.is_null() {
             break;
@@ -410,7 +410,7 @@ fn get_str(api: &MpvApi, handle: *mut mpv_handle, name: &str) -> Option<String> 
     Some(out)
 }
 
-fn cstr_or_empty(ptr: *const i8) -> String {
+fn cstr_or_empty(ptr: *const c_char) -> String {
     if ptr.is_null() {
         String::new()
     } else {

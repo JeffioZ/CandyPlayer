@@ -39,7 +39,7 @@ fn smart_policy_hdr_dimming_center_boost_and_bit_perfect_bypass() {
         ChannelMode::Auto,
     );
     assert!(plan.should_dim_hdr_ui);
-    assert_eq!(plan.subtitle_color_hex, "#CDD2DA");
+    assert_eq!(plan.subtitle_color_hex, "#D4DAE2");
     assert!(plan.center_boost_downmix_active);
     assert!(plan.replaygain_active);
     assert!(

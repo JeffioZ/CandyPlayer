@@ -69,7 +69,7 @@ pub fn render_open_url_modal(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(14.5))
+                                    .text_size(px(14.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(tokens.fg_primary)
                                     .child(ctrl.i18n.tr("open_url_nas").to_string()),
@@ -103,7 +103,7 @@ pub fn render_open_url_modal(
                             })
                             .bg(tokens.control_fill)
                             .overflow_hidden()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .text_color(if has_text {
                                 tokens.fg_primary
                             } else {

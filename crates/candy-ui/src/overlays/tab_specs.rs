@@ -46,6 +46,50 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                     .gap(px(7.0))
                     .child(spec_kv("渲染内核", ctrl.engine.backend_name(), tokens))
                     .child(spec_kv("媒体文件", &ctrl.snapshot.filename, tokens))
+                    .children(ctrl.snapshot.media_path.as_ref().map(|p| {
+                        let reveal_path = p.clone();
+                        let display = crate::controller::middle_elide_path(
+                            &p.to_string_lossy(),
+                            34,
+                        );
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(tokens.fg_muted)
+                                    .child("文件位置"),
+                            )
+                            .child(
+                                div()
+                                    .id("specs-reveal-path-btn")
+                                    .max_w(px(270.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.0))
+                                    .text_color(tokens.accent_primary_hover)
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(tokens.accent_primary))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = this
+                                                .ctrl
+                                                .platform
+                                                .reveal_in_file_manager(&reveal_path);
+                                            this.ctrl.show_hud("已在文件夹中显示", None, false);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(display),
+                            )
+                    }))
                     .child(spec_kv(
                         "帧率 / 码率",
                         &format!(
@@ -85,16 +129,16 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                                 "specs-hw-toggle",
                                 hw_label,
                                 tokens,
-                                !ctrl.snapshot.hwdec_active,
+                                false,
                                 false,
                                 cx.listener(|this, _, _, cx| {
                                     this.ctrl.snapshot.hwdec_active =
                                         !this.ctrl.snapshot.hwdec_active;
                                     this.ctrl.apply_engine_smart_policy();
                                     let msg = if this.ctrl.snapshot.hwdec_active {
-                                        "已切换至零拷贝硬件解码"
+                                        "已切换为硬件解码"
                                     } else {
-                                        "已切换至多线程软件解码"
+                                        "已切换为软件解码"
                                     };
                                     this.ctrl.show_hud(msg, None, !this.ctrl.snapshot.hwdec_active);
                                     cx.notify();
@@ -104,16 +148,16 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                                 "specs-hdr-toggle",
                                 hdr_label,
                                 tokens,
-                                !ctrl.snapshot.hdr_passthrough_active,
+                                false,
                                 false,
                                 cx.listener(|this, _, _, cx| {
                                     this.ctrl.snapshot.hdr_passthrough_active =
                                         !this.ctrl.snapshot.hdr_passthrough_active;
                                     this.ctrl.apply_engine_smart_policy();
                                     let msg = if this.ctrl.snapshot.hdr_passthrough_active {
-                                        "已启用 HDR 原生直通"
+                                        "已切换为 HDR 直通"
                                     } else {
-                                        "已切换至 bt.2446a 感知色调映射"
+                                        "已切换为 SDR 色调映射"
                                     };
                                     this.ctrl.show_hud(msg, None, false);
                                     cx.notify();
@@ -123,13 +167,26 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(tokens.accent_ok)
-                            .child("0 Frame Drop"),
+                            .text_color(if ctrl.snapshot.dropped_frames == 0 {
+                                tokens.accent_ok
+                            } else {
+                                tokens.accent_hdr
+                            })
+                            .child(if ctrl.snapshot.dropped_frames == 0 {
+                                "0 丢帧".to_string()
+                            } else {
+                                format!("{} 丢帧", ctrl.snapshot.dropped_frames)
+                            }),
                     ),
             )
             .into_any_element()
     } else {
         // Locked identical 280px height so switching tabs never causes outer frame height jump!
+        let mi_text = if ctrl.cached_mediainfo_text.trim().is_empty() {
+            "暂无媒体规格信息".to_string()
+        } else {
+            ctrl.cached_mediainfo_text.clone()
+        };
         let scroll_box = with_vertical_scrollbar(
             "specs-mi-scrollbar",
             div()
@@ -137,9 +194,10 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 .size_full()
                 .p(px(10.0))
                 .pr(px(14.0))
+                .font_family(crate::theme::tokens::mono_font_family())
                 .text_size(px(11.0))
                 .text_color(tokens.fg_secondary)
-                .child(ctrl.cached_mediainfo_text.clone()),
+                .child(mi_text),
             &ctrl.scrolls.specs_mi,
             cx,
         );
@@ -215,7 +273,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(14.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(tokens.fg_primary)
                             .child(ctrl.i18n.tr("specs_title").to_string()),
@@ -267,7 +325,7 @@ fn spec_kv(
         .gap(px(10.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(tokens.fg_muted)
                 .child(k),
         )
@@ -275,7 +333,9 @@ fn spec_kv(
             div()
                 .max_w(px(270.0))
                 .overflow_hidden()
-                .text_size(px(11.5))
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.0))
                 .text_color(tokens.fg_primary)
                 .child(v.to_string()),
         )

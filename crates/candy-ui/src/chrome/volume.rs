@@ -4,13 +4,25 @@ use crate::app_shell::PlayerShell;
 use crate::components::motion::animate_popover_rise;
 use crate::components::svg_icon::{IconKind, render_icon};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgba,
+    AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, canvas, div,
+    px, rgba,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 
-fn compute_vertical_vol_pct(mouse_y: f32, win: &Window) -> u16 {
+fn compute_vertical_vol_pct(
+    mouse_y: f32,
+    bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+    win: &Window,
+) -> u16 {
+    if let Some(b) = bounds.get() {
+        let h = f32::from(b.size.height).max(1.0);
+        let bottom = f32::from(b.origin.y) + h;
+        let ratio = ((bottom - mouse_y) / h).clamp(0.0, 1.0);
+        return (ratio * 100.0).round() as u16;
+    }
     let win_h = f32::from(win.viewport_size().height).max(200.0);
-    // Rail bottom sits ~114px above window bottom, rail height = 96px
     let rail_bottom_y = win_h - 114.0;
     let rail_top_y = rail_bottom_y - 96.0;
     let ratio = ((rail_bottom_y - mouse_y) / (rail_bottom_y - rail_top_y)).clamp(0.0, 1.0);
@@ -56,18 +68,7 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                this.ctrl.snapshot.muted = !this.ctrl.snapshot.muted;
-                let m = this.ctrl.snapshot.muted;
-                let _ = this.ctrl.engine.set_muted(m);
-                this.ctrl.show_hud(
-                    if m {
-                        "静音".to_string()
-                    } else {
-                        format!("音量 {}%", this.ctrl.snapshot.volume_percent)
-                    },
-                    Some((this.ctrl.snapshot.volume_percent.min(100) as f32) / 100.0),
-                    false,
-                );
+                this.ctrl.toggle_mute();
                 cx.notify();
             }),
         )
@@ -139,7 +140,7 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
             }))
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(if muted {
                         tokens.fg_muted
@@ -154,11 +155,13 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
                         format!("{vol}%")
                     }),
             )
-            .child(
+            .child({
+                let capture_vol = Rc::clone(&ctrl.bounds_cache.volume_rail);
                 div()
                     .id("vertical-volume-rail")
                     .w(px(20.0))
                     .h(px(96.0))
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -167,22 +170,42 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, win, cx| {
                             cx.stop_propagation();
-                            let target = compute_vertical_vol_pct(f32::from(ev.position.y), win);
-                            let delta = i32::from(target) - i32::from(this.ctrl.snapshot.volume_percent);
+                            let target = compute_vertical_vol_pct(
+                                f32::from(ev.position.y),
+                                &this.ctrl.bounds_cache.volume_rail,
+                                win,
+                            );
+                            let delta =
+                                i32::from(target) - i32::from(this.ctrl.snapshot.volume_percent);
                             this.ctrl.adjust_volume(delta, false);
                             cx.notify();
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, win, cx| {
                         if ev.pressed_button == Some(MouseButton::Left) {
-                            let target = compute_vertical_vol_pct(f32::from(ev.position.y), win);
-                            let delta = i32::from(target) - i32::from(this.ctrl.snapshot.volume_percent);
+                            let target = compute_vertical_vol_pct(
+                                f32::from(ev.position.y),
+                                &this.ctrl.bounds_cache.volume_rail,
+                                win,
+                            );
+                            let delta =
+                                i32::from(target) - i32::from(this.ctrl.snapshot.volume_percent);
                             if delta != 0 {
                                 this.ctrl.adjust_volume(delta, false);
                                 cx.notify();
                             }
                         }
                     }))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                capture_vol.set(Some(bounds));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .child(
                         div()
                             .w(px(6.0))
@@ -200,8 +223,8 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
                                     .rounded(px(999.0))
                                     .bg(fill_color),
                             ),
-                    ),
-            );
+                    )
+            });
 
         // Seamless bottom hover-bridge (`pb(px(14.0))` at `bottom(px(30.0))`) so cursor never loses hover moving upward!
         let bridge = div()

@@ -1,13 +1,14 @@
-//! Horizontal & vertical continuous sliders with clickable track, glowing `12px` thumb, and step buttons.
+//! Horizontal continuous slider with 1px real-bounds GPUI dragging (`gpui::canvas`) and glowing `12px` thumb.
 
-use crate::theme::tokens::ThemeTokens;
+use crate::theme::tokens::{FONT_SM, FONT_XS, ThemeTokens};
 use gpui::{
-    AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, Styled, Window, div, px, rgba,
+    AnyElement, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, SharedString, Styled, Window, canvas, div, px, rgba,
 };
+use std::cell::Cell;
 use std::rc::Rc;
 
-/// Interactive 11-tick clickable horizontal slider track with `12x12` glowing Mineral Cobalt thumb (`proto/styles.css` `.tune-slider-row`).
+/// Interactive continuous horizontal slider with real painted bounds (`1px` drag precision, single element).
 pub fn clickable_slider_bar(
     id_prefix: &'static str,
     ratio: f32,
@@ -23,48 +24,57 @@ pub fn clickable_slider_bar(
         tokens.accent_primary
     };
     let cb = Rc::new(on_change_ratio);
+    let bounds_cell: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let capture_cell = Rc::clone(&bounds_cell);
+    let down_cell = Rc::clone(&bounds_cell);
+    let move_cell = Rc::clone(&bounds_cell);
+    let down_cb = Rc::clone(&cb);
+    let move_cb = Rc::clone(&cb);
 
-    let mut hit_segments = div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center();
+    let compute_ratio = |x: Pixels, cell: &Rc<Cell<Option<Bounds<Pixels>>>>| -> Option<f32> {
+        let b = cell.get()?;
+        let w = f32::from(b.size.width).max(1.0);
+        Some(((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0))
+    };
 
-    // 21 fine hit slices across the slider give instant single-click & scrub precision without needing async layout bounds!
-    for i in 0..=20 {
-        let r = i as f32 / 20.0;
-        let down_cb = Rc::clone(&cb);
-        let move_cb = Rc::clone(&cb);
-        let seg_id: ElementId = SharedString::from(format!("{id_prefix}-seg-{i}")).into();
-        hit_segments = hit_segments.child(
-            div()
-                .id(seg_id)
-                .flex_1()
-                .h_full()
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, win, cx| {
-                    cx.stop_propagation();
-                    down_cb(&r, win, cx);
-                })
-                .on_mouse_move(move |ev, win, cx| {
-                    if ev.pressed_button == Some(MouseButton::Left) {
-                        move_cb(&r, win, cx);
-                    }
-                }),
-        );
-    }
-
+    let track_id: ElementId = SharedString::from(format!("{id_prefix}-track")).into();
     let mut outer = div()
+        .id(track_id)
         .h(px(20.0))
         .relative()
         .flex()
-        .items_center();
+        .items_center()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
+            cx.stop_propagation();
+            if let Some(r) = compute_ratio(ev.position.x, &down_cell) {
+                down_cb(&r, win, cx);
+            }
+        })
+        .on_mouse_move(move |ev: &MouseMoveEvent, win, cx| {
+            if ev.pressed_button == Some(MouseButton::Left)
+                && let Some(r) = compute_ratio(ev.position.x, &move_cell)
+            {
+                move_cb(&r, win, cx);
+            }
+        });
+
     outer = match width_px {
         Some(w) => outer.w(px(w)),
         None => outer.flex_1(),
     };
 
     outer
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    capture_cell.set(Some(bounds));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
         .child(
             div()
                 .w_full()
@@ -90,13 +100,12 @@ pub fn clickable_slider_bar(
                 .rounded(px(999.0))
                 .bg(fill_color)
                 .border_1()
-                .border_color(rgba(0xffffff66)),
+                .border_color(tokens.border_osd),
         )
-        .child(hit_segments)
         .into_any_element()
 }
 
-/// Exact `.tune-slider-row` from `proto/styles.css` (`46px label | interactive range bar | 38px tabular value`).
+/// Exact `.tune-slider-row` (`46px label | continuous 1px slider | 40px right-aligned readout`).
 pub fn tune_slider_row(
     id_prefix: &'static str,
     label: &'static str,
@@ -106,6 +115,59 @@ pub fn tune_slider_row(
     tokens: ThemeTokens,
     on_change_ratio: impl Fn(&f32, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    tune_slider_row_with_reset(
+        id_prefix,
+        label,
+        ratio,
+        value_label,
+        amber_highlight,
+        tokens,
+        on_change_ratio,
+        None::<fn(&MouseDownEvent, &mut Window, &mut gpui::App)>,
+    )
+}
+
+/// `.tune-slider-row` with optional click-readout-to-reset when value is non-default (`amber_highlight`).
+#[allow(clippy::too_many_arguments)]
+pub fn tune_slider_row_with_reset(
+    id_prefix: &'static str,
+    label: &'static str,
+    ratio: f32,
+    value_label: String,
+    amber_highlight: bool,
+    tokens: ThemeTokens,
+    on_change_ratio: impl Fn(&f32, &mut Window, &mut gpui::App) + 'static,
+    on_reset: Option<impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static>,
+) -> AnyElement {
+    let readout_id: ElementId = SharedString::from(format!("{id_prefix}-reset")).into();
+    let mut readout = div()
+        .id(readout_id)
+        .w(px(44.0))
+        .h(px(20.0))
+        .px(px(4.0))
+        .rounded(px(5.0))
+        .flex()
+        .items_center()
+        .justify_end()
+        .text_size(px(FONT_XS))
+        .text_color(if amber_highlight {
+            tokens.accent_hdr
+        } else {
+            tokens.fg_secondary
+        })
+        .child(value_label);
+
+    if amber_highlight && let Some(reset_cb) = on_reset {
+        readout = readout
+            .bg(rgba(0xf0b44c1a))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(0xf0b44c33)))
+            .on_mouse_down(MouseButton::Left, move |ev, win, cx| {
+                cx.stop_propagation();
+                reset_cb(ev, win, cx);
+            });
+    }
+
     div()
         .w_full()
         .h(px(24.0))
@@ -115,7 +177,7 @@ pub fn tune_slider_row(
         .child(
             div()
                 .w(px(46.0))
-                .text_size(px(12.0))
+                .text_size(px(FONT_SM))
                 .text_color(tokens.fg_secondary)
                 .child(label),
         )
@@ -127,119 +189,6 @@ pub fn tune_slider_row(
             tokens,
             on_change_ratio,
         ))
-        .child(
-            div()
-                .w(px(40.0))
-                .text_right()
-                .text_size(px(11.5))
-                .text_color(if amber_highlight {
-                    tokens.accent_hdr
-                } else {
-                    tokens.fg_secondary
-                })
-                .child(value_label),
-        )
-        .into_any_element()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn stepped_slider_row(
-    id_prefix: &'static str,
-    label: &'static str,
-    ratio: f32,
-    value_label: String,
-    amber_highlight: bool,
-    tokens: ThemeTokens,
-    on_dec: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
-    on_inc: impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let clamped = ratio.clamp(0.0, 1.0);
-    let fill_color = if amber_highlight {
-        tokens.accent_hdr
-    } else {
-        tokens.accent_primary
-    };
-    let dec_id: ElementId = SharedString::from(format!("{id_prefix}-dec")).into();
-    let inc_id: ElementId = SharedString::from(format!("{id_prefix}-inc")).into();
-
-    div()
-        .w_full()
-        .h(px(28.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
-                .w(px(52.0))
-                .text_size(px(12.0))
-                .text_color(tokens.fg_secondary)
-                .child(label),
-        )
-        .child(
-            div()
-                .id(dec_id)
-                .w(px(22.0))
-                .h(px(22.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(tokens.border_control)
-                .bg(tokens.control_fill)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(12.0))
-                .text_color(tokens.fg_primary)
-                .cursor_pointer()
-                .hover(|s| s.bg(tokens.control_hover))
-                .on_mouse_down(MouseButton::Left, on_dec)
-                .child("−"),
-        )
-        .child(
-            div()
-                .flex_1()
-                .h(px(4.0))
-                .rounded(px(999.0))
-                .bg(rgba(0xc7daff2e))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(clamped))
-                        .rounded(px(999.0))
-                        .bg(fill_color),
-                ),
-        )
-        .child(
-            div()
-                .id(inc_id)
-                .w(px(22.0))
-                .h(px(22.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(tokens.border_control)
-                .bg(tokens.control_fill)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(12.0))
-                .text_color(tokens.fg_primary)
-                .cursor_pointer()
-                .hover(|s| s.bg(tokens.control_hover))
-                .on_mouse_down(MouseButton::Left, on_inc)
-                .child("+"),
-        )
-        .child(
-            div()
-                .w(px(46.0))
-                .text_right()
-                .text_size(px(11.5))
-                .text_color(if amber_highlight {
-                    tokens.accent_hdr
-                } else {
-                    tokens.fg_secondary
-                })
-                .child(value_label),
-        )
+        .child(readout)
         .into_any_element()
 }

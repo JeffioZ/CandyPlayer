@@ -7,12 +7,44 @@ use crate::chrome::volume::render_volume_slot;
 use crate::components::button::icon_button;
 use crate::components::motion::elevated_popover_shadow;
 use crate::components::svg_icon::{IconKind, render_icon};
-use crate::controller::ActivePopover;
+use crate::controller::{ActivePopover, ActiveTooltip};
+use crate::theme::tokens::{FONT_XS, RADIUS_MODAL, RADIUS_SM};
 use candy_core::state::MediaKind;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, px, rgba,
 };
+
+fn with_tip(
+    id: &'static str,
+    label: String,
+    shortcut: Option<&'static str>,
+    child: AnyElement,
+    cx: &mut Context<PlayerShell>,
+) -> AnyElement {
+    let sc = shortcut.map(str::to_string);
+    div()
+        .id(gpui::SharedString::from(format!("tip-wrap-{id}")))
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered {
+                this.ctrl.hovered_tooltip = Some(ActiveTooltip {
+                    label: label.clone(),
+                    shortcut: sc.clone(),
+                    anchor_id: id,
+                });
+            } else if this
+                .ctrl
+                .hovered_tooltip
+                .as_ref()
+                .is_some_and(|t| t.anchor_id == id)
+            {
+                this.ctrl.hovered_tooltip = None;
+            }
+            cx.notify();
+        }))
+        .child(child)
+        .into_any_element()
+}
 
 pub fn render_control_bar(
     shell: &PlayerShell,
@@ -50,7 +82,7 @@ pub fn render_control_bar(
     } else {
         primary_play = primary_play
             .cursor_pointer()
-            .hover(|s| s.bg(rgba(0xffffffff)))
+            .hover(|s| s.bg(tokens.accent_primary_hover))
             .active(|s| s.bg(tokens.accent_primary_active))
             .on_mouse_down(
                 MouseButton::Left,
@@ -62,59 +94,112 @@ pub fn render_control_bar(
             );
     }
 
+    let tip_prev = ctrl.i18n.tr("tip_prev").to_string();
+    let tip_next = ctrl.i18n.tr("tip_next").to_string();
+    let tip_speed = ctrl.i18n.tr("tip_speed").to_string();
+    let tip_video = ctrl.i18n.tr("video_tune").to_string();
+    let tip_audio = ctrl.i18n.tr("audio_tracks").to_string();
+    let tip_sub = if is_audio {
+        ctrl.i18n.tr("lyrics_panel").to_string()
+    } else {
+        ctrl.i18n.tr("sub_tracks").to_string()
+    };
+    let tip_playlist = ctrl.i18n.tr("playlist").to_string();
+    let tip_tools = ctrl.i18n.tr("tools_more").to_string();
+    let tip_fs = if ctrl.is_fullscreen {
+        ctrl.i18n.tr("exit_fullscreen").to_string()
+    } else {
+        ctrl.i18n.tr("fullscreen").to_string()
+    };
+
     let left_cluster = div()
         .flex()
         .items_center()
         .gap(px(4.0))
-        .child(icon_button(
+        .child(with_tip(
             "ctrl-prev-btn",
-            IconKind::Prev,
-            30.0,
-            14.0,
-            tokens,
-            false,
-            is_empty,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                if !this.ctrl.playlist_items.is_empty() {
-                    this.ctrl.step_playlist(-1);
-                } else {
-                    this.ctrl.show_hud("播放列表中暂无上一项", None, false);
-                }
-                cx.notify();
-            }),
+            tip_prev,
+            Some("PgUp"),
+            icon_button(
+                "ctrl-prev-btn",
+                IconKind::Prev,
+                32.0,
+                14.5,
+                tokens,
+                false,
+                is_empty,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.ctrl.playlist_items.is_empty() {
+                        this.ctrl.step_playlist(-1);
+                    } else {
+                        this.ctrl.show_hud("播放列表中暂无上一项", None, false);
+                    }
+                    cx.notify();
+                }),
+            ),
+            cx,
         ))
         .child(primary_play)
-        .child(icon_button(
+        .child(with_tip(
             "ctrl-next-btn",
-            IconKind::Next,
-            30.0,
-            14.0,
-            tokens,
-            false,
-            is_empty,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                if !this.ctrl.playlist_items.is_empty() {
-                    this.ctrl.step_playlist(1);
-                } else {
-                    this.ctrl.show_hud("播放列表中暂无下一项", None, false);
-                }
-                cx.notify();
-            }),
+            tip_next,
+            Some("PgDn"),
+            icon_button(
+                "ctrl-next-btn",
+                IconKind::Next,
+                32.0,
+                14.5,
+                tokens,
+                false,
+                is_empty,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.ctrl.playlist_items.is_empty() {
+                        this.ctrl.step_playlist(1);
+                    } else {
+                        this.ctrl.show_hud("播放列表中暂无下一项", None, false);
+                    }
+                    cx.notify();
+                }),
+            ),
+            cx,
         ))
+        .children((!is_mini).then(|| {
+            with_tip(
+                "ctrl-stop-btn",
+                "停止播放".to_string(),
+                None,
+                icon_button(
+                    "ctrl-stop-btn",
+                    IconKind::Stop,
+                    30.0,
+                    12.5,
+                    tokens,
+                    false,
+                    is_empty,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.ctrl.stop_playback();
+                        cx.notify();
+                    }),
+                ),
+                cx,
+            )
+        }))
         .child(v_divider(tokens))
         .child(render_volume_slot(shell, cx));
 
     let active_pop = ctrl.active_popover;
-    let speed_disabled = is_empty || is_audio;
+    // Allow speed control in Audio mode as well (podcasts, audiobooks, language study).
+    let speed_disabled = is_empty;
     let speed_label = format!(
         "{:.1}x",
         ctrl.snapshot.hold_speed.unwrap_or(ctrl.snapshot.speed)
     );
     let mut speed_btn = div()
         .id("ctrl-speed-btn")
-        .h(px(30.0))
+        .h(px(32.0))
         .px(px(9.0))
         .rounded(px(8.0))
         .bg(if active_pop == Some(ActivePopover::Speed) {
@@ -150,22 +235,34 @@ pub fn render_control_bar(
             );
     }
 
-    let mut right_cluster = div().flex().items_center().gap(px(4.0)).child(speed_btn);
+    let mut right_cluster = div().flex().items_center().gap(px(4.0)).child(with_tip(
+        "ctrl-speed-btn",
+        tip_speed,
+        Some("C / X"),
+        speed_btn.into_any_element(),
+        cx,
+    ));
 
     if !is_mini {
-        right_cluster = right_cluster.child(icon_button(
+        right_cluster = right_cluster.child(with_tip(
             "ctrl-video-btn",
-            IconKind::Sliders,
-            32.0,
-            16.0,
-            tokens,
-            active_pop == Some(ActivePopover::Video),
-            is_empty || is_audio,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.ctrl.toggle_popover(ActivePopover::Video);
-                cx.notify();
-            }),
+            tip_video,
+            Some("Q"),
+            icon_button(
+                "ctrl-video-btn",
+                IconKind::Sliders,
+                32.0,
+                16.0,
+                tokens,
+                active_pop == Some(ActivePopover::Video),
+                is_empty || is_audio,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.toggle_popover(ActivePopover::Video);
+                    cx.notify();
+                }),
+            ),
+            cx,
         ));
 
         // 1:1 with `proto/app.js` `syncTrackShortBadges`: show short badge only when `!isEmpty && tracks.len() >= 2`
@@ -179,18 +276,24 @@ pub fn render_control_bar(
                     .map(|t| t.short_tag.clone())
             })
             .flatten();
-        right_cluster = right_cluster.child(tagged_icon_btn(
+        right_cluster = right_cluster.child(with_tip(
             "ctrl-audio-btn",
-            IconKind::Waveform,
-            audio_tag,
-            active_pop == Some(ActivePopover::Audio),
-            is_empty,
-            tokens,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.ctrl.toggle_popover(ActivePopover::Audio);
-                cx.notify();
-            }),
+            tip_audio,
+            Some("Alt+A"),
+            tagged_icon_btn(
+                "ctrl-audio-btn",
+                IconKind::Waveform,
+                audio_tag,
+                active_pop == Some(ActivePopover::Audio),
+                is_empty,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.toggle_popover(ActivePopover::Audio);
+                    cx.notify();
+                }),
+            ),
+            cx,
         ));
 
         let sub_icon = if is_audio {
@@ -211,41 +314,37 @@ pub fn render_control_bar(
         } else {
             None
         };
-        right_cluster = right_cluster.child(tagged_icon_btn(
+        right_cluster = right_cluster.child(with_tip(
             "ctrl-sub-btn",
-            sub_icon,
-            sub_tag,
-            active_pop == Some(ActivePopover::Subtitle),
-            is_empty,
-            tokens,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.ctrl.toggle_popover(ActivePopover::Subtitle);
-                cx.notify();
-            }),
+            tip_sub,
+            Some("Alt+H"),
+            tagged_icon_btn(
+                "ctrl-sub-btn",
+                sub_icon,
+                sub_tag,
+                active_pop == Some(ActivePopover::Subtitle),
+                is_empty,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.toggle_popover(ActivePopover::Subtitle);
+                    cx.notify();
+                }),
+            ),
+            cx,
         ));
 
         right_cluster = right_cluster.child(v_divider(tokens));
     }
 
-    right_cluster = right_cluster.child(icon_button(
-        "ctrl-tools-btn",
-        IconKind::MoreDots,
-        32.0,
-        16.0,
-        tokens,
-        active_pop == Some(ActivePopover::Tools),
-        is_empty,
-        cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            this.ctrl.toggle_popover(ActivePopover::Tools);
-            cx.notify();
-        }),
-    ));
-
+    // Stage & Queue cluster (Settings moved to Titlebar to avoid Fullscreen misclicks & balance bar):
+    // [Playlist] [More Tools] [Fullscreen]
     if !is_mini {
-        right_cluster = right_cluster
-            .child(icon_button(
+        right_cluster = right_cluster.child(with_tip(
+            "ctrl-playlist-btn",
+            tip_playlist,
+            Some("L"),
+            icon_button(
                 "ctrl-playlist-btn",
                 IconKind::Playlist,
                 32.0,
@@ -258,37 +357,52 @@ pub fn render_control_bar(
                     this.ctrl.toggle_popover(ActivePopover::Playlist);
                     cx.notify();
                 }),
-            ))
-            .child(icon_button(
-                "ctrl-settings-btn",
-                IconKind::Settings,
+            ),
+            cx,
+        ));
+    }
+
+    right_cluster = right_cluster
+        .child(with_tip(
+            "ctrl-tools-btn",
+            tip_tools,
+            None,
+            icon_button(
+                "ctrl-tools-btn",
+                IconKind::MoreDots,
                 32.0,
                 16.0,
                 tokens,
-                active_pop == Some(ActivePopover::Settings),
-                false,
+                active_pop == Some(ActivePopover::Tools),
+                is_empty,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    this.ctrl.toggle_popover(ActivePopover::Settings);
+                    this.ctrl.toggle_popover(ActivePopover::Tools);
                     cx.notify();
                 }),
-            ));
-    }
-
-    right_cluster = right_cluster.child(icon_button(
-        "ctrl-fullscreen-btn",
-        IconKind::Fullscreen,
-        32.0,
-        16.0,
-        tokens,
-        ctrl.is_fullscreen,
-        false,
-        cx.listener(|this, _, win, cx| {
-            cx.stop_propagation();
-            this.toggle_host_fullscreen(win);
-            cx.notify();
-        }),
-    ));
+            ),
+            cx,
+        ))
+        .child(with_tip(
+            "ctrl-fullscreen-btn",
+            tip_fs,
+            Some("Enter"),
+            icon_button(
+                "ctrl-fullscreen-btn",
+                IconKind::Fullscreen,
+                32.0,
+                16.0,
+                tokens,
+                ctrl.is_fullscreen,
+                false,
+                cx.listener(|this, _, win, cx| {
+                    cx.stop_propagation();
+                    this.toggle_host_fullscreen(win);
+                    cx.notify();
+                }),
+            ),
+            cx,
+        ));
 
     div()
         .w_full()
@@ -303,7 +417,7 @@ pub fn render_control_bar(
                 .max_w(px(800.0))
                 .px(px(14.0))
                 .py(px(8.0))
-                .rounded(px(16.0))
+                .rounded(px(RADIUS_MODAL))
                 .border_1()
                 .border_color(tokens.border_glass)
                 .bg(tokens.l1_chrome)
@@ -354,7 +468,7 @@ fn tagged_icon_btn(
         .id(id)
         .h(px(32.0))
         .px(px(8.0))
-        .rounded(px(8.0))
+        .rounded(px(RADIUS_SM))
         .bg(if is_active {
             tokens.pin_active_bg
         } else {
@@ -368,7 +482,7 @@ fn tagged_icon_btn(
     if let Some(tag) = short_tag {
         el = el.child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(FONT_XS))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(tokens.fg_secondary)
                 .child(tag),

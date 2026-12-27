@@ -64,6 +64,13 @@ pub fn render_contact_sheet_modal(
             .flex()
             .items_center()
             .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.close_active_popover();
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .id("contact-sheet-modal")
@@ -85,10 +92,10 @@ pub fn render_contact_sheet_modal(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(14.5))
+                                    .text_size(px(14.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(tokens.fg_primary)
-                                    .child("保存缩略图（自动跳过纯黑帧 Y_avg > 18）"),
+                                    .child("保存缩略图（自动跳过黑屏帧）"),
                             )
                             .child(
                                 div()
@@ -105,17 +112,29 @@ pub fn render_contact_sheet_modal(
                                             cx.notify();
                                         }),
                                     ))
-                                    .child(toggle_switch(
-                                        "cs-header-sw",
-                                        ctrl.contact_sheet_header,
-                                        false,
-                                        tokens,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.ctrl.contact_sheet_header =
-                                                !this.ctrl.contact_sheet_header;
-                                            cx.notify();
-                                        }),
-                                    ))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(tokens.fg_secondary)
+                                                    .child("信息头"),
+                                            )
+                                            .child(toggle_switch(
+                                                "cs-header-sw",
+                                                ctrl.contact_sheet_header,
+                                                false,
+                                                tokens,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.ctrl.contact_sheet_header =
+                                                        !this.ctrl.contact_sheet_header;
+                                                    cx.notify();
+                                                }),
+                                            )),
+                                    )
                                     .child(icon_button(
                                         "cs-close-btn",
                                         IconKind::Close,

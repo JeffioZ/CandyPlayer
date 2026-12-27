@@ -75,11 +75,18 @@ impl QuickSearchIndex {
             }
 
             // Substring fallback for mid-token CJK / punctuation matches (e.g. "E02", "Atmos")
-            let like = format!("%{trimmed}%");
+            let escaped = trimmed
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let like = format!("%{escaped}%");
             let mut stmt = conn.prepare(
                 "SELECT path, title, artist, album, format_tags, origin_label
                  FROM media_fts
-                 WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR format_tags LIKE ?1
+                 WHERE title LIKE ?1 ESCAPE '\\'
+                    OR artist LIKE ?1 ESCAPE '\\'
+                    OR album LIKE ?1 ESCAPE '\\'
+                    OR format_tags LIKE ?1 ESCAPE '\\'
                  LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![like, limit as i64], map_hit_row)?;

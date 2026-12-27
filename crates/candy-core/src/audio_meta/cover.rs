@@ -19,17 +19,13 @@ const SIBLING_COVER_STEMS: &[&str] = &["cover", "folder", "album", "front", "art
 const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 
 pub fn resolve_album_cover(audio_path: &Path, cache: Option<&DiskLruCache>) -> CoverSource {
-    // 1. Check LRU cache first if available
+    // 1. Check LRU cache first if available (direct cache hit without re-parsing audio!)
     if let Some(lru) = cache {
         let key = DiskLruCache::make_key("cover", audio_path, "art.img");
-        if lru.get(&key).is_some() {
-            // Re-put or return direct cache path
-            let cached_file = extract_embedded_cover_bytes(audio_path)
-                .and_then(|bytes| lru.put(&key, &bytes).ok());
-            if let Some(p) = cached_file {
-                return CoverSource::CachedImage(p);
-            }
-        } else if let Some(bytes) = extract_embedded_cover_bytes(audio_path)
+        if let Some(cached_path) = lru.get_path(&key) {
+            return CoverSource::CachedImage(cached_path);
+        }
+        if let Some(bytes) = extract_embedded_cover_bytes(audio_path)
             && let Ok(p) = lru.put(&key, &bytes)
         {
             return CoverSource::CachedImage(p);

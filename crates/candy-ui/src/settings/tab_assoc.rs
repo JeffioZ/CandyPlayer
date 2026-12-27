@@ -112,6 +112,42 @@ pub fn render_tab_assoc(
                 ),
                 tokens,
             ),
+            settings_row_with_hint(
+                "添加到系统右键菜单",
+                "在资源管理器右键文件或文件夹时显示「使用 CandyPlayer 播放」（当前用户生效，无需管理员权限）",
+                toggle_switch(
+                    "assoc-explorer-ctx",
+                    assoc.explorer_context_menu,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        let next = !this.ctrl.settings.associations.explorer_context_menu;
+                        match this.ctrl.platform.set_explorer_context_menu(next) {
+                            Ok(()) => {
+                                this.ctrl.settings.associations.explorer_context_menu = next;
+                                let _ = this
+                                    .ctrl
+                                    .settings
+                                    .save_atomic(&this.ctrl.paths.config_toml);
+                                this.ctrl.show_hud(
+                                    if next {
+                                        "已添加到系统右键菜单"
+                                    } else {
+                                        "已从系统右键菜单移除"
+                                    },
+                                    None,
+                                    false,
+                                );
+                            }
+                            Err(e) => {
+                                this.ctrl.show_hud(format!("操作失败：{e}"), None, true);
+                            }
+                        }
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
             settings_row(
                 "应用文件关联",
                 false,
@@ -133,7 +169,7 @@ pub fn render_tab_assoc(
                         "assoc-apply-btn",
                         "应用关联",
                         tokens,
-                        false,
+                        total_selected == 0,
                         cx.listener(|this, _, _, cx| {
                             let exts = this.ctrl.settings.associations.selected_extensions.clone();
                             match this.ctrl.platform.apply_file_associations(&exts) {
@@ -209,7 +245,7 @@ pub fn render_tab_assoc(
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(13.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(tokens.fg_primary)
                                     .child(cat.label_zh()),
@@ -245,7 +281,7 @@ pub fn render_tab_assoc(
                     .border_color(if selected {
                         tokens.accent_primary
                     } else {
-                        rgba(0xc7daff38)
+                        tokens.border_glass
                     })
                     .bg(if selected {
                         tokens.accent_primary
@@ -271,12 +307,12 @@ pub fn render_tab_assoc(
                         .border_color(if selected {
                             tokens.selected_row_border
                         } else {
-                            rgba(0xc7daff14)
+                            tokens.border_subtle
                         })
                         .bg(if selected {
-                            rgba(0x6fa0ff1a)
+                            tokens.selected_row_bg
                         } else {
-                            rgba(0xffffff06)
+                            tokens.pill_track
                         })
                         .text_size(px(11.0))
                         .text_color(if selected {

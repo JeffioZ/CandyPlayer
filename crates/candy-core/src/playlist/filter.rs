@@ -20,10 +20,19 @@ pub enum PlaylistOriginFilter {
     NasOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PlaylistWatchFilter {
+    #[default]
+    All,
+    Unwatched,
+    Watched,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaylistFilterSpec {
     pub media_type: PlaylistTypeFilter,
     pub origin: PlaylistOriginFilter,
+    pub watch_status: PlaylistWatchFilter,
     pub query: String,
 }
 
@@ -31,10 +40,25 @@ impl PlaylistFilterSpec {
     pub fn is_default(&self) -> bool {
         self.media_type == PlaylistTypeFilter::All
             && self.origin == PlaylistOriginFilter::All
+            && self.watch_status == PlaylistWatchFilter::All
             && self.query.trim().is_empty()
     }
 
     pub fn matches(&self, item: &PlaylistItem) -> bool {
+        self.matches_with_watched(item, None)
+    }
+
+    pub fn matches_with_watched(&self, item: &PlaylistItem, watched: Option<bool>) -> bool {
+        if let Some(is_watched) = watched {
+            let watch_ok = match self.watch_status {
+                PlaylistWatchFilter::All => true,
+                PlaylistWatchFilter::Unwatched => !is_watched,
+                PlaylistWatchFilter::Watched => is_watched,
+            };
+            if !watch_ok {
+                return false;
+            }
+        }
         let type_ok = match self.media_type {
             PlaylistTypeFilter::All => true,
             PlaylistTypeFilter::VideoOnly => {
@@ -71,5 +95,16 @@ impl PlaylistFilterSpec {
 
     pub fn filter_items<'a>(&self, items: &'a [PlaylistItem]) -> Vec<&'a PlaylistItem> {
         items.iter().filter(|i| self.matches(i)).collect()
+    }
+
+    pub fn filter_items_with_watched<'a>(
+        &self,
+        items: &'a [PlaylistItem],
+        watched_paths: &std::collections::HashSet<String>,
+    ) -> Vec<&'a PlaylistItem> {
+        items
+            .iter()
+            .filter(|i| self.matches_with_watched(i, Some(watched_paths.contains(&i.path))))
+            .collect()
     }
 }

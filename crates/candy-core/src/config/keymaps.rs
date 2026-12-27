@@ -121,10 +121,21 @@ pub struct KeymapTable {
 
 impl KeymapTable {
     pub fn load_or_default(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        match toml::from_str(&raw) {
+            Ok(t) => t,
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to parse keymaps ({}): {err}; backing up corrupt file",
+                    path.display()
+                );
+                let bak = path.with_extension("toml.bak");
+                let _ = fs::copy(path, bak);
+                Self::default()
+            }
+        }
     }
 
     pub fn save_atomic(&self, path: &Path) -> Result<()> {
@@ -135,9 +146,17 @@ impl KeymapTable {
     /// Resolve effective bindings in canonical order with collision-free base inheritance for VLC.
     pub fn resolve_all(&self, preset: KeymapPreset) -> Vec<(ShortcutSpec, String)> {
         let mut occupied: Vec<String> = Vec::with_capacity(SHORTCUT_ACTIONS.len());
+        for custom in self.custom_overrides.values() {
+            let norm = normalize_chord(custom);
+            if !norm.is_empty() {
+                occupied.push(norm);
+            }
+        }
         if preset == KeymapPreset::Vlc {
             for spec in SHORTCUT_ACTIONS {
-                if let Some(vlc_key) = spec.vlc_override {
+                if !self.custom_overrides.contains_key(spec.id)
+                    && let Some(vlc_key) = spec.vlc_override
+                {
                     occupied.push(normalize_chord(vlc_key));
                 }
             }
@@ -197,16 +216,79 @@ impl KeymapTable {
             .insert(action_id.to_string(), chord.into());
     }
 
+    /// Resolve a pressed normalized chord into its bound `ShortcutAction` under `preset`.
+    pub fn lookup_action(&self, preset: KeymapPreset, chord: &str) -> Option<ShortcutAction> {
+        let norm = normalize_chord(chord);
+        if norm.is_empty() {
+            return None;
+        }
+        self.resolve_all(preset)
+            .into_iter()
+            .find(|(_, bound)| normalize_chord(bound) == norm)
+            .map(|(spec, _)| spec.action)
+    }
+
+    pub fn unbind_custom(&mut self, action_id: &str) {
+        self.custom_overrides.insert(action_id.to_string(), String::new());
+    }
+
     pub fn reset_all(&mut self) {
         self.custom_overrides.clear();
     }
 }
 
 pub fn normalize_chord(chord: &str) -> String {
-    chord
+    let cleaned = chord
         .trim()
-        .replace("⌘", "Cmd")
-        .replace("⌥", "Alt")
-        .replace("⇧", "Shift")
-        .to_ascii_lowercase()
+        .replace('⌘', "Cmd")
+        .replace('⌥', "Alt")
+        .replace('⇧', "Shift");
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    // Preserve literal "+" key binding (e.g. VLC SpeedUp "+")
+    if cleaned == "+" {
+        return "+".to_string();
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut cmd = false;
+    let mut key = String::new();
+    for raw_part in cleaned.split('+') {
+        let part = raw_part.trim().to_ascii_lowercase();
+        match part.as_str() {
+            "" => {
+                if key.is_empty() {
+                    key = "+".to_string();
+                }
+            }
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" => alt = true,
+            "shift" => shift = true,
+            "cmd" | "super" | "meta" | "platform" => cmd = true,
+            "return" => key = "enter".to_string(),
+            "esc" => key = "escape".to_string(),
+            "spacebar" | " " => key = "space".to_string(),
+            other => key = other.to_string(),
+        }
+    }
+    if key.is_empty() {
+        return String::new();
+    }
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if ctrl {
+        parts.push("ctrl");
+    }
+    if cmd {
+        parts.push("cmd");
+    }
+    if alt {
+        parts.push("alt");
+    }
+    if shift {
+        parts.push("shift");
+    }
+    parts.push(&key);
+    parts.join("+")
 }

@@ -18,7 +18,7 @@ pub fn render_titlebar(
     let tokens = ctrl.tokens();
     let is_empty = ctrl.snapshot.media_kind == MediaKind::Empty;
     let is_mini_width = win_width < 640.0;
-    let battery = ctrl.platform.read_battery_status();
+    let battery = &ctrl.cached_battery;
     let loading_centered = ctrl.snapshot.is_loading;
 
     let title_text = if is_empty {
@@ -32,6 +32,24 @@ pub fn render_titlebar(
         .items_center()
         .gap(px(6.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    if ctrl.is_fullscreen && !ctrl.cached_clock_hhmm.is_empty() {
+        right = right.child(
+            div()
+                .h(px(24.0))
+                .px(px(8.0))
+                .rounded(px(999.0))
+                .border_1()
+                .border_color(tokens.border_subtle)
+                .bg(tokens.control_fill)
+                .flex()
+                .items_center()
+                .text_size(px(11.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(tokens.fg_secondary)
+                .child(ctrl.cached_clock_hhmm.clone()),
+        );
+    }
 
     if ctrl.is_fullscreen && battery.has_battery {
         let bat_color = if battery.is_charging {
@@ -108,7 +126,7 @@ pub fn render_titlebar(
                 }))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(tokens.fg_primary)
                         .child(anchor_label),
@@ -117,32 +135,55 @@ pub fn render_titlebar(
     }
 
     let pinned = ctrl.is_pinned();
-    right = right.child(pin_toggle_icon_btn(
-        "titlebar-pin-btn",
-        pinned,
-        tokens,
-        cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            this.ctrl.settings.general.pin_mode = if this.ctrl.is_pinned() {
-                PinMode::Off
-            } else {
-                PinMode::Always
-            };
-            this.sync_host_pin_state();
-            let msg = if this.ctrl.is_pinned() {
-                "窗口已置顶"
-            } else {
-                "已取消窗口置顶"
-            };
-            this.ctrl.show_hud(msg, None, false);
-            let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-            cx.notify();
-        }),
-    ));
+    right = right
+        .child(pin_toggle_icon_btn(
+            "titlebar-pin-btn",
+            pinned,
+            tokens,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.ctrl.settings.general.pin_mode = if this.ctrl.is_pinned() {
+                    PinMode::Off
+                } else {
+                    PinMode::Always
+                };
+                this.sync_host_pin_state();
+                let msg = if this.ctrl.is_pinned() {
+                    "窗口已置顶"
+                } else {
+                    "已取消窗口置顶"
+                };
+                this.ctrl.show_hud(msg, None, false);
+                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                cx.notify();
+            }),
+        ))
+        .child(icon_button(
+            "titlebar-settings-btn",
+            IconKind::Settings,
+            30.0,
+            14.5,
+            tokens,
+            ctrl.active_popover == Some(crate::controller::ActivePopover::Settings),
+            false,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.ctrl
+                    .toggle_popover(crate::controller::ActivePopover::Settings);
+                cx.notify();
+            }),
+        ));
 
     #[cfg(target_os = "windows")]
     {
         right = right
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h(px(14.0))
+                    .mx(px(2.0))
+                    .bg(tokens.border_glass),
+            )
             .child(icon_button(
                 "win-min-btn",
                 IconKind::Minimize,
@@ -217,7 +258,11 @@ pub fn render_titlebar(
         )
         .child(
             div()
+                .flex_1()
                 .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .pr(px(12.0))
                 .text_size(px(13.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(tokens.fg_primary)

@@ -39,7 +39,11 @@ pub fn export_m3u8(entries: &[ImportedEntry]) -> String {
     let mut out = String::from("#EXTM3U\n");
     for item in entries {
         let dur = item.duration_sec.map(|d| d.round() as i64).unwrap_or(-1);
-        let title = item.title.as_deref().unwrap_or(&item.path_or_url);
+        let title = item
+            .title
+            .as_deref()
+            .unwrap_or(&item.path_or_url)
+            .replace(['\r', '\n'], " ");
         out.push_str(&format!("#EXTINF:{dur},{title}\n{}\n", item.path_or_url));
     }
     out
@@ -81,15 +85,52 @@ fn resolve_entry_path(raw: &str, base_dir: &Path) -> String {
     if trimmed.contains("://") && !trimmed.starts_with("file://") {
         return trimmed.to_string();
     }
-    let cleaned = trimmed
-        .strip_prefix("file:///")
-        .or_else(|| trimmed.strip_prefix("file://"))
-        .unwrap_or(trimmed);
-    let p = PathBuf::from(cleaned);
+    let cleaned = if let Some(rest) = trimmed.strip_prefix("file:///") {
+        let decoded = percent_decode(rest);
+        // On Windows `file:///C:/foo` -> `C:/foo`; on Unix `file:///Users/foo` -> `/Users/foo`.
+        if decoded.as_bytes().get(1) == Some(&b':') {
+            decoded
+        } else {
+            format!("/{decoded}")
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        percent_decode(rest)
+    } else {
+        trimmed.to_string()
+    };
+    let p = PathBuf::from(&cleaned);
     if p.is_absolute() {
         p.to_string_lossy().into_owned()
     } else {
         base_dir.join(p).to_string_lossy().into_owned()
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -177,13 +218,18 @@ fn parse_xspf(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                current_tag = e.local_name().as_ref().to_ascii_lowercase();
+                let name = e.local_name().as_ref().to_ascii_lowercase();
+                if name == "track" {
+                    loc = None;
+                    title = None;
+                }
+                current_tag = name;
             }
             Ok(Event::Text(t)) => {
-                let val = t.as_ref().to_string();
+                let val = xml_unescape(t.as_ref());
                 if current_tag == "location" {
                     loc = Some(resolve_entry_path(&val, base_dir));
-                } else if current_tag == "title" && loc.is_some() {
+                } else if current_tag == "title" {
                     title = Some(val);
                 }
             }
@@ -264,4 +310,12 @@ fn xml_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }

@@ -40,7 +40,7 @@ pub fn render_sub_popover(
         return Some(render_audio_lyrics_popover(shell, win_w, anim_id, is_closing, cx));
     }
 
-    let left_px = compute_control_popover_left(win_w, 372.0, 187.0);
+    let left_px = compute_control_popover_left(win_w, 372.0, 151.0);
     let max_body_h = (win_h - 210.0).clamp(160.0, 380.0);
     let tune_tab = ctrl.sub_popover_tune_tab;
     let active_kind = ctrl
@@ -91,7 +91,7 @@ pub fn render_sub_popover(
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .text_color(tokens.fg_primary)
                             .child("关闭字幕"),
                     ),
@@ -139,7 +139,7 @@ pub fn render_sub_popover(
                         div()
                             .flex_1()
                             .overflow_hidden()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .text_color(tokens.fg_primary)
                             .child(trk.title.clone()),
                     )
@@ -263,6 +263,14 @@ pub fn render_sub_popover(
                     cx.notify();
                 }),
             ))
-            .child(body),
+            .child(
+                div()
+                    .w_full()
+                    .h(px(max_body_h.clamp(220.0, 320.0)))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            ),
     ))
 }

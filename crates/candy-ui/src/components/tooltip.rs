@@ -1,6 +1,6 @@
 //! Mac-style unified cinema tooltip (`Label` + `<kbd>` shortcut pill) & subtle `?` help badge.
 
-use crate::theme::tokens::ThemeTokens;
+use crate::theme::tokens::{FONT_SM, FONT_XS, RADIUS_SM, ThemeTokens};
 use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px, rgba};
 
 pub fn tooltip_pill(
@@ -11,14 +11,14 @@ pub fn tooltip_pill(
     let mut row = div()
         .px(px(10.0))
         .py(px(5.0))
-        .rounded(px(8.0))
+        .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(tokens.border_modal)
         .bg(tokens.l3_modal)
         .flex()
         .items_center()
         .gap(px(7.0))
-        .text_size(px(11.5))
+        .text_size(px(FONT_SM))
         .text_color(tokens.fg_primary)
         .child(label.into());
 
@@ -30,13 +30,13 @@ pub fn tooltip_pill(
 
 pub fn kbd_badge(text: impl Into<SharedString>, tokens: ThemeTokens) -> AnyElement {
     div()
-        .px(px(5.5))
-        .py(px(1.5))
-        .rounded(px(4.5))
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded(px(5.0))
         .border_1()
         .border_color(tokens.border_subtle)
         .bg(rgba(0xffffff10))
-        .text_size(px(10.5))
+        .text_size(px(FONT_XS))
         .text_color(tokens.fg_muted)
         .child(text.into())
         .into_any_element()

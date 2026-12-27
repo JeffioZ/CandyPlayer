@@ -71,18 +71,19 @@ impl PlaylistRepo {
     }
 
     pub fn replace_all(&self, items: &[PlaylistItem]) -> Result<()> {
-        let capped = if items.len() > PLAYLIST_SOFT_LIMIT {
-            &items[..PLAYLIST_SOFT_LIMIT]
-        } else {
-            items
-        };
+        let mut seen = std::collections::HashSet::with_capacity(items.len().min(PLAYLIST_SOFT_LIMIT));
+        let deduped: Vec<&PlaylistItem> = items
+            .iter()
+            .filter(|item| seen.insert(item.path.as_str()))
+            .take(PLAYLIST_SOFT_LIMIT)
+            .collect();
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM playlist_items", [])?;
-            for (idx, item) in capped.iter().enumerate() {
+            for (idx, item) in deduped.iter().enumerate() {
                 tx.execute(
                     r#"
-                    INSERT INTO playlist_items
+                    INSERT OR REPLACE INTO playlist_items
                         (sort_order, path, title, folder_group, media_kind, origin, duration_sec, format_tags, artist, album, added_unix)
                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                     "#,
@@ -110,6 +111,13 @@ impl PlaylistRepo {
                     item.origin,
                 )?;
             }
+            // Remove orphaned FTS entries that belong to neither playlist nor history
+            tx.execute(
+                "DELETE FROM media_fts
+                 WHERE path NOT IN (SELECT path FROM playlist_items)
+                   AND path NOT IN (SELECT path FROM history_items)",
+                [],
+            )?;
             tx.commit()?;
             Ok(())
         })
@@ -129,6 +137,36 @@ impl PlaylistRepo {
         *self.undo_snapshot.lock() = Some(current);
         self.replace_all(&next)?;
         Ok(true)
+    }
+
+    /// Remove multiple selected paths atomically while stashing previous state for `4.5s` / `Ctrl+Z` Undo Toast.
+    pub fn remove_many_with_undo(&self, targets: &std::collections::HashSet<String>) -> Result<usize> {
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        let current = self.list_all()?;
+        let next: Vec<PlaylistItem> = current
+            .iter()
+            .filter(|i| !targets.contains(&i.path))
+            .cloned()
+            .collect();
+        let removed = current.len().saturating_sub(next.len());
+        if removed > 0 {
+            *self.undo_snapshot.lock() = Some(current);
+            self.replace_all(&next)?;
+        }
+        Ok(removed)
+    }
+
+    /// Clear the entire playlist while stashing previous state for `4.5s` / `Ctrl+Z` Undo Toast.
+    pub fn clear_all_with_undo(&self) -> Result<usize> {
+        let current = self.list_all()?;
+        let removed = current.len();
+        if removed > 0 {
+            *self.undo_snapshot.lock() = Some(current);
+            self.replace_all(&[])?;
+        }
+        Ok(removed)
     }
 
     /// Remove all invalid local items while stashing previous state for Undo Toast.

@@ -108,7 +108,7 @@ pub fn render_audio_album_stage(
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .text_color(tokens.fg_secondary)
                         .child(artist_line),
                 ),

@@ -80,7 +80,7 @@ pub fn settings_row(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(label_color)
                 .child(label.into()),
@@ -130,7 +130,7 @@ pub fn settings_row_with_hint_dim(
                 .gap(px(2.5))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(label_color)
                         .child(label.into()),

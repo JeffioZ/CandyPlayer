@@ -70,4 +70,41 @@ impl PlatformServices for MacPlatformServices {
     }
 
     fn set_cursor_visible(&self, _visible: bool) {}
+
+    fn reveal_in_file_manager(&self, path: &std::path::Path) -> Result<()> {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()?;
+        Ok(())
+    }
+
+    fn open_directory(&self, dir: &std::path::Path) -> Result<()> {
+        if !dir.exists() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::process::Command::new("open").arg(dir).spawn()?;
+        Ok(())
+    }
+
+    fn execute_system_power_action(&self, action: crate::SystemPowerAction) -> Result<()> {
+        match action {
+            crate::SystemPowerAction::LockScreen => {
+                let _ = std::process::Command::new("pmset")
+                    .arg("displaysleepnow")
+                    .spawn()?;
+            }
+            crate::SystemPowerAction::Sleep => {
+                let _ = std::process::Command::new("pmset")
+                    .arg("sleepnow")
+                    .spawn()?;
+            }
+            crate::SystemPowerAction::Shutdown => {
+                let _ = std::process::Command::new("osascript")
+                    .args(["-e", "tell application \"System Events\" to shut down"])
+                    .spawn()?;
+            }
+        }
+        Ok(())
+    }
 }

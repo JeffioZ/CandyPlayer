@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum UiLanguage {
     #[default]
+    System,
     ZhCn,
     ZhTw,
     En,
@@ -21,12 +22,57 @@ pub enum UiLanguage {
 impl UiLanguage {
     pub fn code(self) -> &'static str {
         match self {
+            Self::System => "system",
             Self::ZhCn => "zh-CN",
             Self::ZhTw => "zh-TW",
             Self::En => "en",
             Self::Ja => "ja",
         }
     }
+
+    /// Resolve `UiLanguage::System` against an OS locale tag (e.g. `"zh-CN"`, `"zh-TW"`, `"ja-JP"`, `"en-US"`).
+    pub fn resolve_with_locale(self, locale_tag: &str) -> Self {
+        if self != Self::System {
+            return self;
+        }
+        let low = locale_tag.trim().to_ascii_lowercase().replace('_', "-");
+        if low.starts_with("zh-tw")
+            || low.starts_with("zh-hk")
+            || low.starts_with("zh-mo")
+            || low.contains("hant")
+        {
+            Self::ZhTw
+        } else if low.starts_with("zh") {
+            Self::ZhCn
+        } else if low.starts_with("ja") {
+            Self::Ja
+        } else {
+            Self::En
+        }
+    }
+}
+
+/// Detect the current OS UI locale tag (e.g. `"zh-CN"`, `"en-US"`, `"ja-JP"`).
+pub fn detect_os_locale_tag() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        unsafe extern "system" {
+            fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
+        }
+        let mut buf = [0u16; 85];
+        let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 1 {
+            return String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+        }
+    }
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var)
+            && !val.trim().is_empty()
+        {
+            return val.split('.').next().unwrap_or(&val).to_string();
+        }
+    }
+    "zh-CN".to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -87,6 +133,7 @@ pub struct GeneralSettings {
     pub language: UiLanguage,
     pub open_window_behavior: OpenWindowBehavior,
     pub saved_window_size: (u32, u32),
+    pub saved_window_pos: Option<(i32, i32)>,
     pub pin_mode: PinMode,
     pub edge_snap: bool,
     pub chrome_always_visible: bool,
@@ -101,9 +148,10 @@ pub struct GeneralSettings {
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
-            language: UiLanguage::ZhCn,
+            language: UiLanguage::System,
             open_window_behavior: OpenWindowBehavior::FitVideo,
             saved_window_size: (1120, 660),
+            saved_window_pos: None,
             pin_mode: PinMode::Off,
             edge_snap: true,
             chrome_always_visible: false,
@@ -135,6 +183,8 @@ pub struct PlaybackSettings {
     pub scrub_thumbnails: bool,
     pub pause_arrow_frame_step: bool,
     pub pause_on_minimize_or_lock: bool,
+    pub seek_forward_secs: u16,
+    pub seek_backward_secs: u16,
     pub screenshot_include_subtitles: bool,
     pub screenshot_copy_clipboard: bool,
     pub screenshot_format: ScreenshotFormat,
@@ -159,12 +209,29 @@ impl Default for PlaybackSettings {
             scrub_thumbnails: true,
             pause_arrow_frame_step: false,
             pause_on_minimize_or_lock: false,
+            seek_forward_secs: 5,
+            seek_backward_secs: 5,
             screenshot_include_subtitles: true,
             screenshot_copy_clipboard: true,
             screenshot_format: ScreenshotFormat::PngLossless,
             screenshot_dir: None,
         }
     }
+}
+
+/// Resolve the default screenshot output folder (`<Pictures>/CandyPlayer`, falling back to temp dir).
+pub fn default_screenshot_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let p = PathBuf::from(profile).join("Pictures").join("CandyPlayer");
+        return p;
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(home) = std::env::var("HOME") {
+        let p = PathBuf::from(home).join("Pictures").join("CandyPlayer");
+        return p;
+    }
+    std::env::temp_dir().join("CandyPlayer")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -217,6 +284,7 @@ impl Default for AvSettings {
 #[serde(default)]
 pub struct AssociationSettings {
     pub keep_on_startup: bool,
+    pub explorer_context_menu: bool,
     pub selected_extensions: Vec<String>,
 }
 
@@ -225,6 +293,7 @@ impl Default for AssociationSettings {
         Self {
             // Portable build never silently hijacks OS registry on first launch.
             keep_on_startup: false,
+            explorer_context_menu: false,
             selected_extensions: FORMAT_CATALOG
                 .iter()
                 .filter(|f| f.recommended_default)
@@ -258,14 +327,29 @@ impl Settings {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        let mut parsed: Self = toml::from_str(&raw).unwrap_or_default();
+        let mut parsed: Self = match toml::from_str(&raw) {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to parse config ({}): {err}; backing up corrupt file",
+                    path.display()
+                );
+                let bak = path.with_extension("toml.bak");
+                let _ = fs::copy(path, bak);
+                Self::default()
+            }
+        };
         parsed.playback.volume_percent = parsed.playback.volume_percent.min(100);
+        parsed.playback.seek_forward_secs = parsed.playback.seek_forward_secs.clamp(1, 300);
+        parsed.playback.seek_backward_secs = parsed.playback.seek_backward_secs.clamp(1, 300);
         parsed
     }
 
     pub fn save_atomic(&self, path: &Path) -> Result<()> {
         let mut sanitized = self.clone();
         sanitized.playback.volume_percent = sanitized.playback.volume_percent.min(100);
+        sanitized.playback.seek_forward_secs = sanitized.playback.seek_forward_secs.clamp(1, 300);
+        sanitized.playback.seek_backward_secs = sanitized.playback.seek_backward_secs.clamp(1, 300);
         let serialized = toml::to_string_pretty(&sanitized)?;
         atomic_write_bytes(path, serialized.as_bytes())
     }

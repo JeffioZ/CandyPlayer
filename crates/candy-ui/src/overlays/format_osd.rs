@@ -128,14 +128,14 @@ fn cert_col(
         .gap(px(1.5))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(tokens.fg_primary)
                 .child(main_title.to_string()),
         )
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(px(11.0))
                 .text_color(tokens.accent_hdr)
                 .child(sub_label.to_string()),
         )

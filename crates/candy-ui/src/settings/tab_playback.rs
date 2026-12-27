@@ -1,12 +1,13 @@
 //! Settings Tab 2 — Playback (`播放`): Resume `>=96%` reset, Sibling Queue, Headphone Unplug Pause, OSD, and Screenshots.
 
 use crate::app_shell::PlayerShell;
+use crate::components::button::secondary_button;
 use crate::components::pill_group::pill_group;
 use crate::components::switch::toggle_switch;
 use crate::settings::{settings_group, settings_row, settings_row_with_hint};
 use candy_core::config::settings::{MouseClickAction, ScreenshotFormat};
 use candy_core::state::{AfterPlayAction, OsdStyle};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
 pub fn render_tab_playback(
     shell: &PlayerShell,
@@ -64,6 +65,75 @@ pub fn render_tab_playback(
                     cx.listener(|this, _, _, cx| {
                         this.ctrl.settings.playback.pause_on_headphone_unplug =
                             !this.ctrl.settings.playback.pause_on_headphone_unplug;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row_with_hint(
+                "最小化或锁屏时自动暂停",
+                "窗口最小化或系统锁屏时自动暂停播放",
+                toggle_switch(
+                    "set-min-lock-pause",
+                    p.pause_on_minimize_or_lock,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.settings.playback.pause_on_minimize_or_lock =
+                            !this.ctrl.settings.playback.pause_on_minimize_or_lock;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row_with_hint(
+                "进度条悬停画面预览",
+                "鼠标悬停在进度条上时异步预览对应时间点的视频帧",
+                toggle_switch(
+                    "set-scrub-thumbs",
+                    p.scrub_thumbnails,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.settings.playback.scrub_thumbnails =
+                            !this.ctrl.settings.playback.scrub_thumbnails;
+                        if !this.ctrl.settings.playback.scrub_thumbnails {
+                            this.ctrl.scrub_thumb = None;
+                        }
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row(
+                "快进步长",
+                false,
+                pill_group(
+                    "set-seek-fwd",
+                    &[(3u16, "3s"), (5, "5s"), (10, "10s"), (15, "15s"), (30, "30s")],
+                    p.seek_forward_secs,
+                    tokens,
+                    cx.listener(|this, &sec, _, cx| {
+                        this.ctrl.settings.playback.seek_forward_secs = sec;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ),
+            settings_row(
+                "快退步长",
+                false,
+                pill_group(
+                    "set-seek-bwd",
+                    &[(3u16, "3s"), (5, "5s"), (10, "10s"), (15, "15s"), (30, "30s")],
+                    p.seek_backward_secs,
+                    tokens,
+                    cx.listener(|this, &sec, _, cx| {
+                        this.ctrl.settings.playback.seek_backward_secs = sec;
                         let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
                         cx.notify();
                     }),
@@ -150,13 +220,15 @@ pub fn render_tab_playback(
             ),
             settings_row_with_hint(
                 i18n.tr("set_after_play"),
-                i18n.tr("set_after_play_hint"),
+                "列表或当前片播完后自动触发（执行前提供 15 秒取消倒计时）",
                 pill_group(
                     "set-after-play",
                     &[
                         (AfterPlayAction::None, "无动作"),
                         (AfterPlayAction::QuitPlayer, "退出"),
                         (AfterPlayAction::SystemSleep, "睡眠"),
+                        (AfterPlayAction::LockScreen, "锁屏"),
+                        (AfterPlayAction::Shutdown, "关机"),
                     ],
                     shell.ctrl.after_play_action,
                     tokens,
@@ -208,6 +280,58 @@ pub fn render_tab_playback(
                         cx.notify();
                     }),
                 ),
+                tokens,
+            ),
+            settings_row_with_hint(
+                "截图与 GIF 保存目录",
+                crate::controller::middle_elide_path(
+                    &shell.ctrl.resolved_screenshot_dir().to_string_lossy(),
+                    42,
+                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(secondary_button(
+                        "set-shot-dir-pick",
+                        "更改目录",
+                        tokens,
+                        false,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.pick_screenshot_dir_async(cx);
+                        }),
+                    ))
+                    .child(secondary_button(
+                        "set-shot-dir-open",
+                        "打开",
+                        tokens,
+                        false,
+                        false,
+                        cx.listener(|this, _, _, _| {
+                            let dir = this.ctrl.resolved_screenshot_dir();
+                            let _ = this.ctrl.platform.open_directory(&dir);
+                        }),
+                    ))
+                    .children(p.screenshot_dir.is_some().then(|| {
+                        secondary_button(
+                            "set-shot-dir-reset",
+                            "默认",
+                            tokens,
+                            false,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.ctrl.settings.playback.screenshot_dir = None;
+                                let _ = this
+                                    .ctrl
+                                    .settings
+                                    .save_atomic(&this.ctrl.paths.config_toml);
+                                this.ctrl.show_hud("已恢复默认截图目录", None, false);
+                                cx.notify();
+                            }),
+                        )
+                    }))
+                    .into_any_element(),
                 tokens,
             ),
         ],

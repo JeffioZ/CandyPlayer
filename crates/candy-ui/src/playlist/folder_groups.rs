@@ -31,7 +31,7 @@ pub fn render_folder_group_header(
                 .child(render_icon(IconKind::Folder, 13.0, tokens.fg_muted))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(tokens.fg_secondary)
                         .child(title.to_string()),
@@ -39,7 +39,7 @@ pub fn render_folder_group_header(
         )
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(px(11.0))
                 .text_color(tokens.fg_muted)
                 .child(format!("{item_count}")),
         )

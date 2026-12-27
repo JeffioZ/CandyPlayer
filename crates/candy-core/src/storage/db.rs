@@ -58,6 +58,7 @@ impl LibraryDb {
             .metadata()
             .is_ok_and(|m| m.len() > 0);
         let mut conn = Connection::open(path)?;
+        conn.pragma_update(None, "busy_timeout", 5_000)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;

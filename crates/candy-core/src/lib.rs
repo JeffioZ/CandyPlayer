@@ -4,7 +4,6 @@ pub mod associations;
 pub mod audio_meta;
 pub mod cache;
 pub mod config;
-pub mod events;
 pub mod logging;
 pub mod playlist;
 pub mod state;

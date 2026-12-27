@@ -91,7 +91,7 @@ pub fn render_mini_audio_bar(
                     div()
                         .max_w_full()
                         .overflow_hidden()
-                        .text_size(px(13.5))
+                        .text_size(px(14.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(tokens.fg_primary)
                         .child(curr_lyric.clone()),
@@ -100,7 +100,7 @@ pub fn render_mini_audio_bar(
                     div()
                         .max_w_full()
                         .overflow_hidden()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(tokens.fg_muted)
                         .child(next_lyric)
                 })),
@@ -181,7 +181,7 @@ pub fn render_mini_audio_bar(
         .rounded(px(16.0))
         .border_1()
         .border_color(tokens.border_glass)
-        .bg(rgba(0x161a23eb))
+        .bg(tokens.l2_popover)
         .shadow(elevated_popover_shadow())
         .relative()
         .overflow_hidden()
@@ -189,6 +189,12 @@ pub fn render_mini_audio_bar(
         .items_center()
         .justify_between()
         .gap(px(10.0))
+        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+            let dy = ev.delta.pixel_delta(px(20.0)).y;
+            let step = if f32::from(dy) > 0.0 { 5 } else { -5 };
+            this.ctrl.adjust_volume(step, false);
+            cx.notify();
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
@@ -243,7 +249,9 @@ pub fn render_mini_audio_bar(
                             div()
                                 .flex_1()
                                 .overflow_hidden()
-                                .text_size(px(12.5))
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(13.0))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(tokens.fg_primary)
                                 .child(title),
@@ -256,7 +264,7 @@ pub fn render_mini_audio_bar(
                                 .border_1()
                                 .border_color(rgba(0x4dd19d5c))
                                 .bg(rgba(0x4dd19d24))
-                                .text_size(px(9.5))
+                                .text_size(px(10.0))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(tokens.accent_ok)
                                 .child(ctrl.snapshot.specs_anchor_label.clone()),
@@ -272,13 +280,15 @@ pub fn render_mini_audio_bar(
                             div()
                                 .flex_1()
                                 .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_size(px(11.0))
                                 .text_color(tokens.fg_secondary)
                                 .child(artist),
                         )
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(px(11.0))
                                 .text_color(tokens.fg_muted)
                                 .child(time_str),
                         ),
@@ -348,7 +358,12 @@ pub fn render_mini_audio_bar(
                 .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(tokens.border_subtle))
                 .child(icon_button(
                     "mini-loop-btn",
-                    IconKind::Repeat,
+                    match ctrl.loop_mode {
+                        LoopMode::LoopPlaylist => IconKind::Repeat,
+                        LoopMode::LoopSingle => IconKind::RepeatOne,
+                        LoopMode::Shuffle => IconKind::Shuffle,
+                        _ => IconKind::ListOrdered,
+                    },
                     26.0,
                     13.0,
                     tokens,
@@ -409,9 +424,9 @@ pub fn render_mini_audio_bar(
                 ))
                 .child(icon_button(
                     "mini-restore-btn",
-                    IconKind::Fullscreen,
+                    IconKind::Maximize,
                     26.0,
-                    13.0,
+                    12.5,
                     tokens,
                     false,
                     false,

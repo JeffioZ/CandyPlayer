@@ -71,18 +71,25 @@ fn default_os_app_data_dir() -> PathBuf {
     env::temp_dir().join("CandyPlayer")
 }
 
-/// Crash-safe atomic write: write temporary sibling -> `sync_all()` -> atomic `fs::rename`.
+/// Crash-safe atomic write: write unique temporary sibling -> `sync_all()` -> atomic `fs::rename`.
 pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
+    let pid = std::process::id();
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.tmp",
+        ".{}.{}.{}.tmp",
         target
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("config")
+            .unwrap_or("config"),
+        pid,
+        seq
     );
     let tmp_path = target.with_file_name(tmp_name);
     {
@@ -91,7 +98,9 @@ pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
     }
-    fs::rename(&tmp_path, target)
-        .with_context(|| format!("failed to atomically replace {}", target.display()))?;
+    if let Err(err) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("failed to atomically replace {}", target.display()));
+    }
     Ok(())
 }

@@ -30,8 +30,12 @@ impl HistoryDateGroup {
     }
 
     pub fn classify(item_unix: i64, now_unix: i64) -> Self {
-        let now_day = now_unix.div_euclid(86_400);
-        let item_day = item_unix.div_euclid(86_400);
+        Self::classify_with_offset(item_unix, now_unix, 0)
+    }
+
+    pub fn classify_with_offset(item_unix: i64, now_unix: i64, tz_offset_sec: i64) -> Self {
+        let now_day = now_unix.saturating_add(tz_offset_sec).div_euclid(86_400);
+        let item_day = item_unix.saturating_add(tz_offset_sec).div_euclid(86_400);
         let diff_days = now_day.saturating_sub(item_day);
         match diff_days {
             0 => Self::Today,
@@ -123,10 +127,22 @@ impl HistoryRepo {
     }
 
     pub fn list_grouped(&self, now_unix: i64) -> Result<Vec<(HistoryDateGroup, Vec<HistoryEntry>)>> {
+        self.list_grouped_with_offset(now_unix, 0)
+    }
+
+    pub fn list_grouped_with_offset(
+        &self,
+        now_unix: i64,
+        tz_offset_sec: i64,
+    ) -> Result<Vec<(HistoryDateGroup, Vec<HistoryEntry>)>> {
         let items = self.list_all()?;
         let mut buckets: [Vec<HistoryEntry>; 4] = Default::default();
         for item in items {
-            match HistoryDateGroup::classify(item.last_played_at, now_unix) {
+            match HistoryDateGroup::classify_with_offset(
+                item.last_played_at,
+                now_unix,
+                tz_offset_sec,
+            ) {
                 HistoryDateGroup::Today => buckets[0].push(item),
                 HistoryDateGroup::Yesterday => buckets[1].push(item),
                 HistoryDateGroup::ThisWeek => buckets[2].push(item),
@@ -268,7 +284,11 @@ impl HistoryRepo {
 
     pub fn clear_all(&self) -> Result<()> {
         self.db.with_conn(|conn| {
-            conn.execute_batch("DELETE FROM history_items; DELETE FROM media_state;")?;
+            conn.execute_batch(
+                "DELETE FROM history_items;
+                 DELETE FROM media_state;
+                 DELETE FROM media_fts WHERE path NOT IN (SELECT path FROM playlist_items);",
+            )?;
             Ok(())
         })
     }

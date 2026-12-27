@@ -3,27 +3,38 @@
 use crate::app_shell::PlayerShell;
 use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::format_timecode;
+use crate::playlist::{DragPlaylistGhost, DragPlaylistPayload, playlist_checkbox};
 use crate::theme::tokens::ThemeTokens;
 use candy_core::state::MediaKind;
 use candy_core::storage::playlist_repo::PlaylistItem;
 use gpui::{
-    AnyElement, Context, ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, RenderImage, SharedString, Styled, StyledImage as _, div, img, px, rgba,
+    AnyElement, AppContext as _, Context, ImageSource, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement, RenderImage, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage as _, div, img, px, rgba,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_thumb_row(
     idx: usize,
     item: &PlaylistItem,
     is_active: bool,
+    is_selected: bool,
+    show_checkbox: bool,
+    visible_paths: Arc<Vec<String>>,
+    drag_payload: DragPlaylistPayload,
     thumb: Option<Arc<RenderImage>>,
     tokens: ThemeTokens,
     cx: &mut Context<PlayerShell>,
 ) -> AnyElement {
     let target = PathBuf::from(&item.path);
+    let item_path = item.path.clone();
+    let rclick_path = item.path.clone();
+    let drop_path = item.path.clone();
     let missing = item.is_missing_local();
     let row_id = SharedString::from(format!("pl-thumb-row-{idx}"));
+    let highlighted = is_active || is_selected;
 
     let thumb_visual = if let Some(image) = thumb {
         img(ImageSource::Render(image))
@@ -71,7 +82,7 @@ pub fn render_thumb_row(
                 .px(px(4.0))
                 .rounded(px(4.0))
                 .bg(rgba(0x090b0fd9))
-                .text_size(px(9.5))
+                .text_size(px(10.0))
                 .text_color(tokens.fg_secondary)
                 .child(format_timecode(item.duration_sec, false))
         }));
@@ -79,9 +90,19 @@ pub fn render_thumb_row(
     let sub_meta = if missing {
         "文件丢失".to_string()
     } else if !item.artist.is_empty() {
-        format!("{} · {}", item.artist, item.format_tags)
+        if item.format_tags.is_empty() {
+            item.artist.clone()
+        } else {
+            format!("{} · {}", item.artist, item.format_tags)
+        }
     } else if !item.folder_group.is_empty() {
-        format!("{} · {}", item.folder_group, item.format_tags)
+        if item.format_tags.is_empty() {
+            item.folder_group.clone()
+        } else {
+            format!("{} · {}", item.folder_group, item.format_tags)
+        }
+    } else if item.format_tags.is_empty() {
+        "本地".to_string()
     } else {
         format!("本地 · {}", item.format_tags)
     };
@@ -92,34 +113,76 @@ pub fn render_thumb_row(
         .p(px(6.0))
         .rounded(px(10.0))
         .border_1()
-        .border_color(if is_active {
+        .border_color(if is_selected {
+            tokens.accent_primary
+        } else if is_active {
             tokens.selected_row_border
         } else {
             rgba(0x00000000)
         })
-        .bg(if is_active {
+        .bg(if highlighted {
             tokens.selected_row_bg
         } else {
             rgba(0x00000000)
         })
         .flex()
         .items_center()
-        .gap(px(10.0))
+        .gap(px(8.0))
         .cursor_pointer()
         .hover(|s| {
-            if is_active {
+            if highlighted {
                 s
             } else {
                 s.bg(tokens.control_fill)
             }
         })
+        .on_drag(drag_payload, |payload, _, _, cx| {
+            cx.new(|_| DragPlaylistGhost {
+                label: payload.label.clone(),
+            })
+        })
+        .drag_over::<DragPlaylistPayload>(move |s, _, _, _| {
+            s.border_t_2().border_color(tokens.accent_primary)
+        })
+        .on_drop::<DragPlaylistPayload>(cx.listener(move |this, dragged: &DragPlaylistPayload, _, cx| {
+            this.ctrl
+                .reorder_playlist_items(&dragged.paths, &drop_path);
+            cx.notify();
+        }))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.ctrl.open_path(target.clone(), true);
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.ctrl.playlist_row_menu = None;
+                let mod_select =
+                    ev.modifiers.control || ev.modifiers.platform || ev.modifiers.shift;
+                if show_checkbox || mod_select {
+                    this.ctrl.playlist_select_mode = true;
+                    this.ctrl.toggle_playlist_selection(
+                        &item_path,
+                        ev.modifiers.shift,
+                        &visible_paths,
+                    );
+                } else {
+                    this.ctrl.open_path(target.clone(), true);
+                }
                 cx.notify();
             }),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.ctrl.context_menu_pos = None;
+                this.ctrl.playlist_loop_menu_open = false;
+                this.ctrl.playlist_row_menu = Some((
+                    rclick_path.clone(),
+                    f32::from(ev.position.x),
+                    f32::from(ev.position.y),
+                ));
+                cx.notify();
+            }),
+        )
+        .children(show_checkbox.then(|| playlist_checkbox(is_selected, tokens)))
         .child(thumb_box)
         .child(
             div()
@@ -130,6 +193,9 @@ pub fn render_thumb_row(
                 .gap(px(3.0))
                 .child(
                     div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(12.0))
                         .font_weight(if is_active {
                             gpui::FontWeight::SEMIBOLD
@@ -145,7 +211,10 @@ pub fn render_thumb_row(
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.0))
                         .text_color(if missing {
                             tokens.accent_danger
                         } else {

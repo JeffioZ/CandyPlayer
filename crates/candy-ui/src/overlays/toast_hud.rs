@@ -4,6 +4,7 @@
 use crate::app_shell::PlayerShell;
 use crate::components::motion::soft_chrome_spring;
 use crate::components::svg_icon::{IconKind, render_icon};
+use crate::controller::HudKind;
 use candy_core::state::OsdStyle;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, SharedString, Styled,
@@ -23,7 +24,14 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
     }
     let is_exiting = now >= toast.fade_out_at;
     let tokens = shell.ctrl.tokens();
-    let target_top_y = if shell.ctrl.chrome_visible { 54.0 } else { 18.0 };
+    let format_osd_active = shell.ctrl.format_osd_until.is_some_and(|u| now < u);
+    let target_top_y = if shell.ctrl.specs_card_open && format_osd_active {
+        118.0
+    } else if shell.ctrl.chrome_visible {
+        54.0
+    } else {
+        18.0
+    };
     let text_color = if toast.is_warning {
         tokens.accent_hdr
     } else {
@@ -40,18 +48,19 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
 
     if style == OsdStyle::CompactGraphic {
         // Zero Gaussian blur sampling: single-pass crisp high-contrast dark background + semantic vector glyph
-        let icon = if toast.is_warning {
-            IconKind::WarningTriangle
-        } else if toast.message.contains("静音") {
-            IconKind::VolumeMute
-        } else if toast.message.contains("音量") {
-            IconKind::VolumeOn
-        } else if toast.message.contains("暂停") {
-            IconKind::Pause
-        } else if toast.message.contains("倍速") || toast.message.contains("跳转") {
-            IconKind::FastForward
-        } else {
-            IconKind::Play
+        let icon = match toast.kind {
+            HudKind::Warning => IconKind::WarningTriangle,
+            HudKind::Mute => IconKind::VolumeMute,
+            HudKind::Volume => IconKind::VolumeOn,
+            HudKind::Pause => IconKind::Pause,
+            HudKind::Speed | HudKind::Seek => IconKind::FastForward,
+            HudKind::Play | HudKind::Default => {
+                if toast.is_warning {
+                    IconKind::WarningTriangle
+                } else {
+                    IconKind::Play
+                }
+            }
         };
         let ic_col = if toast.is_warning {
             tokens.accent_hdr
@@ -61,13 +70,13 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
         pill = pill
             .border_1()
             .border_color(tokens.border_subtle)
-            .bg(rgba(0x0c0f14de))
+            .bg(tokens.l_osd_badge)
             .child(render_icon(icon, 14.0, ic_col));
     }
 
     pill = pill.child(
         div()
-            .text_size(px(12.5))
+            .text_size(px(13.0))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(text_color)
             .child(toast.message.clone()),

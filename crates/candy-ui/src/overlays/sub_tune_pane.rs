@@ -31,7 +31,7 @@ pub fn render_audio_lyrics_popover(
 ) -> AnyElement {
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
-    let left_px = compute_control_popover_left(win_w, 336.0, 187.0);
+    let left_px = compute_control_popover_left(win_w, 336.0, 151.0);
     let lrc_delay_s = ctrl.lyric_delay_ms as f64 / 1000.0;
     let lrc_sz = ctrl.settings.av.lyric_font_size_px;
     let sz_ratio = (f32::from(lrc_sz.saturating_sub(16)) / 14.0).clamp(0.0, 1.0);
@@ -120,7 +120,7 @@ pub fn render_audio_lyrics_popover(
                         div()
                             .w(px(46.0))
                             .text_center()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(tokens.fg_primary)
                             .child(format!("{lrc_delay_s:+.1}s")),
                     )
@@ -162,7 +162,7 @@ pub fn render_audio_lyrics_popover(
                         div()
                             .w(px(36.0))
                             .text_right()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(tokens.fg_secondary)
                             .child(format!("{lrc_sz}px")),
                     )
@@ -312,7 +312,7 @@ pub fn render_sub_style_tune_tab(
                     div()
                         .w(px(36.0))
                         .text_right()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(tokens.fg_primary)
                         .child(format!("{cur_sz}px")),
                 )
@@ -405,7 +405,7 @@ pub fn render_sub_style_tune_tab(
                     div()
                         .w(px(46.0))
                         .text_center()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(tokens.fg_primary)
                         .child(format!("{delay_s:+.1}s")),
                 )
@@ -483,7 +483,7 @@ pub fn dashed_add_btn(
         .id(id).w_full().h(px(30.0)).rounded(px(8.0))
         .border_1().border_color(tokens.border_glass).bg(rgba(0xffffff08))
         .flex().items_center().justify_center()
-        .text_size(px(11.5)).text_color(tokens.fg_secondary).cursor_pointer()
+        .text_size(px(12.0)).text_color(tokens.fg_secondary).cursor_pointer()
         .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label)

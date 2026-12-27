@@ -6,18 +6,28 @@ use crate::components::motion::{elevated_popover_shadow, snappy_spring};
 use crate::controller::format_timecode;
 use candy_core::state::MediaKind;
 use gpui::{
-    AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div,
-    px, rgba,
+    AnimationExt as _, AnyElement, Bounds, Context, ImageSource, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, StyledImage as _, Window, canvas, div, img, px, rgba,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 
-fn compute_rail_ratio(mouse_x: f32, win: &Window) -> f32 {
+fn compute_rail_ratio(
+    mouse_x: f32,
+    bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+    win: &Window,
+) -> f32 {
+    if let Some(b) = bounds.get() {
+        let w = f32::from(b.size.width).max(1.0);
+        return ((mouse_x - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+    }
     let win_w = f32::from(win.viewport_size().width).max(320.0);
     let capsule_w = (win_w - 36.0).min(800.0);
     let capsule_left = (win_w - capsule_w) * 0.5;
-    let right_reserved = if win_w >= 640.0 { 82.0 } else { 14.0 };
-    let rail_left = capsule_left + 78.0;
-    let rail_w = (capsule_w - 78.0 - right_reserved).max(80.0);
+    let right_reserved = if win_w >= 640.0 { 88.0 } else { 14.0 };
+    let rail_left = capsule_left + 82.0;
+    let rail_w = (capsule_w - 82.0 - right_reserved).max(80.0);
     ((mouse_x - rail_left) / rail_w).clamp(0.0, 1.0)
 }
 
@@ -45,13 +55,24 @@ pub fn render_timeline_row(
         format_timecode(dur, false)
     };
 
+    let capture_bounds = Rc::clone(&ctrl.bounds_cache.timeline_rail);
     let mut rail = div()
         .id("timeline-rail")
         .flex_1()
         .h(px(18.0))
         .flex()
         .items_center()
-        .relative();
+        .relative()
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    capture_bounds.set(Some(bounds));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
 
     if !is_empty {
         rail = rail
@@ -64,8 +85,18 @@ pub fn render_timeline_row(
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, win, cx| {
-                let ratio = compute_rail_ratio(f32::from(ev.position.x), win);
+                let ratio =
+                    compute_rail_ratio(f32::from(ev.position.x), &this.ctrl.bounds_cache.timeline_rail, win);
                 this.ctrl.timeline_hover_ratio = Some(ratio);
+                if this.ctrl.settings.playback.scrub_thumbnails
+                    && this.ctrl.snapshot.media_kind == MediaKind::Video
+                    && !this.ctrl.snapshot.audio_only_mode
+                    && this.ctrl.snapshot.duration_sec > 1.0
+                {
+                    let hover_sec = f64::from(ratio) * this.ctrl.snapshot.duration_sec;
+                    let bucket = ((hover_sec / 2.0).floor() as u32) * 2;
+                    this.request_scrub_thumbnail_async(bucket, cx);
+                }
                 if this.ctrl.timeline_dragging && ev.pressed_button == Some(MouseButton::Left) {
                     let target = f64::from(ratio) * this.ctrl.snapshot.duration_sec;
                     let _ = this.ctrl.engine.seek_absolute(target);
@@ -74,15 +105,40 @@ pub fn render_timeline_row(
                 cx.notify();
             }))
             .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, win, cx| {
+                    cx.stop_propagation();
+                    let ratio = compute_rail_ratio(
+                        f32::from(ev.position.x),
+                        &this.ctrl.bounds_cache.timeline_rail,
+                        win,
+                    );
+                    let target = f64::from(ratio) * this.ctrl.snapshot.duration_sec;
+                    this.ctrl.context_menu_pos = None;
+                    this.ctrl.playlist_row_menu = None;
+                    this.ctrl.timeline_menu = Some((
+                        target,
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    ));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, win, cx| {
-                    let ratio = compute_rail_ratio(f32::from(ev.position.x), win);
+                    let ratio = compute_rail_ratio(
+                        f32::from(ev.position.x),
+                        &this.ctrl.bounds_cache.timeline_rail,
+                        win,
+                    );
                     this.ctrl.timeline_dragging = true;
                     this.ctrl.timeline_hover_ratio = Some(ratio);
                     let target = f64::from(ratio) * this.ctrl.snapshot.duration_sec;
                     let _ = this.ctrl.engine.seek_absolute(target);
                     this.ctrl.snapshot.position_sec = target;
-                    this.ctrl.show_hud(
+                    this.ctrl.show_hud_typed(
+                        crate::controller::HudKind::Seek,
                         format!("跳转 {}", format_timecode(target, false)),
                         Some(ratio),
                         false,
@@ -162,7 +218,7 @@ pub fn render_timeline_row(
         |el, h| el.h(px(h)),
     ));
 
-    // Glowing 12x12 white playhead thumb revealed smoothly on hover/drag
+    // Glowing 12x12 playhead thumb (HDR 120-nit dimmed when HDR active)
     let thumb_alpha = if expanded { 1.0 } else { 0.0 };
     rail = rail.child(
         div()
@@ -172,16 +228,17 @@ pub fn render_timeline_row(
             .w(px(12.0))
             .h(px(12.0))
             .rounded(px(999.0))
-            .bg(rgba(0xffffffff))
+            .bg(tokens.playhead_thumb)
             .with_spring("timeline-thumb-fade", snappy_spring(thumb_alpha), |el, a| {
                 el.opacity(a)
             }),
     );
 
-    // Floating hover scrub preview timecode + chapter pill (`proto/styles.css` `.scrub-preview`)
+    // Floating hover scrub preview (160x90 video frame thumbnail when enabled + timecode & chapter pill)
     if expanded
         && dur > 0.1
         && ctrl.active_popover.is_none()
+        && ctrl.timeline_menu.is_none()
         && let Some(hr) = ctrl.timeline_hover_ratio
     {
         let hover_sec = f64::from(hr) * dur;
@@ -195,12 +252,53 @@ pub fn render_timeline_row(
             Some(ch) if !ch.is_empty() => format!("{} · {ch}", format_timecode(hover_sec, false)),
             _ => format_timecode(hover_sec, false),
         };
-        rail = rail.child(
+        let thumb_img = if ctrl.settings.playback.scrub_thumbnails
+            && ctrl.snapshot.media_kind == MediaKind::Video
+            && !ctrl.snapshot.audio_only_mode
+        {
+            ctrl.scrub_thumb.as_ref().map(|(_, im)| std::sync::Arc::clone(im))
+        } else {
+            None
+        };
+        let has_thumb = thumb_img.is_some();
+        let ml_offset = if has_thumb { -80.0 } else { -42.0 };
+        let clamp_range = if has_thumb { (0.14, 0.86) } else { (0.08, 0.88) };
+
+        let mut preview_col = div()
+            .absolute()
+            .bottom(px(24.0))
+            .left(gpui::relative(hr.clamp(clamp_range.0, clamp_range.1)))
+            .ml(px(ml_offset))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(5.0));
+
+        if let Some(frame) = thumb_img {
+            preview_col = preview_col.child(
+                div()
+                    .w(px(160.0))
+                    .h(px(90.0))
+                    .rounded(px(9.0))
+                    .border_1()
+                    .border_color(tokens.border_glass)
+                    .bg(tokens.l0_stage)
+                    .shadow(elevated_popover_shadow())
+                    .overflow_hidden()
+                    .child(
+                        img(ImageSource::Render(frame))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            );
+        }
+
+        preview_col = preview_col.child(
             div()
-                .absolute()
-                .bottom(px(24.0))
-                .left(gpui::relative(hr.clamp(0.06, 0.94)))
-                .ml(px(-36.0))
+                .max_w(px(220.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .px(px(10.0))
                 .py(px(4.0))
                 .rounded(px(8.0))
@@ -213,6 +311,8 @@ pub fn render_timeline_row(
                 .text_color(tokens.fg_primary)
                 .child(label),
         );
+
+        rail = rail.child(preview_col);
     }
 
     let mut row = div()
@@ -224,7 +324,9 @@ pub fn render_timeline_row(
         .gap(px(10.0))
         .child(
             div()
-                .w(px(54.0))
+                .w(px(58.0))
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_size(px(11.0))
                 .text_color(tokens.fg_secondary)
                 .child(cur_label),
@@ -234,7 +336,9 @@ pub fn render_timeline_row(
     if win_width >= 640.0 {
         let mut dur_el = div()
             .id("timeline-duration-toggle")
-            .w(px(58.0))
+            .w(px(64.0))
+            .flex_shrink_0()
+            .whitespace_nowrap()
             .text_right()
             .text_size(px(11.0))
             .text_color(tokens.fg_muted)
