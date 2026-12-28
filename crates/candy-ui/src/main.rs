@@ -154,7 +154,17 @@ fn main() {
                 }
             }
             window.defer(cx, |win, _| win.activate_window());
-            cx.new(|cx| PlayerShell::new(ctrl, video_host, main_hwnd, cx))
+            let shell = cx.new(|cx| PlayerShell::new(ctrl, video_host, main_hwnd, cx));
+            let shell_for_close = shell.clone();
+            window.on_window_should_close(cx, move |_win, cx| {
+                shell_for_close.update(cx, |s, _| {
+                    let _ = s.ctrl.engine.set_volume(0);
+                    let _ = s.ctrl.engine.set_paused(true);
+                    s.ctrl.on_app_shutdown();
+                });
+                true
+            });
+            shell
         })
         .detach();
     });

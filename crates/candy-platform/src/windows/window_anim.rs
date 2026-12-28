@@ -16,7 +16,9 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::core::BOOL;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, KillTimer, PostMessageW,
     SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
@@ -331,16 +333,31 @@ pub(crate) fn begin_close_timer_if_needed(ui: HWND, video_hwnd_raw: isize) {
     cancel_geom_anim(ui);
 
     unsafe {
-        // Hide `ui` FIRST and `video_hwnd` immediately after in the same turn so DWM drops both atomically
-        // without ever showing a hollow border frame after the video layer disappears.
-        if IsWindowVisible(ui).as_bool() {
-            let _ = ShowWindow(ui, SW_HIDE);
-        }
+        // Disable Windows 11 DWM hide/close transition animation on both layers before hiding so `ui`
+        // never lingers as a hollow semi-transparent ghost frame after `video_hwnd` vanishes.
+        let disable_transitions = BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            ui,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&disable_transitions as *const BOOL).cast(),
+            size_of::<BOOL>() as u32,
+        );
         if video_hwnd_raw != 0 {
             let vh = HWND(video_hwnd_raw as *mut c_void);
+            let _ = DwmSetWindowAttribute(
+                vh,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&disable_transitions as *const BOOL).cast(),
+                size_of::<BOOL>() as u32,
+            );
+            if IsWindowVisible(ui).as_bool() {
+                let _ = ShowWindow(ui, SW_HIDE);
+            }
             if IsWindowVisible(vh).as_bool() {
                 let _ = ShowWindow(vh, SW_HIDE);
             }
+        } else if IsWindowVisible(ui).as_bool() {
+            let _ = ShowWindow(ui, SW_HIDE);
         }
         CLOSING_COMPLETE.store(true, Ordering::Release);
         let _ = PostMessageW(Some(ui), WM_CLOSE, WPARAM(0), LPARAM(0));

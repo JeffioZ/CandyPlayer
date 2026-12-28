@@ -51,11 +51,21 @@ impl PlayerShell {
         }
         let _ = self.ctrl.engine.set_volume(0);
         let _ = self.ctrl.engine.set_paused(true);
-        self.ctrl.on_app_shutdown();
         if let Some(host) = &self.video_host {
-            host.request_graceful_close();
             #[cfg(target_os = "windows")]
-            return;
+            {
+                // Hide both layers immediately via top-level message pump; `on_app_shutdown` disk/SQLite I/O
+                // runs right after in `on_window_should_close` once the window is already gone from screen.
+                host.request_graceful_close();
+                return;
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                self.ctrl.on_app_shutdown();
+                host.request_graceful_close();
+            }
+        } else {
+            self.ctrl.on_app_shutdown();
         }
         cx.quit();
     }
