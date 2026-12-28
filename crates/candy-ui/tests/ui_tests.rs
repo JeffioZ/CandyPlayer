@@ -91,15 +91,17 @@ fn hdr_120nit_token_dimming_and_anti_flicker_latch_and_cadence_aura() {
     assert!(latch.is_visible());
 
     // CadenceAura renders a complete 336x336 @2x static V3-B frame at t=0 and activates ripples on tap
+    // (on headless CI runners with OS reduced-motion enabled, animation ticks are intentionally skipped).
+    let reduced = candy_platform::prefers_reduced_motion();
     let mut cadence = CadenceAuraState::default();
     let (rest_img, waiting_intro) = cadence.render_frame();
-    assert!(waiting_intro);
+    assert_eq!(waiting_intro, !reduced);
     assert_eq!(rest_img.size(0).width.0, 336);
     assert_eq!(rest_img.size(0).height.0, 336);
     cadence.set_pressed(true);
     cadence.trigger_tap();
     let (tap_img, active) = cadence.render_frame();
-    assert!(active);
+    assert_eq!(active, !reduced);
     assert_eq!(tap_img.size(0).width.0, 336);
     assert!(hdr_dim.playhead_thumb.r < sdr.playhead_thumb.r);
 }
