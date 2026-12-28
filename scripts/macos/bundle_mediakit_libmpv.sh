@@ -91,7 +91,7 @@ for f in "${OUT_ABS}"/*.dylib; do
   done < <(otool -l "$f" | awk '/cmd LC_RPATH/{f=1} f && /path /{print $2; f=0}')
 done
 
-LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar|/Users/' || true)"
+LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '^[[:space:]]' | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar|/Users/|/nix/store' || true)"
 if [[ -n "${LEAKS}" ]]; then
   echo "ERROR: Found non-portable dylib references:" >&2
   echo "${LEAKS}" >&2

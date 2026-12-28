@@ -85,7 +85,7 @@ for f in "${OUT_ABS}"/*.dylib; do
   dedup_rpaths "$f"
 done
 
-LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' || true)"
+LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '^[[:space:]]' | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' || true)"
 if [[ -n "${LEAKS}" ]]; then
   echo "ERROR: Found non-portable Homebrew dylib references:" >&2
   echo "${LEAKS}" >&2
