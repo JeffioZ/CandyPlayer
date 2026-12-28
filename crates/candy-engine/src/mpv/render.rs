@@ -6,7 +6,7 @@ use std::path::Path;
 /// Base initialization options applied before `mpv_initialize()` for zero-copy 10-bit HDR & fast startup.
 pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
     let mut opts = vec![
-        ("vo", "gpu-next"),
+        ("vo", if cfg!(target_os = "macos") { "gpu-next,gpu" } else { "gpu-next" }),
         ("keep-open", "yes"),
         ("idle", "yes"),
         ("osc", "no"),
@@ -41,7 +41,7 @@ pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
 
     #[cfg(target_os = "macos")]
     {
-        opts.push(("gpu-api", "vulkan"));
+        opts.push(("gpu-api", "auto"));
         opts.push(("hwdec", "videotoolbox"));
     }
 

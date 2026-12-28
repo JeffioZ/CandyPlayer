@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Download prebuilt self-contained macOS libmpv dylibs from media-kit/libmpv-darwin-build
+# (used for Intel x86_64 on Apple Silicon runners where Homebrew no longer supports x86_64).
+
+set -euo pipefail
+
+OUT_DIR="${1:-target/libmpv-macos-x86_64}"
+ARCH="${2:-x86_64}"
+RELEASE_TAG="${3:-v0.7.3}"
+
+case "${ARCH}" in
+  x86_64|amd64)
+    ASSET_ARCH="amd64"
+    EXPECTED_ARCH="x86_64"
+    ;;
+  arm64|aarch64)
+    ASSET_ARCH="arm64"
+    EXPECTED_ARCH="arm64"
+    ;;
+  *)
+    echo "ERROR: Unsupported arch '${ARCH}'" >&2
+    exit 1
+    ;;
+esac
+
+ASSET_NAME="libmpv-libs_${RELEASE_TAG}_macos-${ASSET_ARCH}-video-full.tar.gz"
+DOWNLOAD_URL="https://github.com/media-kit/libmpv-darwin-build/releases/download/${RELEASE_TAG}/${ASSET_NAME}"
+
+rm -rf "${OUT_DIR}"
+mkdir -p "${OUT_DIR}"
+OUT_ABS="$(cd "${OUT_DIR}" && pwd)"
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+
+echo "Downloading ${DOWNLOAD_URL}..."
+curl -fsSL --retry 3 "${DOWNLOAD_URL}" -o "${TMP_DIR}/${ASSET_NAME}"
+tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "${TMP_DIR}"
+
+# Copy regular dylibs first, then recreate soname symlinks pointing to sibling basenames (avoids duplicate copies)
+while IFS= read -r -d '' dylib; do
+  base="$(basename "${dylib}")"
+  if [[ ! -e "${OUT_ABS}/${base}" ]]; then
+    cp "${dylib}" "${OUT_ABS}/${base}"
+    chmod 755 "${OUT_ABS}/${base}"
+  fi
+done < <(find "${TMP_DIR}" -type f -name '*.dylib' -print0)
+
+while IFS= read -r -d '' link; do
+  base="$(basename "${link}")"
+  resolved="$(/usr/bin/perl -MCwd=realpath -e 'print realpath($ARGV[0]) // ""' "${link}")"
+  target_base="$(basename "${resolved}")"
+  if [[ -n "${resolved}" && ! -e "${OUT_ABS}/${base}" && -f "${OUT_ABS}/${target_base}" ]]; then
+    ln -sf "${target_base}" "${OUT_ABS}/${base}"
+  fi
+done < <(find "${TMP_DIR}" -type l -name '*.dylib' -print0)
+
+# Ensure libmpv.2.dylib exists (some builds ship libmpv.dylib or versioned symlink)
+if [[ ! -f "${OUT_ABS}/libmpv.2.dylib" ]]; then
+  if [[ -f "${OUT_ABS}/libmpv.dylib" ]]; then
+    cp "${OUT_ABS}/libmpv.dylib" "${OUT_ABS}/libmpv.2.dylib"
+  else
+    MPV_FOUND="$(find "${OUT_ABS}" -maxdepth 1 -name 'libmpv*.dylib' | head -n 1 || true)"
+    if [[ -z "${MPV_FOUND}" ]]; then
+      echo "ERROR: No libmpv*.dylib found inside ${ASSET_NAME}" >&2
+      exit 1
+    fi
+    cp "${MPV_FOUND}" "${OUT_ABS}/libmpv.2.dylib"
+  fi
+  chmod 755 "${OUT_ABS}/libmpv.2.dylib"
+fi
+
+# Rewrite install names and @rpath / @executable_path references to @loader_path/ so all sibling dylibs resolve cleanly
+for f in "${OUT_ABS}"/*.dylib; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  base="$(basename "$f")"
+  install_name_tool -id "@loader_path/${base}" "$f" 2>/dev/null || true
+  while IFS= read -r dep; do
+    [[ -z "${dep}" ]] && continue
+    dep_base="$(basename "${dep}")"
+    if [[ -e "${OUT_ABS}/${dep_base}" ]]; then
+      install_name_tool -change "${dep}" "@loader_path/${dep_base}" "$f" 2>/dev/null || true
+    fi
+  done < <(otool -L "$f" | tail -n +2 | awk '{print $1}')
+done
+
+LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar|/Users/' || true)"
+if [[ -n "${LEAKS}" ]]; then
+  echo "ERROR: Found non-portable dylib references:" >&2
+  echo "${LEAKS}" >&2
+  exit 1
+fi
+
+for f in "${OUT_ABS}"/*.dylib; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  codesign --force -s - "$f"
+done
+
+ARCHS="$(lipo -archs "${OUT_ABS}/libmpv.2.dylib")"
+if [[ " ${ARCHS} " != *" ${EXPECTED_ARCH} "* ]]; then
+  echo "ERROR: libmpv.2.dylib has arch '${ARCHS}', expected '${EXPECTED_ARCH}'" >&2
+  exit 1
+fi
+
+ls -lh "${OUT_ABS}/libmpv.2.dylib"
+file "${OUT_ABS}/libmpv.2.dylib"
+otool -L "${OUT_ABS}/libmpv.2.dylib"
+echo "Bundled prebuilt media-kit libmpv (${EXPECTED_ARCH}) into ${OUT_ABS}"
