@@ -89,16 +89,15 @@ jobs:
       - name: Run Workspace Tests
         run: cargo test --workspace
 
-      - name: Install macOS packaging tools
+      - name: Install ARM64 Homebrew libmpv & MoltenVK (ARM64 runners only)
+        if: runner.arch == 'ARM64'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          if [[ "$(uname -m)" == "arm64" ]]; then
-            brew install librsvg dylibbundler mpv molten-vk
-          else
-            brew install librsvg || true
-          fi
+        run: brew install dylibbundler mpv molten-vk
+
+      - name: Build macOS SVG iconset renderer (resvg)
+        run: cargo build -p candy-ui --example render_iconset
 
       - name: Build & Package macOS arm64 (.app)
         run: |
@@ -113,7 +112,8 @@ jobs:
           else
             bash scripts/macos/bundle_mediakit_libmpv.sh "${LIBMPV_DIR}" "arm64"
           fi
-          bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/aarch64-apple-darwin/release/CandyPlayer"
+          RENDER_ICONSET_BIN="${GITHUB_WORKSPACE}/target/debug/examples/render_iconset" \
+            bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/aarch64-apple-darwin/release/CandyPlayer"
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"
           if [[ -f "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib" ]]; then
@@ -137,7 +137,8 @@ jobs:
           ZIP_PATH="${PKG_ROOT}/CandyPlayer-macos-x86_64.zip"
           mkdir -p "${PKG_ROOT}"
           bash scripts/macos/bundle_mediakit_libmpv.sh "${LIBMPV_DIR}" "x86_64"
-          bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/x86_64-apple-darwin/release/CandyPlayer"
+          RENDER_ICONSET_BIN="${GITHUB_WORKSPACE}/target/debug/examples/render_iconset" \
+            bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/x86_64-apple-darwin/release/CandyPlayer"
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
