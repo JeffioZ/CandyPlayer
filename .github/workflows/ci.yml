@@ -51,3 +51,46 @@ jobs:
 
       - name: Run Workspace Tests
         run: cargo test --workspace
+
+  package-macos:
+    name: Build & Package macOS App (arm64)
+    needs: check-and-test
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: macos-release-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-release-cargo-
+            macOS-cargo-
+
+      - name: Install librsvg for .icns rendering
+        run: brew install librsvg
+
+      - name: Build CandyPlayer Release binary
+        run: cargo build --release -p candy-ui
+
+      - name: Package CandyPlayer.app bundle
+        run: |
+          bash scripts/macos/package_app.sh target/release/CandyPlayer.app
+          ditto -c -k --sequesterRsrc --keepParent target/release/CandyPlayer.app target/release/CandyPlayer-macos-arm64.zip
+
+      - name: Upload CandyPlayer.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CandyPlayer-macos-arm64
+          path: target/release/CandyPlayer-macos-arm64.zip
+          retention-days: 14

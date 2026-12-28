@@ -219,7 +219,7 @@ pub fn render_empty_stage(
             .child(menu_item_row(
                 "split-open-url",
                 lbl_url,
-                Some("Ctrl+U"),
+                Some(if cfg!(target_os = "macos") { "Cmd+U" } else { "Ctrl+U" }),
                 tokens,
                 cx.listener(|this, _, _, cx| {
                     this.ctrl.toggle_popover(ActivePopover::OpenUrl);

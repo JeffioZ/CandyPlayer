@@ -177,8 +177,7 @@ pub fn render_tab_advanced(
                             this.ctrl.hotkey_conflict_notice = None;
                             this.ctrl.logger.set_enabled(false);
                             this.sync_host_pin_state();
-                            #[cfg(target_os = "windows")]
-                            candy_platform::windows::video_host::DualLayerHdrHost::set_edge_snap(
+                            candy_platform::video_host::set_global_edge_snap(
                                 this.ctrl.settings.general.edge_snap,
                             );
                             if had_ctx_menu {

@@ -35,14 +35,87 @@ use candy_core::config::settings::{
     MouseClickAction, MouseWheelAction, compute_auto_video_client_px,
 };
 use candy_core::state::MediaKind;
+use candy_platform::VideoHost;
 use gpui::{
     Animation, AnimationExt as _, AnyWindowHandle, AppContext as _, Bounds, Context, ExternalPaths,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, Window, div, ease_out_quint, px, rgba,
 };
-use std::collections::{HashMap, HashSet};
+use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+
+static PENDING_OPEN_URLS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+
+/// Queue URLs/file paths received from OS file-association open events (e.g. macOS `application:openURLs:`).
+pub fn push_pending_open_urls(urls: Vec<String>) {
+    if urls.is_empty() {
+        return;
+    }
+    let q = PENDING_OPEN_URLS.get_or_init(|| Mutex::new(VecDeque::new()));
+    let mut guard = q.lock();
+    for u in urls {
+        if !u.trim().is_empty() {
+            guard.push_back(u);
+        }
+    }
+}
+
+fn drain_pending_open_urls() -> Vec<String> {
+    let Some(q) = PENDING_OPEN_URLS.get() else {
+        return Vec::new();
+    };
+    q.lock().drain(..).collect()
+}
+
+/// Convert a `file://` URL (with percent-encoding) into a local `PathBuf`, or return `None` for network URLs.
+pub fn decode_file_url_to_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let rest = if let Some(r) = trimmed.strip_prefix("file://localhost") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("file://") {
+        r
+    } else if !trimmed.contains("://") {
+        return Some(PathBuf::from(trimmed));
+    } else {
+        return None;
+    };
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            decoded.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    let path_str = String::from_utf8(decoded).ok()?;
+    #[cfg(target_os = "windows")]
+    let path_str = path_str
+        .strip_prefix('/')
+        .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+        .map(str::to_string)
+        .unwrap_or(path_str);
+    Some(PathBuf::from(path_str))
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
 
 #[cfg(target_os = "windows")]
 use candy_platform::windows::{
@@ -50,15 +123,13 @@ use candy_platform::windows::{
     media_keys::{SystemMediaKey, poll_pressed_media_key},
     taskbar::{TaskbarCommand, drain_taskbar_commands, update_taskbar_state},
     touch::exceeds_wake_deadzone,
-    video_host::DualLayerHdrHost,
     window_anim,
 };
 
 pub struct PlayerShell {
     pub ctrl: AppController,
     pub focus_handle: FocusHandle,
-    #[cfg(target_os = "windows")]
-    pub hdr_host: Option<DualLayerHdrHost>,
+    pub video_host: Option<Arc<dyn VideoHost>>,
     #[cfg(target_os = "windows")]
     pub audio_watchdog: AudioEndpointWatchdog,
     pub last_mini_geom: (bool, bool, bool),
@@ -79,12 +150,11 @@ pub struct PlayerShell {
 impl PlayerShell {
     pub fn new(
         mut ctrl: AppController,
-        #[cfg(target_os = "windows")] hdr_host: Option<DualLayerHdrHost>,
+        video_host: Option<Arc<dyn VideoHost>>,
         main_hwnd: Option<isize>,
         cx: &mut Context<Self>,
     ) -> Self {
-        #[cfg(target_os = "windows")]
-        if let Some(host) = hdr_host {
+        if let Some(host) = &video_host {
             ctrl.window_center_px = host.query_window_center_px();
             ctrl.refresh_display_hdr_state();
         }
@@ -93,8 +163,7 @@ impl PlayerShell {
         let shell = Self {
             ctrl,
             focus_handle,
-            #[cfg(target_os = "windows")]
-            hdr_host,
+            video_host,
             #[cfg(target_os = "windows")]
             audio_watchdog: AudioEndpointWatchdog::new(),
             last_mini_geom: (false, true, false),
@@ -397,16 +466,26 @@ impl PlayerShell {
             && self.ctrl.snapshot.is_playing
         {
             let locked = self.ctrl.platform.is_session_locked();
-            #[cfg(target_os = "windows")]
-            let minimized = self.hdr_host.is_some_and(|h| h.is_iconic());
-            #[cfg(not(target_os = "windows"))]
-            let minimized = false;
+            let minimized = self.video_host.as_ref().is_some_and(|h| h.is_iconic());
             if locked || minimized {
                 let _ = self.ctrl.engine.set_paused(true);
                 self.ctrl.snapshot.is_playing = false;
                 self.ctrl.auto_paused_by_system = true;
                 dirty = true;
             }
+        }
+
+        // Drain OS file-association / URL open events (e.g. macOS Finder double-click or Dock drop)
+        let incoming_urls = drain_pending_open_urls();
+        if !incoming_urls.is_empty() {
+            for (idx, raw) in incoming_urls.into_iter().enumerate() {
+                if let Some(path) = decode_file_url_to_path(&raw) {
+                    self.ctrl.open_path(path, idx == 0);
+                } else {
+                    self.ctrl.open_url(&raw);
+                }
+            }
+            dirty = true;
         }
 
         let cursor_must_be_visible = !self.ctrl.open_child_windows.is_empty()
@@ -451,8 +530,7 @@ impl PlayerShell {
         if let Some(deadline) = self.video_layer_hide_deadline {
             if now >= deadline {
                 self.video_layer_hide_deadline = None;
-                #[cfg(target_os = "windows")]
-                if let Some(host) = self.hdr_host {
+                if let Some(host) = &self.video_host {
                     host.set_video_layer_active(false);
                 }
                 dirty = true;
@@ -595,7 +673,7 @@ impl PlayerShell {
                 dirty = true;
             }
 
-            if let Some(host) = self.hdr_host {
+            if let Some(host) = &self.video_host {
                 if window_anim::is_close_requested() && !self.ctrl.close_fade_pump_started {
                     self.begin_graceful_window_close(cx);
                     return;
@@ -616,33 +694,6 @@ impl PlayerShell {
                         dirty = true;
                     }
                 }
-                if self.ctrl.fit_video_pending
-                    && self.ctrl.video_source_size.0 >= 64
-                    && self.ctrl.video_source_size.1 >= 64
-                {
-                    self.ctrl.fit_video_pending = false;
-                    if !self.ctrl.is_fullscreen
-                        && !host.is_zoomed_or_iconic()
-                        && let Some((cur_cw, _, max_cw, max_ch, dpi_scale)) =
-                            host.query_client_and_work_metrics()
-                        && let Some((cw, ch)) = compute_auto_video_client_px(
-                            self.ctrl.settings.general.open_window_behavior,
-                            self.ctrl.video_source_size.0,
-                            self.ctrl.video_source_size.1,
-                            cur_cw,
-                            max_cw,
-                            max_ch,
-                            dpi_scale,
-                        )
-                    {
-                        host.resize_client_centered(cw, ch, false);
-                    }
-                }
-
-                let inside = host.is_cursor_inside_window();
-                if self.handle_pointer_inside_change(inside) {
-                    dirty = true;
-                }
 
                 for tb_cmd in drain_taskbar_commands() {
                     match tb_cmd {
@@ -661,20 +712,65 @@ impl PlayerShell {
                     }
                 }
 
-                let tb_state = if self.ctrl.snapshot.media_kind == MediaKind::Empty {
-                    candy_platform::TaskbarPlaybackState::NoProgress
-                } else if self.ctrl.snapshot.is_playing {
-                    candy_platform::TaskbarPlaybackState::NormalPlaying
-                } else {
-                    candy_platform::TaskbarPlaybackState::PausedAmber
-                };
-                update_taskbar_state(
-                    host.ui_hwnd,
-                    tb_state,
-                    self.ctrl.snapshot.position_sec,
-                    self.ctrl.snapshot.duration_sec,
-                    self.ctrl.playlist_items.len() > 1,
-                );
+                if let Some(ui_hwnd) = host.ui_window_raw() {
+                    let tb_state = if self.ctrl.snapshot.media_kind == MediaKind::Empty {
+                        candy_platform::TaskbarPlaybackState::NoProgress
+                    } else if self.ctrl.snapshot.is_playing {
+                        candy_platform::TaskbarPlaybackState::NormalPlaying
+                    } else {
+                        candy_platform::TaskbarPlaybackState::PausedAmber
+                    };
+                    update_taskbar_state(
+                        ui_hwnd,
+                        tb_state,
+                        self.ctrl.snapshot.position_sec,
+                        self.ctrl.snapshot.duration_sec,
+                        self.ctrl.playlist_items.len() > 1,
+                    );
+                }
+            }
+        }
+
+        if let Some(host) = &self.video_host {
+            if self.ctrl.fit_video_pending
+                && self.ctrl.video_source_size.0 >= 64
+                && self.ctrl.video_source_size.1 >= 64
+            {
+                self.ctrl.fit_video_pending = false;
+                if !self.ctrl.is_fullscreen
+                    && !host.is_zoomed_or_iconic()
+                    && let Some((cur_cw, _, max_cw, max_ch, dpi_scale)) =
+                        host.query_client_and_work_metrics()
+                    && let Some((cw, ch)) = compute_auto_video_client_px(
+                        self.ctrl.settings.general.open_window_behavior,
+                        self.ctrl.video_source_size.0,
+                        self.ctrl.video_source_size.1,
+                        cur_cw,
+                        max_cw,
+                        max_ch,
+                        dpi_scale,
+                    )
+                {
+                    host.resize_client_centered(cw, ch, false);
+                }
+            }
+
+            let inside = host.is_cursor_inside_window();
+            if self.handle_pointer_inside_change(inside) {
+                dirty = true;
+            }
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                let cur_center = host.query_window_center_px();
+                if cur_center != self.ctrl.window_center_px {
+                    self.ctrl.window_center_px = cur_center;
+                    let prev_hdr = self.ctrl.display_hdr_enabled;
+                    if self.ctrl.refresh_display_hdr_state() != prev_hdr {
+                        self.ctrl.apply_engine_smart_policy();
+                        dirty = true;
+                    }
+                }
             }
         }
 
@@ -963,8 +1059,7 @@ impl Render for PlayerShell {
         let os_fs = window.is_fullscreen();
         if self.ctrl.is_fullscreen != os_fs {
             self.ctrl.is_fullscreen = os_fs;
-            #[cfg(target_os = "windows")]
-            if let Some(host) = self.hdr_host {
+            if let Some(host) = &self.video_host {
                 host.set_fullscreen_chrome(os_fs);
             }
         }
@@ -977,6 +1072,9 @@ impl Render for PlayerShell {
         {
             if self.last_viewport_size.0 > 0.0 {
                 self.clear_hover_transients();
+                if let Some(host) = &self.video_host {
+                    host.sync_video_bounds();
+                }
             }
             self.last_viewport_size = (win_w, win_h);
         }
@@ -1004,8 +1102,7 @@ impl Render for PlayerShell {
         let cur_mini_geom = (mini_active, mini_lrc_vis, mini_pl_vis);
         if self.last_mini_geom != cur_mini_geom {
             self.last_mini_geom = cur_mini_geom;
-            #[cfg(target_os = "windows")]
-            if let Some(host) = self.hdr_host {
+            if let Some(host) = &self.video_host {
                 host.sync_mini_audio_window(mini_active, mini_lrc_vis, mini_pl_vis);
             }
         }
@@ -1022,8 +1119,7 @@ impl Render for PlayerShell {
                 self.last_video_media_path = self.ctrl.snapshot.media_path.clone();
                 self.video_layer_shown_at = Some(Instant::now());
                 self.video_frame_ready_at = None;
-                #[cfg(target_os = "windows")]
-                if let Some(host) = self.hdr_host {
+                if let Some(host) = &self.video_host {
                     host.set_video_layer_active(true);
                 }
             }
@@ -1586,5 +1682,19 @@ impl Render for PlayerShell {
                 .into_any_element();
         }
         root.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod open_url_tests {
+    use super::decode_file_url_to_path;
+
+    #[test]
+    fn decodes_percent_encoded_file_urls_and_skips_http() {
+        let p = decode_file_url_to_path("file:///Users/alice/My%20Movie%20%E4%B8%AD%E6%96%87.mkv")
+            .expect("should decode file URL");
+        assert!(p.to_string_lossy().ends_with("My Movie 中文.mkv"));
+        assert!(decode_file_url_to_path("https://example.com/live.m3u8").is_none());
+        assert!(decode_file_url_to_path("smb://nas/movies/demo.mkv").is_none());
     }
 }

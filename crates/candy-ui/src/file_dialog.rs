@@ -49,9 +49,8 @@ fn run_sta_dialog<T: Send + 'static>(
         let _ = tx.try_send(None);
         return rx;
     }
-    #[cfg(target_os = "windows")]
     if let Some(hwnd) = pinned_hwnd {
-        candy_platform::windows::video_host::DualLayerHdrHost::set_topmost_raw(hwnd, false);
+        candy_platform::video_host::set_topmost_raw(hwnd, false);
     }
     let _ = std::thread::Builder::new()
         .name("candy-file-dialog".into())
@@ -59,11 +58,8 @@ fn run_sta_dialog<T: Send + 'static>(
             struct Guard(Option<isize>);
             impl Drop for Guard {
                 fn drop(&mut self) {
-                    #[cfg(target_os = "windows")]
                     if let Some(hwnd) = self.0 {
-                        candy_platform::windows::video_host::DualLayerHdrHost::set_topmost_raw(
-                            hwnd, true,
-                        );
+                        candy_platform::video_host::set_topmost_raw(hwnd, true);
                     }
                     DIALOG_OPEN_LOCK.store(false, Ordering::Release);
                 }
@@ -77,9 +73,8 @@ fn run_sta_dialog<T: Send + 'static>(
 
 impl PlayerShell {
     fn pinned_hwnd_for_dialog(&self) -> Option<isize> {
-        #[cfg(target_os = "windows")]
         if self.ctrl.is_pinned() {
-            return self.hdr_host.map(|h| h.ui_hwnd);
+            return self.video_host.as_ref().and_then(|h| h.ui_window_raw());
         }
         None
     }

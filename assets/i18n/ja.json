@@ -85,6 +85,8 @@
   "set_hdr_dim": "HDR UI・字幕の明るさ",
   "set_win_hdr_calib": "Windows HDR キャリブレーション",
   "set_open_hdr_calib": "ツールを開く",
+  "set_mac_hdr_calib": "macOS ディスプレイと EDR 設定",
+  "set_open_mac_hdr_calib": "ディスプレイ設定を開く",
   "set_grp_audio": "オーディオ出力",
   "set_audio_dev": "出力デバイス",
   "set_hdmi_pass": "HDMI パススルー",

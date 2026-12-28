@@ -154,3 +154,69 @@ fn association_icon_categories_and_default_icon_resource_ids() {
         r#""C:\Apps\CandyPlayer\CandyPlayer.exe",-105"#
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_display_keychain_power_and_geometry_parsers() {
+    use candy_platform::macos::display::parse_sp_displays_json;
+    use candy_platform::macos::keychain::parse_security_generic_password;
+    use candy_platform::macos::power::parse_pmset_batt;
+    use candy_platform::macos::video_host::{
+        CGPoint, CGRect, CGSize, appkit_rect_to_center_px, appkit_rect_to_top_left_origin,
+        compute_centered_appkit_frame, point_in_rect,
+    };
+
+    let sample_json = r#"{
+        "SPDisplaysDataType": [{
+            "sppci_model": "Apple M3 Max",
+            "spdisplays_vendor": "sppci_vendor_Apple",
+            "spdisplays_ndrvs": [{
+                "_name": "Color LCD",
+                "_spdisplays_pixels": "3456 x 2234",
+                "spdisplays_resolution": "1728 x 1117",
+                "spdisplays_display_type": "spdisplays_built-in_retina_xdr",
+                "spdisplays_main": "spdisplays_yes"
+            }]
+        }]
+    }"#;
+    let (gpus, monitors) = parse_sp_displays_json(sample_json);
+    assert_eq!(gpus.len(), 1);
+    assert_eq!(gpus[0].vendor_id, 0x106B);
+    assert_eq!(monitors.len(), 1);
+    assert_eq!(monitors[0].bounds.right, 3456);
+    assert_eq!(monitors[0].bounds.bottom, 2234);
+    assert!((monitors[0].scale_factor - 2.0).abs() < 0.01);
+    assert!(monitors[0].hdr_active);
+
+    let pair = parse_security_generic_password(
+        "    \"acct\"<blob>=\"alice\"\n",
+        "password: 0x73656372657421  \"secret!\"\n",
+    );
+    assert_eq!(pair, Some(("alice".into(), "secret!".into())));
+
+    let batt = parse_pmset_batt(
+        "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=123)\t18%; discharging; 1:45 remaining present: true\n",
+    );
+    assert!(batt.has_battery);
+    assert!(!batt.is_charging);
+    assert_eq!(batt.percent, 18);
+    assert!(batt.is_low_20_percent);
+    assert_eq!(batt.remaining_minutes, Some(105));
+
+    let frame = CGRect {
+        origin: CGPoint { x: 200.0, y: 100.0 },
+        size: CGSize { width: 1000.0, height: 600.0 },
+    };
+    assert_eq!(appkit_rect_to_top_left_origin(frame, 1000.0), (200, 300));
+    assert_eq!(appkit_rect_to_center_px(frame, 1000.0, 2.0), (1400, 1200));
+
+    let vis = CGRect {
+        origin: CGPoint { x: 0.0, y: 60.0 },
+        size: CGSize { width: 1728.0, height: 1019.0 },
+    };
+    let centered = compute_centered_appkit_frame(frame, vis, 1200.0, 700.0);
+    assert_eq!(centered.size.width, 1200.0);
+    assert_eq!(centered.size.height, 700.0);
+    assert!(point_in_rect(CGPoint { x: 500.0, y: 400.0 }, centered));
+    assert!(!point_in_rect(CGPoint { x: 5.0, y: 5.0 }, centered));
+}

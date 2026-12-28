@@ -72,9 +72,9 @@ impl PlatformServices for MacPlatformServices {
             .map(|m| m.work_area)
             .unwrap_or(RectPx {
                 left: 0,
-                top: 38,
-                right: 1728,
-                bottom: 1050,
+                top: 76,
+                right: 3456,
+                bottom: 2100,
             })
     }
 
@@ -121,7 +121,13 @@ impl PlatformServices for MacPlatformServices {
         keychain::load_keychain_credential(target)
     }
 
-    fn set_cursor_visible(&self, _visible: bool) {}
+    fn set_cursor_visible(&self, visible: bool) {
+        video_host::set_cursor_visible(visible);
+    }
+
+    fn is_session_locked(&self) -> bool {
+        power::is_session_locked()
+    }
 
     fn reveal_in_file_manager(&self, path: &std::path::Path) -> Result<()> {
         let _ = std::process::Command::new("/usr/bin/open")

@@ -60,7 +60,14 @@ fn main() {
     } else {
         default_size
     };
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    app.on_open_urls(|urls| {
+        candy_ui::app_shell::push_pending_open_urls(urls);
+    });
+    app.on_reopen(|cx| {
+        cx.activate(true);
+    });
+    app.run(move |cx: &mut App| {
         cx.set_app_identity("com.candyfamily.candyplayer", "CandyPlayer");
         let main_window_id = std::rc::Rc::new(std::cell::Cell::new(None));
         let main_id_for_close = main_window_id.clone();
@@ -98,13 +105,19 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("CandyPlayer".into()), appears_transparent: true, traffic_light_position: None,
+                title: Some("CandyPlayer".into()),
+                appears_transparent: true,
+                traffic_light_position: if cfg!(target_os = "macos") {
+                    Some(gpui::point(px(12.0), px(12.0)))
+                } else {
+                    None
+                },
             }),
             app_owns_titlebar_drag: true,
             window_background: WindowBackgroundAppearance::Transparent,
             window_min_size: Some(size(px(480.0), px(270.0))),
             focus: true,
-            show: false, // Pre-draw Frame 1 & upload D3D11 textures before mapping onto DWM
+            show: !cfg!(target_os = "windows"), // On Windows, pre-draw Frame 1 before mapping onto DWM
             ..Default::default()
         };
 
@@ -121,37 +134,27 @@ fn main() {
             let main_hwnd = extract_macos_ns_view(window);
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             let main_hwnd: Option<isize> = None;
-            #[cfg(target_os = "windows")]
-            let hdr_host = main_hwnd.and_then(|ui| {
-                candy_platform::windows::video_host::DualLayerHdrHost::bind_overlay(ui, s.general.edge_snap).ok()
+
+            let video_host = main_hwnd.and_then(|raw| {
+                candy_platform::video_host::bind_video_host(raw, s.general.edge_snap).ok()
             });
-            #[cfg(target_os = "windows")]
-            let wid = hdr_host.map(|h| h.video_hwnd as i64);
-            #[cfg(target_os = "macos")]
-            let wid = main_hwnd.and_then(|view| {
-                candy_platform::video_host::bind_video_host(view, s.general.edge_snap)
-                    .ok()
-                    .and_then(|h| h.video_wid())
-            });
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            let wid: Option<i64> = None;
+            let wid = video_host.as_ref().and_then(|h| h.video_wid());
 
             let engine = DeferredPlaybackEngine::spawn(wid, Some(p.engine_conf.clone()));
             let mut ctrl = AppController::new(p, s, k, d, l, engine, pl);
-            #[cfg(target_os = "windows")]
-            let cursor_in = hdr_host.is_none_or(|h| h.is_cursor_inside_window());
-            #[cfg(not(target_os = "windows"))]
-            let cursor_in = true;
+            let cursor_in = video_host
+                .as_ref()
+                .is_none_or(|h| h.is_cursor_inside_window());
             ctrl.pointer_inside_window = cursor_in;
             if let Some(initial_file) = m {
                 ctrl.open_path(initial_file, true);
-                // File-association launch: enter clean immersive cinema directly if cursor sits outside over Explorer!
+                // File-association launch: enter clean immersive cinema directly if cursor sits outside over Explorer/Finder!
                 if ctrl.snapshot.media_kind == candy_core::state::MediaKind::Video {
                     ctrl.chrome_visible = cursor_in || ctrl.settings.general.chrome_always_visible;
                 }
             }
             window.defer(cx, |win, _| win.activate_window());
-            cx.new(|cx| PlayerShell::new(ctrl, #[cfg(target_os = "windows")] hdr_host, main_hwnd, cx))
+            cx.new(|cx| PlayerShell::new(ctrl, video_host, main_hwnd, cx))
         })
         .detach();
     });

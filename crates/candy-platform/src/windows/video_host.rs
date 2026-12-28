@@ -600,6 +600,10 @@ impl crate::video_host::VideoHost for DualLayerHdrHost {
         DualLayerHdrHost::query_window_origin(self)
     }
 
+    fn query_window_center_px(&self) -> Option<(i32, i32)> {
+        DualLayerHdrHost::query_window_center_px(self)
+    }
+
     fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool) {
         DualLayerHdrHost::resize_client_centered(self, target_cw, target_ch, restore_if_zoomed);
     }

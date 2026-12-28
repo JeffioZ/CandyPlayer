@@ -85,6 +85,8 @@
   "set_hdr_dim": "HDR UI & Subtitle Brightness",
   "set_win_hdr_calib": "Windows HDR Calibration",
   "set_open_hdr_calib": "Open Calibration",
+  "set_mac_hdr_calib": "macOS Display & EDR Settings",
+  "set_open_mac_hdr_calib": "Open Displays",
   "set_grp_audio": "Audio Output",
   "set_audio_dev": "Output Device",
   "set_hdmi_pass": "HDMI Bitstream Passthrough",

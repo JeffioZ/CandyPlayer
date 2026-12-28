@@ -820,7 +820,7 @@ pub fn render_playlist_drawer(
                                     with_tip(
                                         "pl-search-toggle",
                                     "搜索列表".into(),
-                                    Some("Ctrl+F"),
+                                    Some(if cfg!(target_os = "macos") { "Cmd+F" } else { "Ctrl+F" }),
                                     true,
                                     icon_button(
                                         "pl-search-toggle",

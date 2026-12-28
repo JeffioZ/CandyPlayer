@@ -2,10 +2,57 @@
 
 use crate::BatteryStatus;
 use parking_lot::Mutex;
+use std::ffi::{c_char, c_void};
 use std::fs::{File, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::process::{Child, Command};
 use std::sync::OnceLock;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> *const c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFStringCreateWithCString(
+        alloc: *const c_void,
+        c_str: *const c_char,
+        encoding: u32,
+    ) -> *const c_void;
+    fn CFDictionaryGetValue(the_dict: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFGetTypeID(cf: *const c_void) -> usize;
+    fn CFBooleanGetValue(boolean: *const c_void) -> u8;
+    fn CFRelease(cf: *const c_void);
+}
+
+const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+/// Query macOS CoreGraphics session dictionary for `CGSSessionScreenIsLocked`.
+pub fn is_session_locked() -> bool {
+    unsafe {
+        let dict = CGSessionCopyCurrentDictionary();
+        if dict.is_null() {
+            return false;
+        }
+        let key = CFStringCreateWithCString(
+            std::ptr::null(),
+            c"CGSSessionScreenIsLocked".as_ptr(),
+            K_CF_STRING_ENCODING_UTF8,
+        );
+        let mut locked = false;
+        if !key.is_null() {
+            let val = CFDictionaryGetValue(dict, key);
+            if !val.is_null() && CFGetTypeID(val) == CFBooleanGetTypeID() {
+                locked = CFBooleanGetValue(val) != 0;
+            }
+            CFRelease(key);
+        }
+        CFRelease(dict);
+        locked
+    }
+}
 
 static CAFFEINATE_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
 static SINGLE_INSTANCE_LOCK: OnceLock<Mutex<Option<File>>> = OnceLock::new();

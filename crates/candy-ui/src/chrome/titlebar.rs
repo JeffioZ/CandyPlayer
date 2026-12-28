@@ -162,7 +162,7 @@ pub fn render_titlebar(
         right = right.child(with_tip(
             "titlebar-mini-btn",
             ctrl.i18n.tr("mini_mode").to_string(),
-            Some("Ctrl+M"),
+            Some(if cfg!(target_os = "macos") { "Cmd+Shift+M" } else { "Ctrl+M" }),
             true,
             icon_button(
                 "titlebar-mini-btn",
@@ -218,7 +218,7 @@ pub fn render_titlebar(
         .child(with_tip(
             "titlebar-settings-btn",
             "偏好设置".into(),
-            Some("Ctrl+,"),
+            Some(if cfg!(target_os = "macos") { "Cmd+," } else { "Ctrl+," }),
             true,
             icon_button(
                 "titlebar-settings-btn",
@@ -240,7 +240,7 @@ pub fn render_titlebar(
 
     #[cfg(target_os = "windows")]
     {
-        let is_max = shell.hdr_host.is_some_and(|h| h.is_maximized());
+        let is_max = shell.video_host.as_ref().is_some_and(|h| h.is_maximized());
         right = right
             .child(
                 div()
@@ -407,11 +407,17 @@ pub fn render_titlebar(
                 .child(title_text),
         );
 
+    let mac_traffic_light_pad = if cfg!(target_os = "macos") && !ctrl.is_fullscreen {
+        72.0
+    } else {
+        12.0
+    };
     let bar = div()
         .id("player-titlebar")
         .w_full()
         .h(px(40.0))
-        .px(px(12.0))
+        .pl(px(mac_traffic_light_pad))
+        .pr(px(12.0))
         .flex()
         .items_center()
         .justify_between()

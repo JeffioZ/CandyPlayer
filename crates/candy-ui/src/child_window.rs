@@ -239,7 +239,23 @@ pub fn configure_child_window_chrome(window: &Window, owner_hwnd: Option<isize>,
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn configure_child_window_chrome(window: &Window, owner_hwnd: Option<isize>, topmost: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    candy_platform::macos::video_host::configure_child_window_chrome(
+        appkit.ns_view.as_ptr() as isize,
+        owner_hwnd,
+        topmost,
+    );
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn configure_child_window_chrome(_window: &Window, _owner_hwnd: Option<isize>, _topmost: bool) {}
 
 /// Sync a child window's OS Z-order (`HWND_TOPMOST` / `HWND_NOTOPMOST`) with the main window's
@@ -273,7 +289,22 @@ pub fn sync_child_window_topmost(window: &Window, topmost: bool) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn sync_child_window_topmost(window: &Window, topmost: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    candy_platform::macos::video_host::sync_child_window_topmost(
+        appkit.ns_view.as_ptr() as isize,
+        topmost,
+    );
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn sync_child_window_topmost(_window: &Window, _topmost: bool) {}
 
 /// Hand foreground focus back to the main owner window BEFORE tearing down an owned child window.
@@ -295,7 +326,12 @@ pub fn restore_owner_focus_before_close(owner_hwnd: Option<isize>) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn restore_owner_focus_before_close(owner_hwnd: Option<isize>) {
+    candy_platform::macos::video_host::restore_owner_focus_before_close(owner_hwnd);
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn restore_owner_focus_before_close(_owner_hwnd: Option<isize>) {}
 
 pub struct ChildModalWindow {

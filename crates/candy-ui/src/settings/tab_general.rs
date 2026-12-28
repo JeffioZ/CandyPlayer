@@ -140,8 +140,7 @@ pub fn render_tab_general(
                     cx.listener(|this, _, _, cx| {
                         let next = !this.ctrl.settings.general.edge_snap;
                         this.ctrl.settings.general.edge_snap = next;
-                        #[cfg(target_os = "windows")]
-                        candy_platform::windows::video_host::DualLayerHdrHost::set_edge_snap(next);
+                        candy_platform::video_host::set_global_edge_snap(next);
                         let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
                         cx.notify();
                     }),

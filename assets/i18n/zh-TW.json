@@ -85,6 +85,8 @@
   "set_hdr_dim": "HDR 介面與字幕亮度",
   "set_win_hdr_calib": "Windows HDR 螢幕校準",
   "set_open_hdr_calib": "開啟校準工具",
+  "set_mac_hdr_calib": "macOS 顯示器與 EDR 設定",
+  "set_open_mac_hdr_calib": "開啟顯示器設定",
   "set_grp_audio": "音訊輸出",
   "set_audio_dev": "輸出裝置類型",
   "set_hdmi_pass": "HDMI 位元流直通",

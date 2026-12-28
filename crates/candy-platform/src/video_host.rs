@@ -11,6 +11,8 @@ pub trait VideoHost: Send + Sync {
     fn ui_window_raw(&self) -> Option<isize>;
     /// Show or hide the underlying video rendering layer (hidden on Empty/Audio stages).
     fn set_video_layer_active(&self, active: bool);
+    /// Synchronize the underlying video surface bounds after UI window resize (needed on macOS child NSWindow).
+    fn sync_video_bounds(&self) {}
     /// Toggle OS fullscreen window chrome (e.g., Win11 rounded corners/borders).
     fn set_fullscreen_chrome(&self, fullscreen: bool);
     /// Synchronize floating Mini Music Bar window geometry/clipping.
@@ -28,6 +30,8 @@ pub trait VideoHost: Send + Sync {
     fn is_maximized(&self) -> bool;
     fn toggle_maximize(&self);
     fn query_window_origin(&self) -> Option<(i32, i32)>;
+    /// Return current outer window center `(x, y)` in physical screen pixels for multi-monitor HDR matching.
+    fn query_window_center_px(&self) -> Option<(i32, i32)>;
     fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool);
     fn request_graceful_close(&self);
 }
@@ -59,7 +63,9 @@ pub fn bind_video_host(ui_window_raw: isize, edge_snap: bool) -> Result<Arc<dyn 
 pub fn set_global_edge_snap(enabled: bool) {
     #[cfg(target_os = "windows")]
     crate::windows::video_host::DualLayerHdrHost::set_edge_snap(enabled);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    crate::macos::video_host::set_edge_snap(enabled);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let _ = enabled;
 }
 
@@ -67,7 +73,9 @@ pub fn set_global_edge_snap(enabled: bool) {
 pub fn set_global_audio_min_size_mode(is_audio_mode: bool) {
     #[cfg(target_os = "windows")]
     crate::windows::video_host::DualLayerHdrHost::set_audio_min_size_mode(is_audio_mode);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    crate::macos::video_host::set_audio_min_size_mode(is_audio_mode);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let _ = is_audio_mode;
 }
 
@@ -75,7 +83,9 @@ pub fn set_global_audio_min_size_mode(is_audio_mode: bool) {
 pub fn set_topmost_raw(ui_window_raw: isize, topmost: bool) {
     #[cfg(target_os = "windows")]
     crate::windows::video_host::DualLayerHdrHost::set_topmost_raw(ui_window_raw, topmost);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    crate::macos::video_host::set_topmost_raw(ui_window_raw, topmost);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let _ = (ui_window_raw, topmost);
 }
 
@@ -111,6 +121,9 @@ impl VideoHost for FallbackVideoHost {
     }
     fn toggle_maximize(&self) {}
     fn query_window_origin(&self) -> Option<(i32, i32)> {
+        None
+    }
+    fn query_window_center_px(&self) -> Option<(i32, i32)> {
         None
     }
     fn resize_client_centered(&self, _w: i32, _h: i32, _restore: bool) {}

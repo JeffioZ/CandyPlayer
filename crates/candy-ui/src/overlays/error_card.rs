@@ -179,7 +179,11 @@ pub fn render_undo_toast(
             )
             .child(secondary_button(
                 "undo-toast-btn",
-                "撤销 (Ctrl+Z)",
+                if cfg!(target_os = "macos") {
+                    "撤销 (Cmd+Z)"
+                } else {
+                    "撤销 (Ctrl+Z)"
+                },
                 tokens,
                 false,
                 false,

@@ -205,7 +205,7 @@ pub fn render_playlist_toolbar(
                 .child(with_tip(
                     "pl-select-mode-btn",
                     "多选管理".into(),
-                    Some("Ctrl+A"),
+                    Some(if cfg!(target_os = "macos") { "Cmd+A" } else { "Ctrl+A" }),
                     true,
                     icon_button(
                         "pl-select-mode-btn",

@@ -120,7 +120,11 @@ pub fn render_open_url_window_content(
                                     .child(if has_text && !can_play {
                                         "请输入包含协议前缀的完整地址（如 https:// 或 rtsp://）"
                                     } else {
-                                        "支持 HTTP / HLS (.m3u8) / RTSP / RTMP / WebDAV · Ctrl+V 粘贴"
+                                        if cfg!(target_os = "macos") {
+                                            "支持 HTTP / HLS (.m3u8) / RTSP / RTMP / WebDAV · Cmd+V 粘贴"
+                                        } else {
+                                            "支持 HTTP / HLS (.m3u8) / RTSP / RTMP / WebDAV · Ctrl+V 粘贴"
+                                        }
                                     }),
                             )
                             .child(

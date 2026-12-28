@@ -29,14 +29,14 @@ pub fn default_retina_monitors() -> Vec<MonitorDescriptor> {
         bounds: RectPx {
             left: 0,
             top: 0,
-            right: 1728,
-            bottom: 1117,
+            right: 3456,
+            bottom: 2234,
         },
         work_area: RectPx {
             left: 0,
-            top: 38,
-            right: 1728,
-            bottom: 1050,
+            top: 76,
+            right: 3456,
+            bottom: 2100,
         },
         scale_factor: 2.0,
         hdr_active: true,
@@ -154,21 +154,24 @@ pub fn parse_sp_displays_json(json_text: &str) -> (Vec<GpuAdapterInfo>, Vec<Moni
                     None
                 };
 
-                let menu_bar = if is_primary { 38 } else { 25 };
+                let menu_bar_px = ((if is_primary { 38.0 } else { 25.0 }) * scale_factor).round() as i32;
+                let dock_px = (60.0 * scale_factor).round() as i32;
+                let phys_w = px_w.max((logical_w as f32 * scale_factor).round() as i32);
+                let phys_h = px_h.max((logical_h as f32 * scale_factor).round() as i32);
                 monitors.push(MonitorDescriptor {
                     id: format!("display-{idx}-{d_idx}"),
                     name: d_name,
                     bounds: RectPx {
                         left: 0,
                         top: 0,
-                        right: logical_w,
-                        bottom: logical_h,
+                        right: phys_w,
+                        bottom: phys_h,
                     },
                     work_area: RectPx {
                         left: 0,
-                        top: menu_bar,
-                        right: logical_w,
-                        bottom: (logical_h - 60).max(menu_bar + 200),
+                        top: menu_bar_px,
+                        right: phys_w,
+                        bottom: (phys_h - dock_px).max(menu_bar_px + 200),
                     },
                     scale_factor,
                     hdr_active,

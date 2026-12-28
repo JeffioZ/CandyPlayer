@@ -163,7 +163,7 @@ pub fn render_context_menu(
             .child(ctx_item(
                 "ctx-goto-time",
                 "跳转到指定时间…",
-                Some("Ctrl+G"),
+                Some(if cfg!(target_os = "macos") { "Cmd+G" } else { "Ctrl+G" }),
                 is_empty,
                 tokens,
                 cx.listener(|this, _, _, cx| {
@@ -176,7 +176,7 @@ pub fn render_context_menu(
             .child(ctx_item(
                 "ctx-open",
                 "打开文件…",
-                Some("Ctrl+O"),
+                Some(if cfg!(target_os = "macos") { "Cmd+O" } else { "Ctrl+O" }),
                 false,
                 tokens,
                 cx.listener(|this, _, _, cx| {
@@ -200,7 +200,7 @@ pub fn render_context_menu(
             .child(ctx_item(
                 "ctx-open-url",
                 "打开网址 / 流媒体…",
-                Some("Ctrl+U"),
+                Some(if cfg!(target_os = "macos") { "Cmd+U" } else { "Ctrl+U" }),
                 false,
                 tokens,
                 cx.listener(|this, _, _, cx| {
@@ -226,7 +226,7 @@ pub fn render_context_menu(
             .child(ctx_item(
                 "ctx-shot",
                 "视频截图",
-                Some("Ctrl+E"),
+                Some(if cfg!(target_os = "macos") { "Cmd+S" } else { "Ctrl+E" }),
                 is_empty || is_audio,
                 tokens,
                 cx.listener(|this, _, _, cx| {
@@ -286,7 +286,7 @@ pub fn render_context_menu(
                 } else {
                     "进入迷你模式"
                 },
-                Some("Ctrl+M"),
+                Some(if cfg!(target_os = "macos") { "Cmd+Shift+M" } else { "Ctrl+M" }),
                 !is_audio,
                 tokens,
                 cx.listener(|this, _, _, cx| {
@@ -299,7 +299,7 @@ pub fn render_context_menu(
             .child(ctx_item(
                 "ctx-search",
                 "快速搜片",
-                Some("Ctrl+K"),
+                Some(if cfg!(target_os = "macos") { "Cmd+K" } else { "Ctrl+K" }),
                 false,
                 tokens,
                 cx.listener(|this, _, _, cx| {
@@ -340,7 +340,7 @@ pub fn render_context_menu(
             .child(ctx_item(
                 "ctx-settings",
                 "偏好设置",
-                Some("Ctrl+,"),
+                Some(if cfg!(target_os = "macos") { "Cmd+," } else { "Ctrl+," }),
                 false,
                 tokens,
                 cx.listener(|this, _, _, cx| {
@@ -674,7 +674,7 @@ pub fn render_timeline_context_menu(
             .child(ctx_item(
                 "tl-ctx-goto",
                 "跳转到指定时间…",
-                Some("Ctrl+G"),
+                Some(if cfg!(target_os = "macos") { "Cmd+G" } else { "Ctrl+G" }),
                 false,
                 tokens,
                 cx.listener(|this, _, _, cx| {

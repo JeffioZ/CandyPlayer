@@ -34,14 +34,19 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
         tokens,
     )];
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
+        let (calib_label_key, calib_btn_key) = if cfg!(target_os = "macos") {
+            ("set_mac_hdr_calib", "set_open_mac_hdr_calib")
+        } else {
+            ("set_win_hdr_calib", "set_open_hdr_calib")
+        };
         hdr_rows.push(settings_row(
-            i18n.tr("set_win_hdr_calib"),
+            i18n.tr(calib_label_key),
             false,
             secondary_button(
                 "set-win-hdr-calib",
-                i18n.tr("set_open_hdr_calib"),
+                i18n.tr(calib_btn_key),
                 tokens,
                 false,
                 false,

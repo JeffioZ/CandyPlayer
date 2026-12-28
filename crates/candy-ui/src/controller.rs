@@ -1004,10 +1004,10 @@ impl AppController {
     }
 }
 
-pub fn resolve_active_monitor<'a>(
-    monitors: &'a [candy_platform::MonitorDescriptor],
+pub fn resolve_active_monitor(
+    monitors: &[candy_platform::MonitorDescriptor],
     window_center_px: Option<(i32, i32)>,
-) -> Option<&'a candy_platform::MonitorDescriptor> {
+) -> Option<&candy_platform::MonitorDescriptor> {
     if let Some((cx, cy)) = window_center_px
         && let Some(mon) = monitors.iter().find(|m| {
             cx >= m.bounds.left

@@ -14,8 +14,7 @@ impl PlayerShell {
         self.ctrl.snapshot.mini_audio_mode = false;
         if self.ctrl.is_fullscreen {
             self.ctrl.is_fullscreen = false;
-            #[cfg(target_os = "windows")]
-            if let Some(host) = self.hdr_host {
+            if let Some(host) = &self.video_host {
                 host.set_fullscreen_chrome(false);
             }
             window.toggle_fullscreen();
@@ -23,8 +22,7 @@ impl PlayerShell {
         self.ctrl.window_scale_preset = Some(preset_idx);
         let (vw, vh) = self.ctrl.video_source_size;
         let mut hit_ceiling = false;
-        #[cfg(target_os = "windows")]
-        if let Some(host) = self.hdr_host
+        if let Some(host) = &self.video_host
             && let Some((_, _, max_cw, max_ch, dpi_scale)) = host.query_client_and_work_metrics()
         {
             let (cw, ch, clamped) =
@@ -45,8 +43,7 @@ impl PlayerShell {
             return;
         }
         self.ctrl.close_fade_pump_started = true;
-        #[cfg(target_os = "windows")]
-        if let Some(host) = self.hdr_host
+        if let Some(host) = &self.video_host
             && !self.ctrl.is_fullscreen
             && let Some(pos) = host.query_window_origin()
         {
@@ -55,22 +52,24 @@ impl PlayerShell {
         let _ = self.ctrl.engine.set_volume(0);
         let _ = self.ctrl.engine.set_paused(true);
         self.ctrl.on_app_shutdown();
-        #[cfg(target_os = "windows")]
-        if let Some(host) = self.hdr_host {
+        if let Some(host) = &self.video_host {
             host.request_graceful_close();
+            #[cfg(target_os = "windows")]
             return;
         }
         cx.quit();
     }
 
     pub fn begin_native_drag(&self) {
-        #[cfg(target_os = "windows")]
-        if let Some(host) = self.hdr_host { host.begin_synchronized_drag(); }
+        if let Some(host) = &self.video_host {
+            host.begin_synchronized_drag();
+        }
     }
 
     pub fn sync_host_pin_state(&self) {
-        #[cfg(target_os = "windows")]
-        if let Some(host) = self.hdr_host { host.set_always_on_top(self.ctrl.is_pinned()); }
+        if let Some(host) = &self.video_host {
+            host.set_always_on_top(self.ctrl.is_pinned());
+        }
     }
 
     pub fn minimize_host(&mut self, window: &mut Window) {
@@ -83,8 +82,7 @@ impl PlayerShell {
             self.toggle_host_fullscreen(window);
             return;
         }
-        #[cfg(target_os = "windows")]
-        if let Some(host) = self.hdr_host {
+        if let Some(host) = &self.video_host {
             host.toggle_maximize();
             return;
         }
@@ -95,8 +93,7 @@ impl PlayerShell {
         self.ctrl.pending_window_drag = None;
         self.ctrl.is_fullscreen = !self.ctrl.is_fullscreen;
         self.ctrl.fullscreen_transition_seq = self.ctrl.fullscreen_transition_seq.wrapping_add(1);
-        #[cfg(target_os = "windows")]
-        if let Some(host) = self.hdr_host {
+        if let Some(host) = &self.video_host {
             host.set_fullscreen_chrome(self.ctrl.is_fullscreen);
         }
         self.last_synced_pinned = None;

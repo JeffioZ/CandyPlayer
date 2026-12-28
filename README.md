@@ -82,9 +82,9 @@ CandyPlayer 启动时自动检测可执行文件同级目录是否存在 `data/`
 ## 当前实现范围说明
 
 - **已完成（Phase 1 · Windows 客户端）**：Windows 双窗口 10-bit HDR 宿主与贴边磁吸、`libmpv-2.dll` 硬件解码与音频增益链路、SQLite WAL + FTS5 媒体库与断点记忆、94 种音视频/原盘/列表格式分类与 Windows `HKCU` 文件关联、字幕编码自愈与多格式歌词引擎、完整 GPUI 界面组件与四语/三套快捷键预设。
-- **已完成（Phase 2 · 底层与跨端框架）**：
-  - `candy-platform`：抽离跨平台 `VideoHost` 接口，实装 macOS 显示器/GPU、系统字体、Keychain 凭据、防休眠/电量/`flock` 单实例锁与 `NSView` 窗口句柄绑定；补齐 Windows + macOS 双端 GitHub Actions CI（`clippy` 零警告门禁与工作区测试）。
+- **已完成（Phase 2 · 跨端平台与底层能力）**：
+  - `candy-platform` + `candy-ui`：统一跨平台 `VideoHost` 接口；完成 macOS 原生 `NSWindowBelow` 双窗口视频宿主、AppKit 窗口管理（置顶、原生拖拽、居中缩放、全屏 Space 适配、迷你音频模式、平衡计数光标隐藏与 `CGSession` 锁屏检测）、Retina 物理像素显示器/GPU 探针、Keychain 凭据、防休眠/电量/`flock` 单实例锁、Finder 文件关联打开（`on_open_urls` / `on_reopen`）、标题栏交通灯避让、模态子窗口及全仓 `Cmd+` 快捷键提示；配置 Windows + macOS 双端 GitHub Actions CI 及 macOS `CandyPlayer.app` 自动构建打包。
   - `candy-network` + `candy-engine` + `candy-core`：实装纯 Rust WebDAV（`PROPFIND` 与 Basic Auth）、SMB（Windows 原生 UNC / macOS `/Volumes` 映射）、DLNA/UPnP（SSDP 发现与 ContentDirectory 解析）、NFS 挂载点映射与统一 `MediaSourceRegistry`；引擎支持远端 URI 播放、256 MB 缓冲与 HTTP 请求头透传，SQLite 升级至 v2 增加 `remote_bookmarks` 持久化表（密码仅存系统凭据管理器/钥匙串）。
 - **待后续阶段接入（Phase 3 · 界面与真机打磨）**：
   - 局域网 / NAS 书签管理与远端目录浏览 UI。
-  - macOS 端界面实机适配、窗口手势与 `.app` 发行打包验收。
+  - macOS 真机实测验收与公证分发流程。
