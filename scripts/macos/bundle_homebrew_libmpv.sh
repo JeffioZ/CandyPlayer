@@ -5,19 +5,25 @@
 set -euo pipefail
 
 OUT_DIR="${1:-target/libmpv-macos}"
+BREW_PREFIX="${2:-$(brew --prefix)}"
+EXPECTED_ARCH="${3:-}"
 rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}/vulkan/icd.d"
 OUT_ABS="$(cd "${OUT_DIR}" && pwd)"
-BREW_PREFIX="$(brew --prefix)"
 
 LIBMPV_SRC="${BREW_PREFIX}/lib/libmpv.2.dylib"
 if [[ ! -f "${LIBMPV_SRC}" ]]; then
-  echo "ERROR: ${LIBMPV_SRC} not found. Run 'brew install mpv molten-vk dylibbundler' first." >&2
+  echo "ERROR: ${LIBMPV_SRC} not found. Install mpv into ${BREW_PREFIX} first." >&2
   exit 1
 fi
 
 cp -L "${LIBMPV_SRC}" "${OUT_ABS}/libmpv.2.dylib"
 chmod 755 "${OUT_ABS}/libmpv.2.dylib"
+
+SEARCH_ARGS=(--search-path "${BREW_PREFIX}/lib")
+for opt_lib in "${BREW_PREFIX}"/opt/*/lib; do
+  [[ -d "${opt_lib}" ]] && SEARCH_ARGS+=(--search-path "${opt_lib}")
+done
 
 dylibbundler \
   --overwrite-files \
@@ -25,14 +31,17 @@ dylibbundler \
   --fix-file "${OUT_ABS}/libmpv.2.dylib" \
   --dest-dir "${OUT_ABS}" \
   --install-path "@loader_path/" \
-  --search-path "${BREW_PREFIX}/lib"
+  "${SEARCH_ARGS[@]}"
 
 MOLTENVK_DYLIB="$(find "${BREW_PREFIX}/opt/molten-vk" -name 'libMoltenVK.dylib' | head -n 1 || true)"
-if [[ -n "${MOLTENVK_DYLIB}" ]]; then
-  cp -L "${MOLTENVK_DYLIB}" "${OUT_ABS}/libMoltenVK.dylib"
-  chmod 755 "${OUT_ABS}/libMoltenVK.dylib"
-  install_name_tool -id "@loader_path/libMoltenVK.dylib" "${OUT_ABS}/libMoltenVK.dylib"
-  cat > "${OUT_ABS}/vulkan/icd.d/MoltenVK_icd.json" <<'EOF'
+if [[ -z "${MOLTENVK_DYLIB}" ]]; then
+  echo "ERROR: libMoltenVK.dylib not found under ${BREW_PREFIX}/opt/molten-vk" >&2
+  exit 1
+fi
+cp -L "${MOLTENVK_DYLIB}" "${OUT_ABS}/libMoltenVK.dylib"
+chmod 755 "${OUT_ABS}/libMoltenVK.dylib"
+install_name_tool -id "@loader_path/libMoltenVK.dylib" "${OUT_ABS}/libMoltenVK.dylib"
+cat > "${OUT_ABS}/vulkan/icd.d/MoltenVK_icd.json" <<'EOF'
 {
   "file_format_version": "1.0.0",
   "ICD": {
@@ -42,7 +51,6 @@ if [[ -n "${MOLTENVK_DYLIB}" ]]; then
   }
 }
 EOF
-fi
 
 # Deduplicate LC_RPATH entries (macOS 15+ dyld rejects duplicate rpaths from dylibbundler)
 dedup_rpaths() {
@@ -77,5 +85,17 @@ for f in "${OUT_ABS}"/*.dylib; do
   codesign --force -s - "$f"
 done
 
+if [[ -n "${EXPECTED_ARCH}" ]]; then
+  for check_lib in "${OUT_ABS}/libmpv.2.dylib" "${OUT_ABS}/libMoltenVK.dylib"; do
+    [[ -f "${check_lib}" ]] || continue
+    ARCHS="$(lipo -archs "${check_lib}")"
+    if [[ " ${ARCHS} " != *" ${EXPECTED_ARCH} "* ]]; then
+      echo "ERROR: ${check_lib} has arch '${ARCHS}', expected '${EXPECTED_ARCH}'" >&2
+      exit 1
+    fi
+  done
+fi
+
 ls -lh "${OUT_ABS}/libmpv.2.dylib"
-echo "Bundled self-contained libmpv + MoltenVK into ${OUT_ABS}"
+file "${OUT_ABS}/libmpv.2.dylib"
+echo "Bundled self-contained libmpv + MoltenVK (${EXPECTED_ARCH:-auto}) into ${OUT_ABS}"

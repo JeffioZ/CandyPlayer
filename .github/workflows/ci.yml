@@ -87,14 +87,23 @@ jobs:
             macos-${{ matrix.arch }}-release-cargo-
             macOS-cargo-
 
-      - name: Install librsvg (and libmpv + MoltenVK for arm64 bundle)
+      - name: Install librsvg, libmpv & MoltenVK (${{ matrix.arch }})
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           if [[ "${{ matrix.arch }}" == "arm64" ]]; then
-            brew install librsvg mpv molten-vk dylibbundler
+            brew install librsvg dylibbundler mpv molten-vk
           else
-            brew install librsvg
+            brew install librsvg dylibbundler
+            if ! /usr/bin/pgrep -q oahd; then
+              /usr/sbin/softwareupdate --install-rosetta --agree-to-license || true
+            fi
+            unset HOMEBREW_PREFIX HOMEBREW_CELLAR HOMEBREW_REPOSITORY
+            export PATH="/usr/local/bin:/usr/local/sbin:${PATH}"
+            if [[ ! -x /usr/local/bin/brew ]]; then
+              NONINTERACTIVE=1 arch -x86_64 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+            fi
+            arch -x86_64 /usr/local/bin/brew install mpv molten-vk
           fi
 
       - name: Build CandyPlayer Release binary (${{ matrix.target }})
@@ -105,13 +114,16 @@ jobs:
           BIN_PATH="target/${{ matrix.target }}/release/CandyPlayer"
           APP_DIR="target/${{ matrix.target }}/release/CandyPlayer.app"
           ZIP_PATH="target/${{ matrix.target }}/release/CandyPlayer-macos-${{ matrix.arch }}.zip"
-          LIBMPV_DIR=""
+          LIBMPV_DIR="target/${{ matrix.target }}/release/libmpv-bundle"
           if [[ "${{ matrix.arch }}" == "arm64" ]]; then
-            LIBMPV_DIR="target/${{ matrix.target }}/release/libmpv-bundle"
-            bash scripts/macos/bundle_homebrew_libmpv.sh "${LIBMPV_DIR}"
+            BREW_PREFIX="/opt/homebrew"
+          else
+            BREW_PREFIX="/usr/local"
           fi
+          bash scripts/macos/bundle_homebrew_libmpv.sh "${LIBMPV_DIR}" "${BREW_PREFIX}" "${{ matrix.arch }}"
           bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "${BIN_PATH}"
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
+          file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
 
       - name: Upload CandyPlayer.app artifact
