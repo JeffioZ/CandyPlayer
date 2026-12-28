@@ -89,6 +89,30 @@ fn smart_policy_hdr_dimming_center_boost_and_bit_perfect_bypass() {
         sdr_plan
             .mpv_properties
             .iter()
+            .any(|(k, v)| k == "target-colorspace-hint" && v == "no")
+    );
+    assert!(
+        sdr_plan
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-trc" && v == "srgb")
+    );
+    assert!(
+        sdr_plan
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-prim" && v == "bt.709")
+    );
+    assert!(
+        sdr_plan
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-peak" && v == "203")
+    );
+    assert!(
+        sdr_plan
+            .mpv_properties
+            .iter()
             .any(|(k, v)| k == "tone-mapping" && v == "bt.2446a")
     );
     assert!(
@@ -96,6 +120,59 @@ fn smart_policy_hdr_dimming_center_boost_and_bit_perfect_bypass() {
             .mpv_properties
             .iter()
             .any(|(k, v)| k == "vid" && v == "no")
+    );
+
+    // Forced SDR tone-mapping on an HDR-capable display must hint the SDR target to the
+    // swapchain (`target-colorspace-hint=yes` + `target-colorspace-hint-mode=target`) so D3D11
+    // drops out of PQ/BT.2020 and runs libplacebo `bt.2446a` HDR->SDR mapping.
+    let forced_sdr_on_hdr = build_smart_policy(
+        &Settings::default(),
+        hdr_caps,
+        true,
+        2,
+        false,
+        false,
+        true,
+        VideoMode::Original,
+        AudioScene::Original,
+        ChannelMode::Auto,
+    );
+    assert!(!forced_sdr_on_hdr.should_dim_hdr_ui);
+    assert!(
+        forced_sdr_on_hdr
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-colorspace-hint" && v == "yes")
+    );
+    assert!(
+        forced_sdr_on_hdr
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-colorspace-hint-mode" && v == "target")
+    );
+    assert!(
+        forced_sdr_on_hdr
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-trc" && v == "srgb")
+    );
+    assert!(
+        forced_sdr_on_hdr
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-prim" && v == "bt.709")
+    );
+    assert!(
+        forced_sdr_on_hdr
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-peak" && v == "203")
+    );
+    assert!(
+        forced_sdr_on_hdr
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "tone-mapping" && v == "bt.2446a")
     );
 }
 
@@ -170,6 +247,44 @@ fn live_libmpv_headless_pipeline_decodes_hdr10_pq_and_500_percent_gain() {
         return;
     };
     assert!(engine.is_live_mpv());
+
+    // Verify every HDR passthrough and HDR->SDR tone-mapping property is accepted by libmpv-2.dll
+    let hdr_caps = DisplayCapabilities {
+        display_hdr_enabled: true,
+        max_luminance_nits: Some(1000),
+        ..Default::default()
+    };
+    for force_sdr in [false, true] {
+        let plan = build_smart_policy(
+            &Settings::default(),
+            hdr_caps,
+            true,
+            2,
+            false,
+            false,
+            force_sdr,
+            VideoMode::Original,
+            AudioScene::Original,
+            ChannelMode::Auto,
+        );
+        for (k, v) in &plan.mpv_properties {
+            if matches!(
+                k.as_str(),
+                "target-colorspace-hint"
+                    | "target-colorspace-hint-mode"
+                    | "target-trc"
+                    | "target-prim"
+                    | "target-peak"
+                    | "hdr-compute-peak"
+                    | "tone-mapping"
+                    | "gamut-mapping-mode"
+            ) {
+                engine
+                    .set_property_str(k, v)
+                    .unwrap_or_else(|e| panic!("libmpv rejected {k}={v}: {e}"));
+            }
+        }
+    }
 
     // Synthesize a 1.2s 10-bit BT.2020 PQ (HDR10) HEVC + FLAC sample via ffmpeg if installed
     let sample_mkv = tmp_dir.join("hdr10_sample.mkv");

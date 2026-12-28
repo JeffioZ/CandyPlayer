@@ -281,7 +281,7 @@ impl PlaybackEngine for MockPlaybackEngine {
             av_sync_ms: 0.0,
             certification: FormatCertification {
                 video_badge: (!is_audio).then(|| "DOLBY VISION".into()),
-                video_sub: (!is_audio).then(|| "HDR10 直通".into()),
+                video_sub: None,
                 audio_badge: Some(if is_audio {
                     "HI-RES AUDIO".into()
                 } else {

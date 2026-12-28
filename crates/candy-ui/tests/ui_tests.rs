@@ -233,7 +233,7 @@ fn keymap_lookup_fts_privacy_subtitle_boundaries_and_smart_policy() {
     assert!(plan
         .mpv_properties
         .iter()
-        .any(|(k, v)| k == "target-peak" && v == "auto"));
+        .any(|(k, v)| k == "target-peak" && v == "203"));
     assert!(plan
         .mpv_properties
         .iter()
@@ -325,4 +325,92 @@ fn playlist_multi_select_reorder_batch_delete_and_clear_with_undo() {
     assert_eq!(ctrl.snapshot.volume_percent, 175);
 
     let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn multi_monitor_hdr_resolution_and_format_osd_sub_labels() {
+    use candy_core::state::FormatCertification;
+    use candy_platform::{MonitorDescriptor, RectPx};
+    use candy_ui::controller::resolve_active_monitor;
+    use candy_ui::overlays::format_osd::resolve_video_sub_label;
+
+    let monitors = vec![
+        MonitorDescriptor {
+            id: "DISPLAY1".into(),
+            name: "Primary SDR".into(),
+            bounds: RectPx {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            work_area: RectPx {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1040,
+            },
+            scale_factor: 1.0,
+            hdr_active: false,
+            max_luminance_nits: None,
+            is_primary: true,
+        },
+        MonitorDescriptor {
+            id: "DISPLAY2".into(),
+            name: "Secondary HDR".into(),
+            bounds: RectPx {
+                left: 1920,
+                top: 0,
+                right: 5760,
+                bottom: 2160,
+            },
+            work_area: RectPx {
+                left: 1920,
+                top: 0,
+                right: 5760,
+                bottom: 2120,
+            },
+            scale_factor: 1.5,
+            hdr_active: true,
+            max_luminance_nits: Some(1000),
+            is_primary: false,
+        },
+    ];
+
+    // No window center yet -> primary SDR monitor
+    assert!(!resolve_active_monitor(&monitors, None).unwrap().hdr_active);
+    // Window dragged onto secondary HDR monitor -> HDR monitor selected
+    let sec = resolve_active_monitor(&monitors, Some((2800, 900))).unwrap();
+    assert!(sec.hdr_active);
+    assert_eq!(sec.max_luminance_nits, Some(1000));
+    // Out-of-bounds coordinates -> safely fall back to primary monitor
+    assert_eq!(
+        resolve_active_monitor(&monitors, Some((-500, -500)))
+            .unwrap()
+            .id,
+        "DISPLAY1"
+    );
+
+    // Format OSD video_sub labels: concise & consistent for HDR passthrough vs SDR mapping
+    let dovi = FormatCertification {
+        video_badge: Some("DOLBY VISION".into()),
+        video_sub: Some("Profile 8".into()),
+        is_hdr_active: true,
+        is_dual_dolby: true,
+        ..Default::default()
+    };
+    assert_eq!(resolve_video_sub_label(&dovi, true), "Profile 8 · HDR 直通");
+    assert_eq!(resolve_video_sub_label(&dovi, false), "Profile 8 · SDR 映射");
+
+    let hdr10 = FormatCertification {
+        video_badge: Some("HDR10".into()),
+        video_sub: None,
+        is_hdr_active: true,
+        ..Default::default()
+    };
+    assert_eq!(resolve_video_sub_label(&hdr10, true), "HDR 直通");
+    assert_eq!(resolve_video_sub_label(&hdr10, false), "SDR 映射");
+
+    let sdr = FormatCertification::default();
+    assert_eq!(resolve_video_sub_label(&sdr, false), "GPU-Next");
 }

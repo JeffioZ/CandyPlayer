@@ -78,11 +78,16 @@ pub struct PlayerShell {
 
 impl PlayerShell {
     pub fn new(
-        ctrl: AppController,
+        mut ctrl: AppController,
         #[cfg(target_os = "windows")] hdr_host: Option<DualLayerHdrHost>,
         main_hwnd: Option<isize>,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(target_os = "windows")]
+        if let Some(host) = hdr_host {
+            ctrl.window_center_px = host.query_window_center_px();
+            ctrl.refresh_display_hdr_state();
+        }
         let focus_handle = cx.focus_handle();
         let initial_pin = ctrl.is_pinned();
         let shell = Self {
@@ -604,6 +609,12 @@ impl PlayerShell {
                 if let Some((lx, ly)) = window_anim::take_user_manual_moved() {
                     self.ctrl.settings.general.saved_window_pos = Some((lx, ly));
                     let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
+                    self.ctrl.window_center_px = host.query_window_center_px();
+                    let prev_hdr = self.ctrl.display_hdr_enabled;
+                    if self.ctrl.refresh_display_hdr_state() != prev_hdr {
+                        self.ctrl.apply_engine_smart_policy();
+                        dirty = true;
+                    }
                 }
                 if self.ctrl.fit_video_pending
                     && self.ctrl.video_source_size.0 >= 64

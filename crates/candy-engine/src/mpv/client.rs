@@ -328,7 +328,9 @@ impl PlaybackEngine for MpvPlaybackEngine {
 
     fn apply_policy(&self, plan: &EnginePolicyPlan) -> Result<()> {
         for (k, v) in &plan.mpv_properties {
-            let _ = self.set_property_str(k, v);
+            if let Err(err) = self.set_property_str(k, v) {
+                tracing::warn!("mpv apply_policy skipped {k}={v}: {err}");
+            }
         }
         Ok(())
     }

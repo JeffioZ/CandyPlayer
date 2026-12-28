@@ -63,15 +63,30 @@ pub fn build_smart_policy(
     let hdr_passthrough = caps.display_hdr_enabled && !force_sdr_map_override;
     if hdr_passthrough {
         props.push(("target-colorspace-hint".into(), "yes".into()));
+        props.push(("target-colorspace-hint-mode".into(), "source".into()));
+        props.push(("target-trc".into(), "auto".into()));
+        props.push(("target-prim".into(), "auto".into()));
         props.push(("tone-mapping".into(), "auto".into()));
+        props.push(("gamut-mapping-mode".into(), "auto".into()));
         if let Some(nits) = caps.max_luminance_nits.filter(|&n| n >= 400) {
             props.push(("target-peak".into(), nits.to_string()));
         } else {
             props.push(("target-peak".into(), "auto".into()));
         }
     } else {
-        props.push(("target-colorspace-hint".into(), "no".into()));
-        props.push(("target-peak".into(), "auto".into()));
+        // On a Windows HDR display (`display_hdr_enabled == true`), `d3d11-output-csp=auto`
+        // keeps the DXGI swapchain in PQ/BT.2020 when `target-colorspace-hint=no`, which skips
+        // HDR->SDR tone-mapping. Hinting the explicit SDR target (`target-colorspace-hint=yes` +
+        // `target-colorspace-hint-mode=target` + `srgb`/`bt.709`/`203`) switches the swapchain to
+        // `G22_P709` via `SetColorSpace1` and forces libplacebo to run `bt.2446a` tone-mapping.
+        props.push((
+            "target-colorspace-hint".into(),
+            if caps.display_hdr_enabled { "yes" } else { "no" }.into(),
+        ));
+        props.push(("target-colorspace-hint-mode".into(), "target".into()));
+        props.push(("target-trc".into(), "srgb".into()));
+        props.push(("target-prim".into(), "bt.709".into()));
+        props.push(("target-peak".into(), "203".into()));
         props.push(("hdr-compute-peak".into(), "yes".into()));
         props.push(("tone-mapping".into(), "bt.2446a".into()));
         props.push(("gamut-mapping-mode".into(), "perceptual".into()));

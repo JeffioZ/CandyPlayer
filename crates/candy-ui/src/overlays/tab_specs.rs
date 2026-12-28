@@ -193,7 +193,8 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
             } else {
                 "S/W 软解"
             };
-            let hdr_label = if ctrl.snapshot.hdr_passthrough_active {
+            let effective_hdr = ctrl.effective_hdr_passthrough();
+            let hdr_label = if effective_hdr {
                 "HDR 直通"
             } else {
                 "SDR 映射"
@@ -231,18 +232,24 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             "specs-hdr-toggle",
                             hdr_label,
                             tokens,
-                            false,
+                            !effective_hdr && ctrl.snapshot.certification.is_hdr_active,
                             false,
                             cx.listener(|this, _, _, cx| {
-                                this.ctrl.snapshot.hdr_passthrough_active =
-                                    !this.ctrl.snapshot.hdr_passthrough_active;
-                                this.ctrl.apply_engine_smart_policy();
-                                let msg = if this.ctrl.snapshot.hdr_passthrough_active {
-                                    "已切换为 HDR 直通"
+                                let hdr_ready = this.ctrl.refresh_display_hdr_state();
+                                let (msg, warn) = if !hdr_ready {
+                                    this.ctrl.apply_engine_smart_policy();
+                                    ("当前显示器未开启系统 HDR，已保持 SDR 色调映射", true)
                                 } else {
-                                    "已切换为 SDR 色调映射"
+                                    this.ctrl.snapshot.hdr_passthrough_active =
+                                        !this.ctrl.snapshot.hdr_passthrough_active;
+                                    this.ctrl.apply_engine_smart_policy();
+                                    if this.ctrl.snapshot.hdr_passthrough_active {
+                                        ("已切换为 HDR 直通", false)
+                                    } else {
+                                        ("已切换为 SDR 色调映射", false)
+                                    }
                                 };
-                                this.ctrl.show_hud(msg, None, false);
+                                this.ctrl.show_hud(msg, None, warn);
                                 cx.notify();
                             }),
                         )),

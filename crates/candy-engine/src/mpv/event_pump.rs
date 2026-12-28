@@ -316,13 +316,13 @@ pub fn classify_format_certification(
     let (video_badge, video_sub, is_hdr) = if let Some(prof) = dovi_profile {
         (
             Some("DOLBY VISION".to_string()),
-            Some(format!("Profile {prof} · RPU 动态直通")),
+            Some(format!("Profile {prof}")),
             true,
         )
     } else if gamma_low.contains("pq") || gamma_low.contains("st2084") {
-        (Some("HDR10".to_string()), Some("PQ 10-bit 直通".to_string()), true)
+        (Some("HDR10".to_string()), None, true)
     } else if gamma_low.contains("hlg") {
-        (Some("HLG".to_string()), Some("HDR 广电直通".to_string()), true)
+        (Some("HLG".to_string()), None, true)
     } else {
         (None, None, false)
     };

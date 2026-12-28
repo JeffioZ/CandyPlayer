@@ -21,6 +21,8 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
         return None;
     }
     let tokens = shell.ctrl.tokens();
+    let effective_hdr = shell.ctrl.effective_hdr_passthrough();
+    let video_sub_label = resolve_video_sub_label(cert, effective_hdr);
 
     let badge_icon = if cert.is_dual_dolby
         || cert
@@ -68,11 +70,7 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
     if cert.is_dual_dolby {
         // Unified Dual-Dolby lockup: single Double-D emblem + `DOLBY VISION | DOLBY ATMOS`
         plaque = plaque
-            .child(cert_col(
-                "DOLBY VISION",
-                cert.video_sub.as_deref().unwrap_or("HDR 直通"),
-                tokens,
-            ))
+            .child(cert_col("DOLBY VISION", &video_sub_label, tokens))
             .child(div().w(px(1.0)).h(px(26.0)).bg(tokens.border_osd))
             .child(cert_col(
                 "DOLBY ATMOS",
@@ -81,11 +79,7 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
             ));
     } else {
         if let Some(vb) = &cert.video_badge {
-            plaque = plaque.child(cert_col(
-                vb,
-                cert.video_sub.as_deref().unwrap_or("GPU-Next"),
-                tokens,
-            ));
+            plaque = plaque.child(cert_col(vb, &video_sub_label, tokens));
         }
         if cert.video_badge.is_some() && cert.audio_badge.is_some() {
             plaque = plaque.child(div().w(px(1.0)).h(px(26.0)).bg(tokens.border_osd));
@@ -159,6 +153,20 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
+}
+
+pub fn resolve_video_sub_label(
+    cert: &candy_core::state::FormatCertification,
+    effective_hdr: bool,
+) -> String {
+    if cert.is_hdr_active {
+        let mode = if effective_hdr { "HDR 直通" } else { "SDR 映射" };
+        return match cert.video_sub.as_deref().filter(|s| !s.is_empty()) {
+            Some(detail) => format!("{detail} · {mode}"),
+            None => mode.to_string(),
+        };
+    }
+    cert.video_sub.as_deref().unwrap_or("GPU-Next").to_string()
 }
 
 fn cert_col(

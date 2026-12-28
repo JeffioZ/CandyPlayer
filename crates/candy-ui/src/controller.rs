@@ -301,6 +301,8 @@ pub struct AppController {
     pub settings_dirty_save_at: Option<Instant>,
     pub focus_initialized: bool,
     pub eof_handled_for_media: bool,
+    pub display_hdr_enabled: bool,
+    pub window_center_px: Option<(i32, i32)>,
 }
 
 impl AppController {
@@ -324,6 +326,9 @@ impl AppController {
         if playlist_items.len() != before_len {
             let _ = playlist_repo.replace_all(&playlist_items);
         }
+        let initial_monitors = platform_svc.enumerate_monitors();
+        let display_hdr_enabled =
+            resolve_active_monitor(&initial_monitors, None).is_some_and(|m| m.hdr_active);
         let snapshot = PlaybackSnapshot {
             volume_percent: u16::from(settings.playback.volume_percent),
             ..Default::default()
@@ -483,13 +488,26 @@ impl AppController {
             settings_dirty_save_at: None,
             focus_initialized: false,
             eof_handled_for_media: false,
+            display_hdr_enabled,
+            window_center_px: None,
             platform: platform_svc,
         }
     }
 
+    pub fn refresh_display_hdr_state(&mut self) -> bool {
+        let monitors = self.platform.enumerate_monitors();
+        self.display_hdr_enabled =
+            resolve_active_monitor(&monitors, self.window_center_px).is_some_and(|m| m.hdr_active);
+        self.display_hdr_enabled
+    }
+
+    pub fn effective_hdr_passthrough(&self) -> bool {
+        self.display_hdr_enabled && self.snapshot.hdr_passthrough_active
+    }
+
     pub fn tokens(&self) -> ThemeTokens {
         resolve_tokens(
-            self.snapshot.certification.is_hdr_active && self.snapshot.hdr_passthrough_active,
+            self.snapshot.certification.is_hdr_active && self.effective_hdr_passthrough(),
             self.settings.av.hdr_ui_dim_120nit,
         )
     }
@@ -958,10 +976,12 @@ impl AppController {
                 let _ = self.engine.set_property_str("d3d11-adapter", "");
             }
         }
-        let primary_mon = monitors.first();
+        let active_mon = resolve_active_monitor(&monitors, self.window_center_px);
+        let display_hdr_enabled = active_mon.is_some_and(|m| m.hdr_active);
+        self.display_hdr_enabled = display_hdr_enabled;
         let caps = DisplayCapabilities {
-            display_hdr_enabled: primary_mon.is_some_and(|m| m.hdr_active),
-            max_luminance_nits: primary_mon.and_then(|m| m.max_luminance_nits),
+            display_hdr_enabled,
+            max_luminance_nits: active_mon.and_then(|m| m.max_luminance_nits),
             // Only send WASAPI exclusive bitstream SPDIF when user explicitly routes to an HDMI AVR/eARC sink!
             has_avr_passthrough_sink: self.settings.av.hdmi_passthrough
                 && self.settings.av.audio_device == "avr-earc",
@@ -982,6 +1002,26 @@ impl AppController {
         );
         let _ = self.engine.apply_policy(&plan);
     }
+}
+
+pub fn resolve_active_monitor<'a>(
+    monitors: &'a [candy_platform::MonitorDescriptor],
+    window_center_px: Option<(i32, i32)>,
+) -> Option<&'a candy_platform::MonitorDescriptor> {
+    if let Some((cx, cy)) = window_center_px
+        && let Some(mon) = monitors.iter().find(|m| {
+            cx >= m.bounds.left
+                && cx < m.bounds.right
+                && cy >= m.bounds.top
+                && cy < m.bounds.bottom
+        })
+    {
+        return Some(mon);
+    }
+    monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| monitors.first())
 }
 
 pub fn is_bottom_bar_popover(p: ActivePopover) -> bool {

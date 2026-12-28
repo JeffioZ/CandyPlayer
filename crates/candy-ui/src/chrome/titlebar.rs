@@ -128,7 +128,7 @@ pub fn render_titlebar(
                     .w(px(5.0))
                     .h(px(5.0))
                     .rounded(px(999.0))
-                    .bg(if this_is_hdr(&ctrl.snapshot) {
+                    .bg(if this_is_hdr(ctrl) {
                         tokens.accent_hdr
                     } else {
                         tokens.accent_ok
@@ -442,6 +442,6 @@ pub fn render_titlebar(
     }
 }
 
-fn this_is_hdr(snap: &candy_core::state::PlaybackSnapshot) -> bool {
-    snap.certification.is_hdr_active && snap.hdr_passthrough_active
+fn this_is_hdr(ctrl: &crate::controller::AppController) -> bool {
+    ctrl.snapshot.certification.is_hdr_active && ctrl.effective_hdr_passthrough()
 }

@@ -479,6 +479,16 @@ impl DualLayerHdrHost {
         }
     }
 
+    /// Return current outer window center `(x, y)` in physical screen pixels for multi-monitor matching.
+    pub fn query_window_center_px(&self) -> Option<(i32, i32)> {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        let mut wr = RECT::default();
+        unsafe {
+            GetWindowRect(ui, &mut wr).ok()?;
+            Some(((wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2))
+        }
+    }
+
     /// Return current outer window `(left, top)` in logical pixels (`dp`) when not maximized/minimized,
     /// matching GPUI `Bounds::new(point(px(x), px(y)), ...)` coordinates across all DPI scales.
     pub fn query_window_origin(&self) -> Option<(i32, i32)> {

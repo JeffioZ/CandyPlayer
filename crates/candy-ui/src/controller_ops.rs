@@ -765,7 +765,12 @@ impl AppController {
         }
         self.snapshot.av_sync_ms = tel.av_sync_ms;
         if self.snapshot.certification != tel.certification {
+            let hdr_changed =
+                self.snapshot.certification.is_hdr_active != tel.certification.is_hdr_active;
             self.snapshot.certification = tel.certification;
+            if hdr_changed {
+                self.apply_engine_smart_policy();
+            }
             changed = true;
         }
         if tel.video_width > 0
