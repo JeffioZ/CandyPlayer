@@ -83,6 +83,8 @@
   "set_shot_fmt": "圖片格式",
   "set_grp_hdr": "HDR 與色彩",
   "set_hdr_dim": "HDR 介面與字幕亮度",
+  "set_sdr_gamma_fix": "HDR 下改善 SDR 發灰",
+  "set_sdr_gamma_fix_hint": "系統開啟 HDR 時，自動校正 SDR 影片的暗部發灰，切換不黑畫面",
   "set_win_hdr_calib": "Windows HDR 螢幕校準",
   "set_open_hdr_calib": "開啟校準工具",
   "set_mac_hdr_calib": "macOS 顯示器與 EDR 設定",

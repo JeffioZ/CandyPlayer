@@ -124,11 +124,16 @@ pub fn render_titlebar(
                 }),
             )
             .children((!loading_centered).then(|| {
+                let sw_fallback = !is_audio_stage
+                    && !crate::controller_ops::is_hwdec_effectively_active(
+                        &ctrl.snapshot.hwdec_current,
+                        ctrl.snapshot.hwdec_active,
+                    );
                 div()
                     .w(px(5.0))
                     .h(px(5.0))
                     .rounded(px(999.0))
-                    .bg(if this_is_hdr(ctrl) {
+                    .bg(if this_is_hdr(ctrl) || sw_fallback {
                         tokens.accent_hdr
                     } else {
                         tokens.accent_ok
@@ -136,6 +141,10 @@ pub fn render_titlebar(
             }))
             .child(
                 div()
+                    .max_w(px(168.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(if specs_active {

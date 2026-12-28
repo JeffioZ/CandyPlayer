@@ -83,6 +83,8 @@
   "set_shot_fmt": "Format",
   "set_grp_hdr": "HDR & Color",
   "set_hdr_dim": "HDR UI & Subtitle Brightness",
+  "set_sdr_gamma_fix": "Fix Washed-Out SDR in HDR Mode",
+  "set_sdr_gamma_fix_hint": "Corrects lifted blacks on SDR videos while system HDR is enabled, without display flicker",
   "set_win_hdr_calib": "Windows HDR Calibration",
   "set_open_hdr_calib": "Open Calibration",
   "set_mac_hdr_calib": "macOS Display & EDR Settings",

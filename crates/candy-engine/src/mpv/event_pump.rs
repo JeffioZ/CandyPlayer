@@ -85,8 +85,15 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
     let eof_reached = get_bool(api, handle, "eof-reached").unwrap_or(false);
     let idle_active = get_bool(api, handle, "idle-active").unwrap_or(false);
     let hwdec_current = get_str(api, handle, "hwdec-current").unwrap_or_default();
-    let video_codec = get_str(api, handle, "video-codec").unwrap_or_default();
+    let video_codec = get_str(api, handle, "video-codec-name")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| get_str(api, handle, "video-codec"))
+        .unwrap_or_default();
     let audio_codec = get_str(api, handle, "audio-codec-name").unwrap_or_default();
+    let audio_channels = get_i64(api, handle, "audio-params/channel-count")
+        .or_else(|| get_i64(api, handle, "audio-out-params/channel-count"))
+        .unwrap_or(0)
+        .clamp(0, 16) as u8;
     let (video_width, video_height) = read_display_video_dimensions(api, handle);
     let gamma = get_str(api, handle, "video-params/gamma")
         .or_else(|| get_str(api, handle, "video-dec-params/gamma"))
@@ -122,6 +129,7 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
         hwdec_current,
         video_codec,
         audio_codec,
+        audio_channels,
         video_width,
         video_height,
         fps,

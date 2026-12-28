@@ -7,6 +7,10 @@ pub mod chrome;
 pub mod components;
 pub mod controller;
 mod controller_ops;
+pub use controller_ops::{
+    format_audio_codec_badge, format_channel_layout_badge, format_video_codec_badge,
+    is_hwdec_effectively_active,
+};
 pub mod file_dialog;
 mod hotkey_router;
 pub mod overlays;

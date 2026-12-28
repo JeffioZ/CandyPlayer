@@ -7,10 +7,14 @@ use crate::components::motion::{animate_card_drop_state, animate_pane_reveal};
 use crate::components::pill_group::pill_group;
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::components::svg_icon::IconKind;
+use crate::controller_ops::{
+    format_audio_codec_badge, format_channel_layout_badge, format_video_codec_badge,
+    is_hwdec_effectively_active,
+};
 use candy_core::state::MediaKind;
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Styled, div, px,
+    ParentElement, StatefulInteractiveElement, Styled, div, px,
 };
 
 pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> Option<AnyElement> {
@@ -58,7 +62,9 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                     .child(
                         div()
                             .id("specs-reveal-path-btn")
-                            .max_w(px(250.0))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_right()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -119,31 +125,97 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 .child(spec_row("输出链路", output_chain, true, tokens))
                 .child(spec_row("播放引擎", ctrl.engine.backend_name(), false, tokens));
         } else {
-            let (vw, vh) = ctrl.video_source_size;
-            let video_line = if vw > 0 && vh > 0 {
-                format!(
-                    "{vw}×{vh} · {:.3} fps · {} kbps",
-                    ctrl.snapshot.fps, ctrl.snapshot.video_bitrate_kbps
-                )
-            } else {
-                format!(
-                    "{:.3} fps · {} kbps",
-                    ctrl.snapshot.fps, ctrl.snapshot.video_bitrate_kbps
-                )
-            };
-            let sync_line = format!(
-                "{:+.1} ms · {} 丢帧",
-                ctrl.snapshot.av_sync_ms, ctrl.snapshot.dropped_frames
+            let hw_effective = is_hwdec_effectively_active(
+                &ctrl.snapshot.hwdec_current,
+                ctrl.snapshot.hwdec_active,
             );
-            sheet = sheet
-                .child(spec_row("视频规格", &video_line, true, tokens))
-                .child(spec_row("同步与丢帧", &sync_line, true, tokens))
-                .child(spec_row(
-                    "色彩与引擎",
-                    &format!("{} · {}", ctrl.snapshot.specs_anchor_label, ctrl.engine.backend_name()),
-                    false,
-                    tokens,
+            let mut badges: Vec<(String, BadgeTone)> = Vec::with_capacity(5);
+            badges.push((
+                if hw_effective { "H/W" } else { "S/W" }.into(),
+                if hw_effective {
+                    BadgeTone::Ok
+                } else {
+                    BadgeTone::Neutral
+                },
+            ));
+            if let Some(v) = format_video_codec_badge(&ctrl.snapshot.video_codec) {
+                badges.push((v, BadgeTone::Neutral));
+            }
+            if let Some(hdr) = ctrl.snapshot.certification.video_badge.as_deref() {
+                let short_hdr = if hdr.eq_ignore_ascii_case("DOLBY VISION") {
+                    "DV"
+                } else {
+                    hdr
+                };
+                badges.push((
+                    short_hdr.into(),
+                    if ctrl.effective_hdr_passthrough() {
+                        BadgeTone::Hdr
+                    } else {
+                        BadgeTone::Neutral
+                    },
                 ));
+            }
+            if let Some(a) = format_audio_codec_badge(&ctrl.snapshot.audio_codec) {
+                badges.push((a, BadgeTone::Neutral));
+            }
+            if let Some(ch) = format_channel_layout_badge(ctrl.snapshot.audio_channels) {
+                badges.push((ch, BadgeTone::Neutral));
+            }
+
+            let badge_strip = div()
+                .w_full()
+                .min_h(px(30.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(tokens.row_divider)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.5))
+                        .text_color(tokens.fg_muted)
+                        .child("编解码"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(4.0))
+                        .children(
+                            badges
+                                .into_iter()
+                                .map(|(label, tone)| tech_badge(&label, tone, tokens)),
+                        ),
+                );
+
+            let (vw, vh) = ctrl.video_source_size;
+            let mut video_parts: Vec<String> = Vec::with_capacity(3);
+            if vw > 0 && vh > 0 {
+                video_parts.push(format!("{vw}×{vh}"));
+            }
+            if ctrl.snapshot.fps > 0.1 {
+                video_parts.push(format!("{:.3} fps", ctrl.snapshot.fps));
+            }
+            if ctrl.snapshot.video_bitrate_kbps > 0 {
+                video_parts.push(format!("{} kbps", ctrl.snapshot.video_bitrate_kbps));
+            }
+            let video_line = if video_parts.is_empty() {
+                "—".to_string()
+            } else {
+                video_parts.join(" · ")
+            };
+            let sync_line = format!("{:+.1} ms", ctrl.snapshot.av_sync_ms);
+            sheet = sheet
+                .child(badge_strip)
+                .child(spec_row("视频规格", &video_line, true, tokens))
+                .child(spec_row("音画同步", &sync_line, true, tokens))
+                .child(spec_row("播放引擎", ctrl.engine.backend_name(), false, tokens));
         }
 
         let footer = if is_audio {
@@ -188,16 +260,101 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 }))
                 .into_any_element()
         } else {
-            let hw_label = if ctrl.snapshot.hwdec_active {
+            let hw_effective = is_hwdec_effectively_active(
+                &ctrl.snapshot.hwdec_current,
+                ctrl.snapshot.hwdec_active,
+            );
+            let hw_label = if hw_effective {
                 "H/W 硬解"
             } else {
                 "S/W 软解"
             };
-            let effective_hdr = ctrl.effective_hdr_passthrough();
-            let hdr_label = if effective_hdr {
+            let is_hdr_source = ctrl.snapshot.certification.is_hdr_active;
+            let effective_hdr = is_hdr_source && ctrl.effective_hdr_passthrough();
+            let can_toggle_sdr_fix =
+                cfg!(target_os = "windows") && !is_hdr_source && ctrl.display_hdr_enabled;
+            let sdr_gamma_fix_active =
+                can_toggle_sdr_fix && ctrl.settings.av.sdr_gamma_fix_on_hdr;
+            let hdr_label = if !is_hdr_source {
+                if sdr_gamma_fix_active {
+                    "SDR 校正"
+                } else {
+                    "SDR 输出"
+                }
+            } else if effective_hdr {
                 "HDR 直通"
             } else {
                 "SDR 映射"
+            };
+            let hdr_btn = if sdr_gamma_fix_active {
+                div()
+                    .id("specs-hdr-toggle")
+                    .h(px(30.0))
+                    .px(px(12.0))
+                    .rounded(px(crate::theme::tokens::RADIUS_SM))
+                    .border_1()
+                    .border_color(tokens.selected_row_border)
+                    .bg(tokens.selected_row_bg)
+                    .text_color(tokens.accent_primary_hover)
+                    .text_size(px(crate::theme::tokens::FONT_SM))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.control_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ctrl.settings.av.sdr_gamma_fix_on_hdr = false;
+                        this.ctrl.refresh_display_hdr_state();
+                        this.ctrl.apply_engine_smart_policy();
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        this.ctrl.show_hud("已恢复默认 SDR 输出", None, false);
+                        cx.notify();
+                    }))
+                    .child(hdr_label)
+                    .into_any_element()
+            } else {
+                secondary_button(
+                    "specs-hdr-toggle",
+                    hdr_label,
+                    tokens,
+                    is_hdr_source && !effective_hdr,
+                    !is_hdr_source && !can_toggle_sdr_fix,
+                    cx.listener(|this, _, _, cx| {
+                        if !this.ctrl.snapshot.certification.is_hdr_active {
+                            this.ctrl.settings.av.sdr_gamma_fix_on_hdr =
+                                !this.ctrl.settings.av.sdr_gamma_fix_on_hdr;
+                            this.ctrl.refresh_display_hdr_state();
+                            this.ctrl.apply_engine_smart_policy();
+                            let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                            let msg = if this.ctrl.settings.av.sdr_gamma_fix_on_hdr {
+                                "已开启 SDR 暗部校正"
+                            } else {
+                                "已恢复默认 SDR 输出"
+                            };
+                            this.ctrl.show_hud(msg, None, false);
+                            cx.notify();
+                            return;
+                        }
+                        let hdr_ready = this.ctrl.refresh_display_hdr_state();
+                        let (msg, warn) = if !hdr_ready {
+                            this.ctrl.apply_engine_smart_policy();
+                            ("当前显示器未开启系统 HDR，已保持 SDR 色调映射", true)
+                        } else {
+                            this.ctrl.snapshot.hdr_passthrough_active =
+                                !this.ctrl.snapshot.hdr_passthrough_active;
+                            this.ctrl.apply_engine_smart_policy();
+                            if this.ctrl.snapshot.hdr_passthrough_active {
+                                ("已切换为 HDR 直通", false)
+                            } else {
+                                ("已切换为 SDR 色调映射", false)
+                            }
+                        };
+                        this.ctrl.show_hud(msg, None, warn);
+                        cx.notify();
+                    }),
+                )
             };
             div()
                 .pt(px(2.0))
@@ -213,46 +370,35 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             "specs-hw-toggle",
                             hw_label,
                             tokens,
-                            !ctrl.snapshot.hwdec_active,
+                            !hw_effective,
                             false,
                             cx.listener(|this, _, _, cx| {
-                                this.ctrl.snapshot.hwdec_active = !this.ctrl.snapshot.hwdec_active;
-                                this.ctrl.apply_engine_smart_policy();
-                                let msg = if this.ctrl.snapshot.hwdec_active {
-                                    "已切换为硬件解码"
+                                let effective_now = is_hwdec_effectively_active(
+                                    &this.ctrl.snapshot.hwdec_current,
+                                    this.ctrl.snapshot.hwdec_active,
+                                );
+                                if this.ctrl.snapshot.hwdec_active && !effective_now {
+                                    this.ctrl.show_hud(
+                                        "当前显卡不支持该编码硬解，已保持软件解码",
+                                        None,
+                                        true,
+                                    );
                                 } else {
-                                    "已切换为软件解码"
-                                };
-                                this.ctrl
-                                    .show_hud(msg, None, !this.ctrl.snapshot.hwdec_active);
+                                    this.ctrl.snapshot.hwdec_active =
+                                        !this.ctrl.snapshot.hwdec_active;
+                                    this.ctrl.apply_engine_smart_policy();
+                                    let msg = if this.ctrl.snapshot.hwdec_active {
+                                        "已切换为硬件解码"
+                                    } else {
+                                        "已切换为软件解码"
+                                    };
+                                    this.ctrl
+                                        .show_hud(msg, None, !this.ctrl.snapshot.hwdec_active);
+                                }
                                 cx.notify();
                             }),
                         ))
-                        .child(secondary_button(
-                            "specs-hdr-toggle",
-                            hdr_label,
-                            tokens,
-                            !effective_hdr && ctrl.snapshot.certification.is_hdr_active,
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                let hdr_ready = this.ctrl.refresh_display_hdr_state();
-                                let (msg, warn) = if !hdr_ready {
-                                    this.ctrl.apply_engine_smart_policy();
-                                    ("当前显示器未开启系统 HDR，已保持 SDR 色调映射", true)
-                                } else {
-                                    this.ctrl.snapshot.hdr_passthrough_active =
-                                        !this.ctrl.snapshot.hdr_passthrough_active;
-                                    this.ctrl.apply_engine_smart_policy();
-                                    if this.ctrl.snapshot.hdr_passthrough_active {
-                                        ("已切换为 HDR 直通", false)
-                                    } else {
-                                        ("已切换为 SDR 色调映射", false)
-                                    }
-                                };
-                                this.ctrl.show_hud(msg, None, warn);
-                                cx.notify();
-                            }),
-                        )),
+                        .child(hdr_btn),
                 )
                 .child(
                     div()
@@ -273,7 +419,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
 
         div()
             .w_full()
-            .h(px(216.0))
+            .h(px(244.0))
             .flex()
             .flex_col()
             .justify_between()
@@ -304,7 +450,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
         );
         div()
             .w_full()
-            .h(px(216.0))
+            .h(px(244.0))
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -434,6 +580,53 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
     ))
 }
 
+#[derive(Clone, Copy)]
+enum BadgeTone {
+    Neutral,
+    Ok,
+    Hdr,
+}
+
+fn tech_badge(
+    label: &str,
+    tone: BadgeTone,
+    tokens: crate::theme::tokens::ThemeTokens,
+) -> AnyElement {
+    let (border_color, text_color, weight) = match tone {
+        BadgeTone::Ok => (
+            tokens.border_control,
+            tokens.accent_ok,
+            gpui::FontWeight::SEMIBOLD,
+        ),
+        BadgeTone::Hdr => (
+            tokens.accent_hdr,
+            tokens.accent_hdr,
+            gpui::FontWeight::SEMIBOLD,
+        ),
+        BadgeTone::Neutral => (
+            tokens.border_subtle,
+            tokens.fg_secondary,
+            gpui::FontWeight::MEDIUM,
+        ),
+    };
+    div()
+        .h(px(20.0))
+        .px(px(6.0))
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(border_color)
+        .bg(tokens.control_fill)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(crate::theme::tokens::mono_font_family())
+        .text_size(px(10.5))
+        .font_weight(weight)
+        .text_color(text_color)
+        .child(label.to_string())
+        .into_any_element()
+}
+
 fn spec_row(
     k: &'static str,
     v: &str,
@@ -456,7 +649,9 @@ fn spec_row(
         )
         .child(
             div()
-                .max_w(px(250.0))
+                .flex_1()
+                .min_w(px(0.0))
+                .text_right()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()

@@ -1020,6 +1020,7 @@ impl AppController {
         let caps = DisplayCapabilities {
             display_hdr_enabled,
             max_luminance_nits: active_mon.and_then(|m| m.max_luminance_nits),
+            sdr_white_level_nits: active_mon.and_then(|m| m.sdr_white_level_nits),
             // Only send WASAPI exclusive bitstream SPDIF when user explicitly routes to an HDMI AVR/eARC sink!
             has_avr_passthrough_sink: self.settings.av.hdmi_passthrough
                 && self.settings.av.audio_device == "avr-earc",

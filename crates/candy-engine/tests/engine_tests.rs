@@ -21,6 +21,7 @@ fn smart_policy_hdr_dimming_center_boost_and_bit_perfect_bypass() {
     let hdr_caps = DisplayCapabilities {
         display_hdr_enabled: true,
         max_luminance_nits: Some(1000),
+        sdr_white_level_nits: None,
         has_avr_passthrough_sink: false,
         is_on_battery: false,
         has_multiple_gpus: true,
@@ -374,4 +375,78 @@ fn mediainfo_fallback_reports_missing_file_without_fake_zero_size() {
         !report.contains("0.00 MiB"),
         "missing-file report must not fabricate 0.00 MiB, got:\n{report}"
     );
+}
+
+#[test]
+fn smart_policy_sdr_gamma_fix_uses_pq_only_for_sdr_on_hdr_display() {
+    let mut settings = Settings::default();
+    settings.av.sdr_gamma_fix_on_hdr = true;
+    let hdr_display = DisplayCapabilities {
+        display_hdr_enabled: true,
+        max_luminance_nits: Some(400),
+        ..Default::default()
+    };
+
+    let sdr_fixed = build_smart_policy(
+        &settings,
+        hdr_display,
+        false,
+        2,
+        false,
+        false,
+        false,
+        VideoMode::Original,
+        AudioScene::Original,
+        ChannelMode::Auto,
+    );
+    assert!(sdr_fixed.mpv_properties.iter().any(|(k, v)| k == "target-trc" && v == "pq"));
+    assert!(sdr_fixed.mpv_properties.iter().any(|(k, v)| k == "target-prim" && v == "bt.2020"));
+    assert!(sdr_fixed.mpv_properties.iter().any(|(k, v)| k == "target-peak" && v == "203"));
+    assert!(sdr_fixed.mpv_properties.iter().any(|(k, v)| k == "inverse-tone-mapping" && v == "no"));
+    assert!(!sdr_fixed.should_dim_hdr_ui);
+
+    // When Windows SDR content brightness slider reports e.g. 160 nits, target-peak follows it directly.
+    let hdr_display_custom_sdr = DisplayCapabilities {
+        sdr_white_level_nits: Some(160),
+        ..hdr_display
+    };
+    let sdr_custom_peak = build_smart_policy(
+        &settings,
+        hdr_display_custom_sdr,
+        false,
+        2,
+        false,
+        false,
+        false,
+        VideoMode::Original,
+        AudioScene::Original,
+        ChannelMode::Auto,
+    );
+    assert!(
+        sdr_custom_peak
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-peak" && v == "160")
+    );
+
+    // Real HDR content must keep native HDR passthrough even when SDR gamma fix is enabled.
+    let hdr_passthrough = build_smart_policy(
+        &settings,
+        hdr_display,
+        true,
+        2,
+        false,
+        false,
+        false,
+        VideoMode::Original,
+        AudioScene::Original,
+        ChannelMode::Auto,
+    );
+    assert!(
+        hdr_passthrough
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "target-colorspace-hint-mode" && v == "source")
+    );
+    assert!(hdr_passthrough.should_dim_hdr_ui);
 }

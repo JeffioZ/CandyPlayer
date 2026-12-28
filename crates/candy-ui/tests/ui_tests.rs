@@ -355,6 +355,7 @@ fn multi_monitor_hdr_resolution_and_format_osd_sub_labels() {
             scale_factor: 1.0,
             hdr_active: false,
             max_luminance_nits: None,
+            sdr_white_level_nits: None,
             is_primary: true,
         },
         MonitorDescriptor {
@@ -375,6 +376,7 @@ fn multi_monitor_hdr_resolution_and_format_osd_sub_labels() {
             scale_factor: 1.5,
             hdr_active: true,
             max_luminance_nits: Some(1000),
+            sdr_white_level_nits: Some(200),
             is_primary: false,
         },
     ];
@@ -415,4 +417,38 @@ fn multi_monitor_hdr_resolution_and_format_osd_sub_labels() {
 
     let sdr = FormatCertification::default();
     assert_eq!(resolve_video_sub_label(&sdr, false), "GPU-Next");
+}
+
+#[test]
+fn codec_and_channel_badges_format_cleanly_for_specs_and_titlebar() {
+    use candy_ui::{
+        format_audio_codec_badge, format_channel_layout_badge, format_video_codec_badge,
+        is_hwdec_effectively_active,
+    };
+
+    assert_eq!(format_video_codec_badge("h264").as_deref(), Some("AVC"));
+    assert_eq!(
+        format_video_codec_badge("H.264 / AVC / MPEG-4 AVC").as_deref(),
+        Some("AVC")
+    );
+    assert_eq!(format_video_codec_badge("hevc").as_deref(), Some("HEVC"));
+    assert_eq!(format_video_codec_badge("av1").as_deref(), Some("AV1"));
+    assert_eq!(format_video_codec_badge("vp9").as_deref(), Some("VP9"));
+    assert_eq!(format_video_codec_badge(""), None);
+
+    assert_eq!(format_audio_codec_badge("aac").as_deref(), Some("AAC"));
+    assert_eq!(format_audio_codec_badge("eac3").as_deref(), Some("EAC3"));
+    assert_eq!(format_audio_codec_badge("truehd").as_deref(), Some("TrueHD"));
+    assert_eq!(format_audio_codec_badge("flac").as_deref(), Some("FLAC"));
+    assert_eq!(format_audio_codec_badge("pcm_s24le").as_deref(), Some("PCM"));
+
+    assert_eq!(format_channel_layout_badge(0), None);
+    assert_eq!(format_channel_layout_badge(2).as_deref(), Some("2.0"));
+    assert_eq!(format_channel_layout_badge(6).as_deref(), Some("5.1"));
+    assert_eq!(format_channel_layout_badge(8).as_deref(), Some("7.1"));
+
+    assert!(is_hwdec_effectively_active("d3d11va", true));
+    assert!(!is_hwdec_effectively_active("no", true));
+    assert!(is_hwdec_effectively_active("", true));
+    assert!(!is_hwdec_effectively_active("", false));
 }

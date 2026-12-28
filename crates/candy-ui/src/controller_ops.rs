@@ -7,7 +7,7 @@ use candy_core::config::settings::ScreenshotFormat;
 use candy_core::playlist::sort::sort_playlist_items;
 use candy_core::state::media_state::{MediaState, compute_head_fingerprint};
 use candy_core::state::persistence::prepare_exit_persistence;
-use candy_core::state::{FormatCertification, LoopMode, MediaKind, MediaOrigin};
+use candy_core::state::{LoopMode, MediaKind, MediaOrigin};
 use candy_core::storage::history_repo::HistoryEntry;
 use candy_core::storage::playlist_repo::PlaylistItem;
 use std::path::{Path, PathBuf};
@@ -947,6 +947,22 @@ impl AppController {
             self.snapshot.dropped_frames = tel.dropped_frames;
             changed = true;
         }
+        if self.snapshot.hwdec_current != tel.hwdec_current {
+            self.snapshot.hwdec_current = tel.hwdec_current;
+            changed = true;
+        }
+        if self.snapshot.video_codec != tel.video_codec {
+            self.snapshot.video_codec = tel.video_codec;
+            changed = true;
+        }
+        if self.snapshot.audio_codec != tel.audio_codec {
+            self.snapshot.audio_codec = tel.audio_codec;
+            changed = true;
+        }
+        if self.snapshot.audio_channels != tel.audio_channels {
+            self.snapshot.audio_channels = tel.audio_channels;
+            changed = true;
+        }
         self.snapshot.av_sync_ms = tel.av_sync_ms;
         if self.snapshot.certification != tel.certification {
             let hdr_changed =
@@ -993,10 +1009,8 @@ impl AppController {
             changed = true;
         }
         let next_anchor = build_specs_anchor_text(
-            &self.snapshot.certification,
-            self.snapshot.media_kind,
+            &self.snapshot,
             self.current_audio_meta.as_ref(),
-            self.snapshot.media_path.as_deref(),
         );
         if self.snapshot.specs_anchor_label != next_anchor {
             self.snapshot.specs_anchor_label = next_anchor;
@@ -1119,12 +1133,125 @@ impl AppController {
     }
 }
 
+pub fn is_hwdec_effectively_active(hwdec_current: &str, requested_hwdec: bool) -> bool {
+    let cur = hwdec_current.trim();
+    if cur.is_empty() {
+        return requested_hwdec;
+    }
+    !cur.eq_ignore_ascii_case("no")
+        && !cur.eq_ignore_ascii_case("none")
+        && !cur.eq_ignore_ascii_case("auto")
+}
+
+pub fn format_video_codec_badge(raw: &str) -> Option<String> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    let mapped = if low.contains("h264") || low.contains("avc") {
+        "AVC"
+    } else if low.contains("hevc") || low.contains("h265") {
+        "HEVC"
+    } else if low.contains("av1") || low.contains("libdav1d") || low.contains("av01") {
+        "AV1"
+    } else if low.contains("vp9") {
+        "VP9"
+    } else if low.contains("vp8") {
+        "VP8"
+    } else if low.contains("mpeg2") {
+        "MPEG2"
+    } else if low.contains("mpeg4") {
+        "MPEG4"
+    } else if low.contains("vc1") {
+        "VC1"
+    } else if low.contains("prores") {
+        "ProRes"
+    } else if low.contains("dnxhd") {
+        "DNxHD"
+    } else if low.contains("mjpeg") {
+        "MJPEG"
+    } else {
+        let token = raw
+            .trim()
+            .split(|c: char| c.is_whitespace() || c == '(' || c == '/')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if token.is_empty() {
+            return None;
+        }
+        return Some(token.chars().take(8).collect::<String>().to_ascii_uppercase());
+    };
+    Some(mapped.to_string())
+}
+
+pub fn format_audio_codec_badge(raw: &str) -> Option<String> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    let mapped = if low.contains("truehd") {
+        "TrueHD"
+    } else if low.contains("eac3") || low.contains("ec-3") {
+        "EAC3"
+    } else if low.contains("ac3") {
+        "AC3"
+    } else if low.contains("dts") {
+        "DTS"
+    } else if low.contains("flac") {
+        "FLAC"
+    } else if low.contains("alac") {
+        "ALAC"
+    } else if low.contains("opus") {
+        "OPUS"
+    } else if low.contains("aac") {
+        "AAC"
+    } else if low.contains("mp3") {
+        "MP3"
+    } else if low.contains("vorbis") {
+        "Vorbis"
+    } else if low.starts_with("pcm") {
+        "PCM"
+    } else if low.contains("dsd") {
+        "DSD"
+    } else {
+        let token = raw
+            .trim()
+            .split(|c: char| c.is_whitespace() || c == '(' || c == '/')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if token.is_empty() {
+            return None;
+        }
+        return Some(token.chars().take(8).collect::<String>().to_ascii_uppercase());
+    };
+    Some(mapped.to_string())
+}
+
+pub fn format_channel_layout_badge(channels: u8) -> Option<String> {
+    match channels {
+        0 => None,
+        1 => Some("1.0".into()),
+        2 => Some("2.0".into()),
+        3 => Some("2.1".into()),
+        4 => Some("4.0".into()),
+        5 => Some("5.0".into()),
+        6 => Some("5.1".into()),
+        7 => Some("6.1".into()),
+        8 => Some("7.1".into()),
+        n => Some(format!("{n}ch")),
+    }
+}
+
 pub(crate) fn build_specs_anchor_text(
-    cert: &FormatCertification,
-    kind: MediaKind,
+    snapshot: &candy_core::state::PlaybackSnapshot,
     audio_meta: Option<&AudioMetadata>,
-    media_path: Option<&Path>,
 ) -> String {
+    let cert = &snapshot.certification;
+    let kind = snapshot.media_kind;
+    let media_path = snapshot.media_path.as_deref();
+
     if cert.is_dual_dolby {
         return "DV · Atmos".into();
     }
@@ -1156,6 +1283,30 @@ pub(crate) fn build_specs_anchor_text(
         }
         return "Audio".into();
     }
+
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    let v_badge = format_video_codec_badge(&snapshot.video_codec);
+    let a_badge = format_audio_codec_badge(&snapshot.audio_codec);
+    let ch_badge = format_channel_layout_badge(snapshot.audio_channels);
+    if v_badge.is_some() || a_badge.is_some() {
+        let hw = if is_hwdec_effectively_active(&snapshot.hwdec_current, snapshot.hwdec_active) {
+            "H/W"
+        } else {
+            "S/W"
+        };
+        parts.push(hw.into());
+        if let Some(v) = v_badge {
+            parts.push(v);
+        }
+        match (a_badge, ch_badge) {
+            (Some(a), Some(ch)) => parts.push(format!("{a} {ch}")),
+            (Some(a), None) => parts.push(a),
+            (None, Some(ch)) => parts.push(ch),
+            (None, None) => {}
+        }
+        return parts.join(" · ");
+    }
+
     "GPU-Next".into()
 }
 

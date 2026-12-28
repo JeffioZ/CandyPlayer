@@ -9,6 +9,7 @@ use candy_core::subtitle::font_stack::resolve_paired_font_family;
 pub struct DisplayCapabilities {
     pub display_hdr_enabled: bool,
     pub max_luminance_nits: Option<u32>,
+    pub sdr_white_level_nits: Option<u32>,
     pub has_avr_passthrough_sink: bool,
     pub is_on_battery: bool,
     pub has_multiple_gpus: bool,
@@ -60,8 +61,24 @@ pub fn build_smart_policy(
     ));
 
     // 3. HDR / Dolby Vision passthrough vs SDR perceptual dynamic tone-mapping (`bt.2446a`)
+    //    Plus optional flicker-free SDR Gamma 2.2 PQ output on Windows HDR desktops to bypass DWM piecewise-sRGB washout.
     let hdr_passthrough = caps.display_hdr_enabled && !force_sdr_map_override;
-    if hdr_passthrough {
+    let sdr_pq_gamma_fix =
+        caps.display_hdr_enabled && !source_is_hdr && settings.av.sdr_gamma_fix_on_hdr;
+    if sdr_pq_gamma_fix {
+        let sdr_peak = caps
+            .sdr_white_level_nits
+            .map(|n| n.clamp(80, 480))
+            .unwrap_or(203);
+        props.push(("target-colorspace-hint".into(), "yes".into()));
+        props.push(("target-colorspace-hint-mode".into(), "target".into()));
+        props.push(("target-trc".into(), "pq".into()));
+        props.push(("target-prim".into(), "bt.2020".into()));
+        props.push(("target-peak".into(), sdr_peak.to_string()));
+        props.push(("inverse-tone-mapping".into(), "no".into()));
+        props.push(("tone-mapping".into(), "auto".into()));
+        props.push(("gamut-mapping-mode".into(), "perceptual".into()));
+    } else if hdr_passthrough {
         props.push(("target-colorspace-hint".into(), "yes".into()));
         props.push(("target-colorspace-hint-mode".into(), "source".into()));
         props.push(("target-trc".into(), "auto".into()));

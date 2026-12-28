@@ -83,6 +83,8 @@
   "set_shot_fmt": "保存形式",
   "set_grp_hdr": "HDR とカラー",
   "set_hdr_dim": "HDR UI・字幕の明るさ",
+  "set_sdr_gamma_fix": "HDR 時の SDR 白浮きを改善",
+  "set_sdr_gamma_fix_hint": "システム HDR 有効時に SDR 映像の暗部白浮きを自動補正します（暗転なし）",
   "set_win_hdr_calib": "Windows HDR キャリブレーション",
   "set_open_hdr_calib": "ツールを開く",
   "set_mac_hdr_calib": "macOS ディスプレイと EDR 設定",

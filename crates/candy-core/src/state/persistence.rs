@@ -44,6 +44,10 @@ pub fn apply_media_switch_reset(
     snapshot.video_bitrate_kbps = 0;
     snapshot.dropped_frames = 0;
     snapshot.av_sync_ms = 0.0;
+    snapshot.hwdec_current.clear();
+    snapshot.video_codec.clear();
+    snapshot.audio_codec.clear();
+    snapshot.audio_channels = 0;
     snapshot.active_error = None;
 }
 

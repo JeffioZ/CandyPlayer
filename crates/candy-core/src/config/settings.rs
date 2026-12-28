@@ -250,6 +250,7 @@ pub fn default_screenshot_dir() -> PathBuf {
 #[serde(default)]
 pub struct AvSettings {
     pub hdr_ui_dim_120nit: bool,
+    pub sdr_gamma_fix_on_hdr: bool,
     pub audio_device: String,
     pub hdmi_passthrough: bool,
     pub exclusive_bit_perfect: bool,
@@ -271,6 +272,7 @@ impl Default for AvSettings {
     fn default() -> Self {
         Self {
             hdr_ui_dim_120nit: true,
+            sdr_gamma_fix_on_hdr: false,
             audio_device: "auto".to_string(),
             hdmi_passthrough: true,
             exclusive_bit_perfect: false,

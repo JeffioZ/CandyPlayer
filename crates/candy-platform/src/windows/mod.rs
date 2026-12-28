@@ -56,6 +56,7 @@ impl PlatformServices for WindowsPlatformServices {
                 scale_factor: 1.0,
                 hdr_active: false,
                 max_luminance_nits: None,
+                sdr_white_level_nits: None,
                 is_primary: true,
             }]
         } else {

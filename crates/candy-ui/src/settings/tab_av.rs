@@ -34,6 +34,27 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
         tokens,
     )];
 
+    #[cfg(target_os = "windows")]
+    hdr_rows.push(settings_row_with_hint(
+        i18n.tr("set_sdr_gamma_fix"),
+        i18n.tr("set_sdr_gamma_fix_hint"),
+        toggle_switch(
+            "set-sdr-gamma-fix",
+            av.sdr_gamma_fix_on_hdr,
+            false,
+            tokens,
+            cx.listener(|this, _, _, cx| {
+                this.ctrl.settings.av.sdr_gamma_fix_on_hdr =
+                    !this.ctrl.settings.av.sdr_gamma_fix_on_hdr;
+                this.ctrl.refresh_display_hdr_state();
+                this.ctrl.apply_engine_smart_policy();
+                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                cx.notify();
+            }),
+        ),
+        tokens,
+    ));
+
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         let (calib_label_key, calib_btn_key) = if cfg!(target_os = "macos") {

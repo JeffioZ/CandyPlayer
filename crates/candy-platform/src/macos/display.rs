@@ -41,6 +41,7 @@ pub fn default_retina_monitors() -> Vec<MonitorDescriptor> {
         scale_factor: 2.0,
         hdr_active: true,
         max_luminance_nits: Some(1600),
+        sdr_white_level_nits: None,
         is_primary: true,
     }]
 }
@@ -176,6 +177,7 @@ pub fn parse_sp_displays_json(json_text: &str) -> (Vec<GpuAdapterInfo>, Vec<Moni
                     scale_factor,
                     hdr_active,
                     max_luminance_nits,
+                    sdr_white_level_nits: None,
                     is_primary,
                 });
             }

@@ -20,6 +20,7 @@ pub struct EngineTelemetry {
     pub hwdec_current: String,
     pub video_codec: String,
     pub audio_codec: String,
+    pub audio_channels: u8,
     pub video_width: u32,
     pub video_height: u32,
     pub fps: f64,
@@ -277,6 +278,7 @@ impl PlaybackEngine for MockPlaybackEngine {
             } else {
                 "truehd (Atmos 7.1)".into()
             },
+            audio_channels: if is_audio { 2 } else { 8 },
             video_width: if is_audio { 0 } else { 3840 },
             video_height: if is_audio { 0 } else { 2160 },
             fps: if is_audio { 0.0 } else { 23.976 },

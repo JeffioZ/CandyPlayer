@@ -48,6 +48,8 @@ pub struct MonitorDescriptor {
     pub scale_factor: f32,
     pub hdr_active: bool,
     pub max_luminance_nits: Option<u32>,
+    #[serde(default)]
+    pub sdr_white_level_nits: Option<u32>,
     pub is_primary: bool,
 }
 
@@ -181,6 +183,7 @@ impl PlatformServices for FallbackPlatformServices {
             scale_factor: 1.0,
             hdr_active: false,
             max_luminance_nits: None,
+            sdr_white_level_nits: None,
             is_primary: true,
         }]
     }
