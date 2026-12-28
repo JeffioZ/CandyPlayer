@@ -33,9 +33,21 @@ dylibbundler \
   --install-path "@loader_path/" \
   "${SEARCH_ARGS[@]}"
 
-MOLTENVK_DYLIB="$(find "${BREW_PREFIX}/opt/molten-vk" -name 'libMoltenVK.dylib' | head -n 1 || true)"
+MOLTENVK_DYLIB=""
+for candidate in \
+  "${BREW_PREFIX}/opt/molten-vk/lib/libMoltenVK.dylib" \
+  "${BREW_PREFIX}/lib/libMoltenVK.dylib"
+do
+  if [[ -f "${candidate}" ]]; then
+    MOLTENVK_DYLIB="${candidate}"
+    break
+  fi
+done
 if [[ -z "${MOLTENVK_DYLIB}" ]]; then
-  echo "ERROR: libMoltenVK.dylib not found under ${BREW_PREFIX}/opt/molten-vk" >&2
+  MOLTENVK_DYLIB="$(find -L "${BREW_PREFIX}/opt/molten-vk" -name 'libMoltenVK.dylib' 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "${MOLTENVK_DYLIB}" ]]; then
+  echo "ERROR: libMoltenVK.dylib not found under ${BREW_PREFIX}/opt/molten-vk or ${BREW_PREFIX}/lib" >&2
   exit 1
 fi
 cp -L "${MOLTENVK_DYLIB}" "${OUT_ABS}/libMoltenVK.dylib"

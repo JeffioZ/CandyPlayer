@@ -27,6 +27,7 @@ fi
 if [[ -n "${LIBMPV_DIR}" && -d "${LIBMPV_DIR}" ]]; then
   cp -a "${LIBMPV_DIR}/"*.dylib "${FW_DIR}/" 2>/dev/null || true
   if [[ -d "${LIBMPV_DIR}/vulkan" ]]; then
+    rm -rf "${FW_DIR}/vulkan"
     cp -a "${LIBMPV_DIR}/vulkan" "${FW_DIR}/vulkan"
   fi
 fi

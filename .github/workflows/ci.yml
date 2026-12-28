@@ -6,6 +6,15 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "macOS runner image (macos-15 avoids macos-26/macos-latest queue congestion and ships macOS 15-compatible Homebrew bottles)"
+        type: choice
+        default: "macos-15"
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
 
 permissions:
   contents: read
@@ -18,13 +27,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check-and-test:
-    name: Build, Clippy & Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+  check-windows:
+    name: Build, Clippy & Test (Windows)
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -52,18 +57,17 @@ jobs:
       - name: Run Workspace Tests
         run: cargo test --workspace
 
-  package-macos:
-    name: Build & Package macOS Apps (arm64 + x86_64)
-    needs: check-and-test
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+  macos:
+    name: Build, Test & Package (macOS arm64 + x86_64)
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain (arm64 + x86_64 targets)
+      - name: Install Rust toolchain (clippy + arm64 & x86_64 targets)
         uses: dtolnay/rust-toolchain@stable
         with:
+          components: clippy
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo registry & build artifacts
@@ -74,15 +78,23 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: macos-dual-release-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-dual-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
+            macos-dual-cargo-
             macos-dual-release-cargo-
             macos-arm64-release-cargo-
             macOS-cargo-
 
+      - name: Run Clippy (zero-warning gate)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Workspace Tests
+        run: cargo test --workspace
+
       - name: Install librsvg, dylibbundler, mpv & MoltenVK (arm64)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install librsvg dylibbundler mpv molten-vk
 
       - name: Build & Package macOS arm64 (.app)
@@ -97,6 +109,7 @@ jobs:
           bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/aarch64-apple-darwin/release/CandyPlayer"
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"
+          file "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
 
       - name: Upload macOS arm64 artifact
