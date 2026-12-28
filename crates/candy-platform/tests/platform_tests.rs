@@ -1,5 +1,7 @@
+#[cfg(target_os = "windows")]
+use candy_platform::RectPx;
+use candy_platform::create_platform_services;
 use candy_platform::video_host::{FallbackVideoHost, VideoHost};
-use candy_platform::{RectPx, create_platform_services};
 
 #[test]
 fn fallback_video_host_contract() {
