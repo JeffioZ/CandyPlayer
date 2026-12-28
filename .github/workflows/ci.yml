@@ -61,6 +61,8 @@ jobs:
   macos:
     name: Build, Test & Package (macOS arm64 + x86_64)
     runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -90,16 +92,18 @@ jobs:
         run: cargo test --workspace
 
       - name: Install ARM64 Homebrew libmpv & MoltenVK (ARM64 runners only)
-        if: runner.arch == 'ARM64'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && runner.arch == 'ARM64'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install dylibbundler mpv molten-vk
 
       - name: Build macOS SVG iconset renderer (resvg)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: cargo build -p candy-ui --example render_iconset
 
       - name: Build & Package macOS arm64 (.app)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |
           cargo build --release --target aarch64-apple-darwin -p candy-ui
           PKG_ROOT="${RUNNER_TEMP}/candy-pkg/arm64"
@@ -119,16 +123,21 @@ jobs:
           if [[ -f "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib" ]]; then
             file "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib"
           fi
+          du -sh "${APP_DIR}"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
+          ls -lh "${ZIP_PATH}"
 
       - name: Upload macOS arm64 artifact
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: CandyPlayer-macos-arm64
           path: ${{ runner.temp }}/candy-pkg/arm64/CandyPlayer-macos-arm64.zip
           retention-days: 14
+          compression-level: 0
 
       - name: Build & Package macOS x86_64 (.app)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |
           cargo build --release --target x86_64-apple-darwin -p candy-ui
           PKG_ROOT="${RUNNER_TEMP}/candy-pkg/x86_64"
@@ -141,11 +150,15 @@ jobs:
             bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/x86_64-apple-darwin/release/CandyPlayer"
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"
+          du -sh "${APP_DIR}"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
+          ls -lh "${ZIP_PATH}"
 
       - name: Upload macOS x86_64 artifact
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: CandyPlayer-macos-x86_64
           path: ${{ runner.temp }}/candy-pkg/x86_64/CandyPlayer-macos-x86_64.zip
           retention-days: 14
+          compression-level: 0

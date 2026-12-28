@@ -100,6 +100,7 @@ fi
 
 for f in "${OUT_ABS}"/*.dylib; do
   [[ -f "$f" && ! -L "$f" ]] || continue
+  strip -x "$f" 2>/dev/null || true
   codesign --force -s - "$f"
 done
 

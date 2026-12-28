@@ -149,7 +149,19 @@ dylibbundler \
   --search-path "${BREW_PREFIX}/lib"
 
 # Include MoltenVK runtime + portable ICD JSON so libplacebo Vulkan->Metal works without Vulkan SDK
-MOLTENVK_DYLIB="$(find "${BREW_PREFIX}/opt/molten-vk" -name 'libMoltenVK.dylib' | head -n 1 || true)"
+MOLTENVK_DYLIB=""
+for candidate in \
+  "${BREW_PREFIX}/opt/molten-vk/lib/libMoltenVK.dylib" \
+  "${BREW_PREFIX}/lib/libMoltenVK.dylib"
+do
+  if [[ -f "${candidate}" ]]; then
+    MOLTENVK_DYLIB="${candidate}"
+    break
+  fi
+done
+if [[ -z "${MOLTENVK_DYLIB}" ]]; then
+  MOLTENVK_DYLIB="$(find -L "${BREW_PREFIX}/opt/molten-vk" -name 'libMoltenVK.dylib' 2>/dev/null | head -n 1 || true)"
+fi
 if [[ -n "${MOLTENVK_DYLIB}" ]]; then
   cp -L "${MOLTENVK_DYLIB}" "${OUT_ABS}/libMoltenVK.dylib"
   chmod 755 "${OUT_ABS}/libMoltenVK.dylib"
@@ -173,7 +185,7 @@ for f in "${OUT_ABS}"/*.dylib; do
 done
 
 # Verify zero /opt/homebrew or /usr/local dependencies remain
-LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' || true)"
+LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '^[[:space:]]' | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' || true)"
 if [[ -n "${LEAKS}" ]]; then
   echo "ERROR: Found non-portable Homebrew dylib references:" >&2
   echo "${LEAKS}" >&2
