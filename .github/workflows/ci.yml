@@ -8,10 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       macos_runner:
-        description: "macOS runner image (macos-15 avoids macos-26/macos-latest queue congestion and ships macOS 15-compatible Homebrew bottles)"
+        description: "macOS runner image (macos-15-intel avoids GitHub's congested ARM64 pool; macos-15/macos-26 use ARM64 Homebrew libmpv + MoltenVK)"
         type: choice
-        default: "macos-15"
+        default: "macos-15-intel"
         options:
+          - macos-15-intel
           - macos-15
           - macos-26
           - macos-latest
@@ -59,7 +60,7 @@ jobs:
 
   macos:
     name: Build, Test & Package (macOS arm64 + x86_64)
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -78,12 +79,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: macos-dual-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-${{ runner.arch }}-dual-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            macos-dual-cargo-
-            macos-dual-release-cargo-
-            macos-arm64-release-cargo-
-            macOS-cargo-
+            macos-${{ runner.arch }}-dual-cargo-
 
       - name: Run Clippy (zero-warning gate)
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -91,11 +89,16 @@ jobs:
       - name: Run Workspace Tests
         run: cargo test --workspace
 
-      - name: Install librsvg, dylibbundler, mpv & MoltenVK (arm64)
+      - name: Install macOS packaging tools
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: brew install librsvg dylibbundler mpv molten-vk
+        run: |
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            brew install librsvg dylibbundler mpv molten-vk
+          else
+            brew install librsvg || true
+          fi
 
       - name: Build & Package macOS arm64 (.app)
         run: |
@@ -105,11 +108,17 @@ jobs:
           APP_DIR="${PKG_ROOT}/CandyPlayer.app"
           ZIP_PATH="${PKG_ROOT}/CandyPlayer-macos-arm64.zip"
           mkdir -p "${PKG_ROOT}"
-          bash scripts/macos/bundle_homebrew_libmpv.sh "${LIBMPV_DIR}" "/opt/homebrew" "arm64"
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            bash scripts/macos/bundle_homebrew_libmpv.sh "${LIBMPV_DIR}" "/opt/homebrew" "arm64"
+          else
+            bash scripts/macos/bundle_mediakit_libmpv.sh "${LIBMPV_DIR}" "arm64"
+          fi
           bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/aarch64-apple-darwin/release/CandyPlayer"
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"
-          file "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib"
+          if [[ -f "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib" ]]; then
+            file "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib"
+          fi
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
 
       - name: Upload macOS arm64 artifact
