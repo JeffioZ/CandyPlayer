@@ -1,11 +1,13 @@
-//! Non-blocking L2 Error Recovery Card (`重新定位 / 跳下一项 / 从列表移除`) & Left-Bottom `4.5s` Undo Toast (`Ctrl+Z`).
+//! L2 Error Recovery Card (`打开其他文件 / 跳下一项 / 移除记录` + `Esc`/backdrop dismiss) & Left-Bottom `4.5s` Undo Toast (`Ctrl+Z`).
 
 use crate::app_shell::PlayerShell;
+use crate::chrome::control_bar::with_tip;
 use crate::components::button::{
     icon_button, primary_button, secondary_button, secondary_danger_button,
 };
 use crate::components::motion::elevated_popover_shadow;
 use crate::components::svg_icon::IconKind;
+use candy_core::state::ErrorKind;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Styled, div, ease_out_quint, px,
@@ -14,22 +16,61 @@ use std::time::Instant;
 
 pub fn render_error_recovery_card(
     shell: &PlayerShell,
+    win_w: f32,
     cx: &mut Context<PlayerShell>,
 ) -> Option<AnyElement> {
     let err = shell.ctrl.snapshot.active_error.as_ref()?;
     let tokens = shell.ctrl.tokens();
     let raw_path_str = err.raw_path.to_string_lossy().into_owned();
+    let has_other_playlist_item = shell.ctrl.has_other_queue_item(&raw_path_str);
+    let has_removable_record = shell.ctrl.has_removable_record(&raw_path_str);
+    let card_w = (win_w - 32.0).clamp(260.0, 368.0);
+    let title_color = match err.kind {
+        ErrorKind::MissingFile => tokens.accent_hdr,
+        ErrorKind::CorruptOrUnsupported | ErrorKind::NetworkDisconnected => tokens.accent_danger,
+    };
+
+    let path_el = div()
+        .text_size(px(12.0))
+        .text_color(tokens.fg_primary)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(err.display_path.clone())
+        .into_any_element();
+    let path_row = if !raw_path_str.is_empty() && err.display_path != raw_path_str {
+        with_tip("err-card-path", raw_path_str.clone(), None, false, path_el, cx)
+    } else {
+        path_el
+    };
+
+    let tech_row = err.technical_detail.as_ref().map(|tech| {
+        div()
+            .text_size(px(11.0))
+            .text_color(tokens.fg_muted)
+            .opacity(0.82)
+            .child(format!("详情：{tech}"))
+    });
 
     Some(
         div()
             .absolute()
             .inset_0()
+            .bg(tokens.l4_scrim)
             .flex()
             .items_center()
             .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ctrl.dismiss_active_error();
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
-                    .w(px(368.0))
+                    .w(px(card_w))
                     .px(px(16.0))
                     .pt(px(12.0))
                     .pb(px(16.0))
@@ -51,7 +92,7 @@ pub fn render_error_recovery_card(
                                 div()
                                     .text_size(px(14.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(tokens.accent_hdr)
+                                    .text_color(title_color)
                                     .child(err.title.clone()),
                             )
                             .child(icon_button(
@@ -63,23 +104,19 @@ pub fn render_error_recovery_card(
                                 false,
                                 false,
                                 cx.listener(|this, _, _, cx| {
-                                    this.ctrl.snapshot.active_error = None;
+                                    this.ctrl.dismiss_active_error();
                                     cx.notify();
                                 }),
                             )),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(tokens.fg_primary)
-                            .child(err.display_path.clone()),
-                    )
+                    .child(path_row)
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(tokens.fg_muted)
                             .child(err.detail.clone()),
                     )
+                    .children(tech_row)
                     .child(
                         div()
                             .mt(px(4.0))
@@ -88,11 +125,11 @@ pub fn render_error_recovery_card(
                             .gap(px(8.0))
                             .child(primary_button(
                                 "err-relocate-btn",
-                                "重新定位",
+                                "打开其他文件",
                                 tokens,
                                 false,
                                 cx.listener(|this, _, _, cx| {
-                                    this.ctrl.snapshot.active_error = None;
+                                    this.ctrl.dismiss_active_error();
                                     this.open_files_async(cx);
                                     cx.notify();
                                 }),
@@ -102,28 +139,19 @@ pub fn render_error_recovery_card(
                                 "跳下一项",
                                 tokens,
                                 false,
-                                shell.ctrl.playlist_items.len() <= 1,
+                                !has_other_playlist_item,
                                 cx.listener(|this, _, _, cx| {
-                                    this.ctrl.snapshot.active_error = None;
                                     this.ctrl.step_playlist(1);
                                     cx.notify();
                                 }),
                             ))
                             .child(secondary_danger_button(
                                 "err-remove-btn",
-                                "移除",
+                                "移除记录",
                                 tokens,
-                                false,
+                                !has_removable_record,
                                 cx.listener(move |this, _, _, cx| {
-                                    let _ = this.ctrl.playlist_repo.remove_with_undo(&raw_path_str);
-                                    this.ctrl.playlist_items =
-                                        this.ctrl.playlist_repo.list_all().unwrap_or_default();
-                                    this.ctrl.snapshot.active_error = None;
-                                    this.ctrl.undo_banner = Some(crate::controller::UndoBanner {
-                                        message: "已从播放列表移除 1 项".into(),
-                                        expires_at: Instant::now()
-                                            + std::time::Duration::from_millis(4500),
-                                    });
+                                    this.ctrl.remove_failed_media_entry(&raw_path_str);
                                     cx.notify();
                                 }),
                             )),

@@ -659,6 +659,8 @@ impl AppController {
         if self.recording_hotkey_action.take().is_some() {
             self.hotkey_conflict_notice = None;
             true
+        } else if self.dismiss_active_error() {
+            true
         } else if self.playlist_row_menu.take().is_some()
             || self.timeline_menu.take().is_some()
             || self.playlist_loop_menu_open
@@ -759,6 +761,7 @@ impl AppController {
         self.scrub_thumb_pending_bucket = None;
         apply_media_switch_reset(&mut self.snapshot, MediaKind::Video, &self.settings);
         self.snapshot.origin = candy_core::state::MediaOrigin::Stream;
+        self.eof_handled_for_media = false;
         self.loading_latch.set_active(true);
 
         self.apply_engine_smart_policy();
@@ -795,7 +798,37 @@ impl AppController {
         self.show_hud("正在连接流媒体…", None, false);
     }
 
+    pub(crate) fn is_remote_uri_path(path: &std::path::Path) -> bool {
+        path.to_string_lossy().contains("://")
+    }
+
+    pub(crate) fn report_missing_file(&mut self, path: PathBuf) {
+        if self.snapshot.media_path.is_some() && self.snapshot.is_playing {
+            let _ = self.engine.set_paused(true);
+            self.snapshot.is_playing = false;
+            self.platform.set_keep_screen_awake(false);
+        }
+        self.loading_latch.set_active(false);
+        self.refresh_recent_groups_if_dirty();
+        self.snapshot.active_error = Some(ErrorRecoveryState {
+            kind: ErrorKind::MissingFile,
+            title: "找不到该文件".into(),
+            display_path: middle_elide_path(&path.to_string_lossy(), 54),
+            detail: "文件可能已移动、删除，或外接存储设备已断开。".into(),
+            technical_detail: None,
+            raw_path: path,
+        });
+    }
+
     pub fn open_path(&mut self, path: PathBuf, play_now: bool) {
+        if Self::is_remote_uri_path(&path) {
+            if play_now {
+                self.open_url(&path.to_string_lossy());
+            } else {
+                self.enqueue_paths(std::slice::from_ref(&path), "");
+            }
+            return;
+        }
         if path.is_dir() {
             self.enqueue_directory(&path, play_now);
             return;
@@ -825,14 +858,8 @@ impl AppController {
             _ => {}
         }
 
-        if !path.exists() {
-            self.snapshot.active_error = Some(ErrorRecoveryState {
-                kind: ErrorKind::MissingFile,
-                title: "找不到该文件".into(),
-                display_path: middle_elide_path(&path.to_string_lossy(), 54),
-                detail: "该文件可能已移动，或外接存储设备已断开。".into(),
-                raw_path: path,
-            });
+        if !path.is_file() {
+            self.report_missing_file(path);
             return;
         }
 
@@ -849,6 +876,15 @@ impl AppController {
     }
 
     pub(crate) fn start_single_media(&mut self, path: PathBuf) {
+        if Self::is_remote_uri_path(&path) {
+            self.open_url(&path.to_string_lossy());
+            return;
+        }
+        if !path.is_file() {
+            self.report_missing_file(path);
+            return;
+        }
+
         self.persist_current_media_progress();
         self.scrub_thumb = None;
         self.scrub_thumb_pending_bucket = None;
@@ -864,6 +900,8 @@ impl AppController {
         };
 
         apply_media_switch_reset(&mut self.snapshot, next_kind, &self.settings);
+        self.snapshot.origin = candy_core::state::MediaOrigin::Local;
+        self.eof_handled_for_media = false;
         self.loading_latch.set_active(true);
 
         let path_str = path.to_string_lossy().into_owned();

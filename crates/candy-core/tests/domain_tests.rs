@@ -349,3 +349,119 @@ fn regression_cue_cjk_nan_guards_lru_traversal_and_lyric_sorting() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn media_switch_reset_clears_stale_duration_tracks_and_certification() {
+    use candy_core::config::settings::Settings;
+    use candy_core::state::persistence::apply_media_switch_reset;
+    use candy_core::state::{
+        ChapterInfo, FormatCertification, MediaKind, PlaybackSnapshot, TrackInfo,
+    };
+
+    let mut snap = PlaybackSnapshot {
+        position_sec: 42.5,
+        duration_sec: 239.0,
+        buffered_ratio: 0.75,
+        fps: 23.976,
+        video_bitrate_kbps: 12_000,
+        dropped_frames: 5,
+        av_sync_ms: 1.5,
+        specs_anchor_label: "HDR10 · Atmos".into(),
+        certification: FormatCertification {
+            video_badge: Some("HDR10".into()),
+            is_hdr_active: true,
+            ..Default::default()
+        },
+        audio_tracks: vec![TrackInfo {
+            id: 1,
+            title: "Main".into(),
+            lang: Some("eng".into()),
+            codec: "aac".into(),
+            meta_summary: "AAC".into(),
+            short_tag: "EN".into(),
+            is_external: false,
+            sub_kind: None,
+        }],
+        active_audio_id: Some(1),
+        chapters: vec![ChapterInfo {
+            index: 0,
+            title: "Intro".into(),
+            start_sec: 0.0,
+        }],
+        ..Default::default()
+    };
+
+    apply_media_switch_reset(&mut snap, MediaKind::Video, &Settings::default());
+
+    assert_eq!(snap.position_sec, 0.0);
+    assert_eq!(snap.duration_sec, 0.0);
+    assert_eq!(snap.buffered_ratio, 0.0);
+    assert_eq!(snap.fps, 0.0);
+    assert_eq!(snap.video_bitrate_kbps, 0);
+    assert_eq!(snap.dropped_frames, 0);
+    assert_eq!(snap.av_sync_ms, 0.0);
+    assert!(snap.audio_tracks.is_empty());
+    assert!(snap.sub_tracks.is_empty());
+    assert_eq!(snap.active_audio_id, None);
+    assert_eq!(snap.active_sub_id, None);
+    assert_eq!(snap.secondary_sub_id, None);
+    assert!(snap.chapters.is_empty());
+    assert_eq!(snap.certification, FormatCertification::default());
+    assert!(snap.specs_anchor_label.is_empty());
+}
+
+#[test]
+fn history_repo_remove_entry_deletes_only_target_entry_and_media_state() {
+    use candy_core::state::media_state::MediaState;
+    use candy_core::state::{MediaKind, MediaOrigin};
+    use candy_core::storage::db::LibraryDb;
+    use candy_core::storage::history_repo::{HistoryEntry, HistoryRepo};
+
+    let tmp = std::env::temp_dir().join(format!("candy_hist_rm_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let db = LibraryDb::open(&tmp.join("library.db")).unwrap();
+    let repo = HistoryRepo::new(db);
+
+    for (path, title) in [("D:/missing.mp4", "missing.mp4"), ("D:/keep.mp4", "keep.mp4")] {
+        repo.upsert_history(&HistoryEntry {
+            path: path.into(),
+            title: title.into(),
+            media_kind: MediaKind::Video,
+            origin: MediaOrigin::Local,
+            duration_sec: 239.0,
+            progress_ratio: 0.2,
+            format_tags: "MP4".into(),
+            artist: String::new(),
+            album: String::new(),
+            last_played_at: 1_700_000_000,
+        })
+        .unwrap();
+        repo.save_media_state(MediaState {
+            path: path.into(),
+            file_size: 0,
+            head_hash: 0,
+            resume_position_sec: 50.0,
+            duration_sec: 239.0,
+            completed: false,
+            audio_track_id: None,
+            primary_sub_id: None,
+            secondary_sub_id: None,
+            intro_skip_sec: None,
+            outro_skip_sec: None,
+            play_count: 1,
+            last_played_unix: 1_700_000_000,
+        })
+        .unwrap();
+    }
+
+    assert!(repo.remove_entry("D:/missing.mp4").unwrap());
+    assert!(!repo.remove_entry("D:/missing.mp4").unwrap());
+    assert!(repo.load_media_state("D:/missing.mp4").unwrap().is_none());
+    assert!(repo.load_media_state("D:/keep.mp4").unwrap().is_some());
+    let remaining = repo.list_all().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].path, "D:/keep.mp4");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -293,6 +293,22 @@ impl HistoryRepo {
         })
     }
 
+    pub fn remove_entry(&self, path: &str) -> Result<bool> {
+        self.db.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let removed_hist =
+                tx.execute("DELETE FROM history_items WHERE path = ?1", params![path])?;
+            let removed_state =
+                tx.execute("DELETE FROM media_state WHERE path = ?1", params![path])?;
+            tx.execute(
+                "DELETE FROM media_fts WHERE path = ?1 AND path NOT IN (SELECT path FROM playlist_items)",
+                params![path],
+            )?;
+            tx.commit()?;
+            Ok(removed_hist > 0 || removed_state > 0)
+        })
+    }
+
     pub fn clear_all(&self) -> Result<()> {
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;

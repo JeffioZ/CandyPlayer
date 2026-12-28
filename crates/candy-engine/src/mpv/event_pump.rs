@@ -2,8 +2,9 @@
 
 use crate::backend::EngineTelemetry;
 use crate::mpv::ffi::{
-    MPV_EVENT_LOG_MESSAGE, MPV_EVENT_NONE, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64,
-    MpvApi, mpv_event_log_message, mpv_handle, to_cstring,
+    MPV_END_FILE_REASON_ERROR, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_LOG_MESSAGE,
+    MPV_EVENT_NONE, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MpvApi,
+    mpv_event_end_file, mpv_event_log_message, mpv_handle, to_cstring,
 };
 use candy_core::state::{ChapterInfo, FormatCertification, SubtitleTrackKind, TrackInfo};
 use std::ffi::{CStr, c_char, c_double, c_int, c_void};
@@ -15,6 +16,7 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
 ) -> EngineTelemetry {
     let mut fallback_notice = None;
     let mut need_spdif_pcm_resync = false;
+    let mut load_error = None;
 
     // Drain queued mpv events without blocking
     for _ in 0..256 {
@@ -26,7 +28,22 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
         if ev.event_id == MPV_EVENT_NONE {
             break;
         }
-        if ev.event_id == MPV_EVENT_LOG_MESSAGE && !ev.data.is_null() {
+        if ev.event_id == MPV_EVENT_FILE_LOADED {
+            // A subsequent file loaded cleanly in the same drain batch; discard stale error.
+            load_error = None;
+        } else if ev.event_id == MPV_EVENT_END_FILE && !ev.data.is_null() {
+            let end_ev = unsafe { &*(ev.data as *const mpv_event_end_file) };
+            if end_ev.reason == MPV_END_FILE_REASON_ERROR {
+                let err_msg = unsafe { cstr_or_empty((api.error_string)(end_ev.error)) };
+                let detail = if err_msg.is_empty() {
+                    format!("libmpv error ({})", end_ev.error)
+                } else {
+                    format!("{err_msg} ({})", end_ev.error)
+                };
+                tracing::warn!(target: "libmpv", "MPV_EVENT_END_FILE error: {detail}");
+                load_error = Some(detail);
+            }
+        } else if ev.event_id == MPV_EVENT_LOG_MESSAGE && !ev.data.is_null() {
             let log_msg = unsafe { &*(ev.data as *const mpv_event_log_message) };
             let prefix = cstr_or_empty(log_msg.prefix);
             let text = cstr_or_empty(log_msg.text);
@@ -66,6 +83,7 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
     let duration_sec = get_f64(api, handle, "duration").unwrap_or(0.0);
     let paused = get_bool(api, handle, "pause").unwrap_or(true);
     let eof_reached = get_bool(api, handle, "eof-reached").unwrap_or(false);
+    let idle_active = get_bool(api, handle, "idle-active").unwrap_or(false);
     let hwdec_current = get_str(api, handle, "hwdec-current").unwrap_or_default();
     let video_codec = get_str(api, handle, "video-codec").unwrap_or_default();
     let audio_codec = get_str(api, handle, "audio-codec-name").unwrap_or_default();
@@ -99,6 +117,8 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
         duration_sec,
         paused,
         eof_reached,
+        idle_active,
+        load_error,
         hwdec_current,
         video_codec,
         audio_codec,

@@ -358,3 +358,20 @@ fn regression_thumbnail_nan_and_overflow_safety() {
     assert_eq!(inf_stamps.len(), 9);
     assert!(inf_stamps.iter().all(|&t| t == 0.0));
 }
+
+#[test]
+fn mediainfo_fallback_reports_missing_file_without_fake_zero_size() {
+    use candy_engine::mediainfo::inspect_mediainfo_report;
+
+    let missing = std::env::temp_dir().join("candy_definitely_missing_media_987654321.mp4");
+    let _ = fs::remove_file(&missing);
+    let report = inspect_mediainfo_report(&missing);
+    assert!(
+        report.contains("文件不存在或无法访问"),
+        "expected missing-file status in report, got:\n{report}"
+    );
+    assert!(
+        !report.contains("0.00 MiB"),
+        "missing-file report must not fabricate 0.00 MiB, got:\n{report}"
+    );
+}

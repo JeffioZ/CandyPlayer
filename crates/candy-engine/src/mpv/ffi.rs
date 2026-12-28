@@ -24,12 +24,23 @@ pub const MPV_EVENT_END_FILE: c_int = 7;
 pub const MPV_EVENT_FILE_LOADED: c_int = 8;
 pub const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 
+pub const MPV_END_FILE_REASON_EOF: c_int = 0;
+pub const MPV_END_FILE_REASON_STOP: c_int = 2;
+pub const MPV_END_FILE_REASON_QUIT: c_int = 3;
+pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
+
 #[repr(C)]
 pub struct mpv_event {
     pub event_id: c_int,
     pub error: c_int,
     pub reply_userdata: u64,
     pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_event_end_file {
+    pub reason: c_int,
+    pub error: c_int,
 }
 
 #[repr(C)]

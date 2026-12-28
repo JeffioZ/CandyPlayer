@@ -261,11 +261,18 @@ impl AppController {
         if filtered.is_empty() {
             return;
         }
+        // Anchor on the currently displayed error target first so "Next" never loops back onto the same missing item.
         let cur_path = self
             .snapshot
-            .media_path
+            .active_error
             .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|e| e.raw_path.to_string_lossy().into_owned())
+            .or_else(|| {
+                self.snapshot
+                    .media_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
             .unwrap_or_default();
         let cur_idx = filtered
             .iter()
@@ -284,16 +291,128 @@ impl AppController {
         self.start_single_media(target);
     }
 
-    fn handle_media_eof(&mut self) {
-        let filtered = self.active_playback_queue();
+    pub(crate) fn has_other_queue_item(&self, exclude_path: &str) -> bool {
+        self.active_playback_queue()
+            .into_iter()
+            .any(|it| it.path != exclude_path)
+    }
+
+    pub(crate) fn has_removable_record(&self, raw_path: &str) -> bool {
+        !raw_path.is_empty()
+            && (self.playlist_items.iter().any(|i| i.path == raw_path)
+                || self.watched_paths.contains(raw_path))
+    }
+
+    /// Dismiss the error recovery card; if the failed item is the current unloaded stage, return to Empty Stage.
+    pub fn dismiss_active_error(&mut self) -> bool {
+        let Some(err) = self.snapshot.active_error.take() else {
+            return false;
+        };
+        let is_unloaded_current = self
+            .snapshot
+            .media_path
+            .as_deref()
+            .is_some_and(|p| p == err.raw_path.as_path())
+            && self.snapshot.duration_sec <= 0.1
+            && !self.snapshot.is_playing;
+        if is_unloaded_current {
+            self.stop_playback();
+        }
+        true
+    }
+
+    fn is_playlist_entry_playable(item: &PlaylistItem) -> bool {
+        item.origin != MediaOrigin::Local
+            || Self::is_remote_uri_path(Path::new(&item.path))
+            || Path::new(&item.path).is_file()
+    }
+
+    fn advance_eof_to_next_playable(&mut self, wrap: bool) {
+        let queue: Vec<(String, bool)> = self
+            .active_playback_queue()
+            .into_iter()
+            .map(|it| (it.path.clone(), Self::is_playlist_entry_playable(it)))
+            .collect();
+        if queue.is_empty() {
+            let _ = self.engine.set_paused(true);
+            self.snapshot.is_playing = false;
+            self.platform.set_keep_screen_awake(false);
+            self.maybe_schedule_after_play_action();
+            return;
+        }
         let cur_path = self
             .snapshot
             .media_path
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let cur_idx = filtered.iter().position(|i| i.path == cur_path);
+        let cur_idx = queue.iter().position(|(p, _)| p == &cur_path);
 
+        let mut candidate_indices: Vec<usize> = Vec::new();
+        if self.loop_mode == LoopMode::Shuffle && queue.len() > 1 {
+            let base = cur_idx.unwrap_or(0);
+            let seed = (unix_now() as usize)
+                .wrapping_mul(6364136223846793005usize)
+                .wrapping_add(base.wrapping_add(1));
+            let start = seed % queue.len();
+            for offset in 0..queue.len() {
+                let idx = (start + offset) % queue.len();
+                if Some(idx) != cur_idx {
+                    candidate_indices.push(idx);
+                }
+            }
+            if let Some(ci) = cur_idx {
+                candidate_indices.push(ci);
+            }
+        } else if let Some(ci) = cur_idx {
+            for idx in (ci + 1)..queue.len() {
+                candidate_indices.push(idx);
+            }
+            if wrap {
+                for idx in 0..=ci {
+                    candidate_indices.push(idx);
+                }
+            }
+        } else if wrap {
+            candidate_indices.extend(0..queue.len());
+        }
+
+        let mut skipped: Vec<PathBuf> = Vec::new();
+        for idx in candidate_indices {
+            let (ref path, playable) = queue[idx];
+            if playable {
+                self.start_single_media(PathBuf::from(path));
+                if skipped.len() == 1 {
+                    self.show_hud_typed(
+                        HudKind::Warning,
+                        format!("已跳过失效文件 · {}", file_name_str(&skipped[0])),
+                        None,
+                        true,
+                    );
+                } else if skipped.len() > 1 {
+                    self.show_hud_typed(
+                        HudKind::Warning,
+                        format!("已跳过 {} 个失效文件", skipped.len()),
+                        None,
+                        true,
+                    );
+                }
+                return;
+            }
+            skipped.push(PathBuf::from(path));
+        }
+
+        let _ = self.engine.set_paused(true);
+        self.snapshot.is_playing = false;
+        self.platform.set_keep_screen_awake(false);
+        if let Some(first_missing) = skipped.into_iter().next() {
+            self.report_missing_file(first_missing);
+        } else {
+            self.maybe_schedule_after_play_action();
+        }
+    }
+
+    fn handle_media_eof(&mut self) {
         match self.loop_mode {
             LoopMode::LoopSingle => {
                 let _ = self.engine.seek_absolute(0.0);
@@ -305,25 +424,49 @@ impl AppController {
             LoopMode::PauseAfterCurrent => {
                 let _ = self.engine.set_paused(true);
                 self.snapshot.is_playing = false;
+                self.platform.set_keep_screen_awake(false);
                 self.maybe_schedule_after_play_action();
             }
             LoopMode::Sequential => {
-                if let Some(idx) = cur_idx
-                    && idx + 1 < filtered.len()
-                {
-                    let target = PathBuf::from(&filtered[idx + 1].path);
-                    self.start_single_media(target);
-                } else {
-                    let _ = self.engine.set_paused(true);
-                    self.snapshot.is_playing = false;
-                    self.maybe_schedule_after_play_action();
-                }
+                self.advance_eof_to_next_playable(false);
             }
             LoopMode::LoopPlaylist | LoopMode::Shuffle => {
-                if !filtered.is_empty() {
-                    self.step_playlist(1);
-                }
+                self.advance_eof_to_next_playable(true);
             }
+        }
+    }
+
+    /// Remove an invalid media entry from playlist and/or recent history cleanly with accurate user feedback.
+    pub fn remove_failed_media_entry(&mut self, raw_path: &str) {
+        let is_current_media = self
+            .snapshot
+            .media_path
+            .as_deref()
+            .is_some_and(|p| p == Path::new(raw_path));
+        if is_current_media {
+            // Stop first so `persist_current_media_progress` inside `stop_playback` cannot resurrect the deleted record.
+            self.stop_playback();
+        }
+        let removed_playlist = self
+            .playlist_repo
+            .remove_with_undo(raw_path)
+            .unwrap_or(false);
+        if removed_playlist {
+            self.playlist_items = self.playlist_repo.list_all().unwrap_or_default();
+        }
+        let removed_history = self.history_repo.remove_entry(raw_path).unwrap_or(false);
+        if removed_history {
+            self.recent_cache_dirty = true;
+            self.refresh_recent_groups_if_dirty();
+        }
+        self.snapshot.active_error = None;
+        if removed_playlist {
+            self.undo_banner = Some(crate::controller::UndoBanner {
+                message: "已从播放列表移除".into(),
+                expires_at: std::time::Instant::now() + std::time::Duration::from_millis(4500),
+            });
+        } else if removed_history {
+            self.show_hud("已从最近播放移除", None, false);
         }
     }
 
@@ -737,6 +880,47 @@ impl AppController {
             return false;
         }
         let tel = self.engine.poll_telemetry();
+        if let Some(err_detail) = tel.load_error {
+            self.loading_latch.set_active(false);
+            self.snapshot.is_playing = false;
+            self.platform.set_keep_screen_awake(false);
+            self.refresh_recent_groups_if_dirty();
+            let cur_path = self.snapshot.media_path.clone().unwrap_or_default();
+            let is_stream = self.snapshot.origin == MediaOrigin::Stream
+                || Self::is_remote_uri_path(&cur_path);
+            let (kind, title, detail, technical_detail) = if is_stream {
+                (
+                    candy_core::state::ErrorKind::NetworkDisconnected,
+                    "无法连接流媒体",
+                    "无法连接该流媒体，请检查网络或链接是否有效。",
+                    Some(err_detail),
+                )
+            } else if !cur_path.as_os_str().is_empty() && !cur_path.is_file() {
+                (
+                    candy_core::state::ErrorKind::MissingFile,
+                    "找不到该文件",
+                    "文件可能已移动、删除，或外接存储设备已断开。",
+                    None,
+                )
+            } else {
+                (
+                    candy_core::state::ErrorKind::CorruptOrUnsupported,
+                    "无法播放该媒体",
+                    "无法解码该文件，可能已损坏、无读取权限，或暂不支持此编码格式。",
+                    Some(err_detail),
+                )
+            };
+            self.snapshot.active_error = Some(candy_core::state::ErrorRecoveryState {
+                kind,
+                title: title.into(),
+                display_path: middle_elide_path(&cur_path.to_string_lossy(), 54),
+                detail: detail.into(),
+                technical_detail,
+                raw_path: cur_path,
+            });
+            return true;
+        }
+
         let mut changed = false;
         if (tel.position_sec - self.snapshot.position_sec).abs() >= 0.04 {
             self.snapshot.position_sec = tel.position_sec;
@@ -746,7 +930,7 @@ impl AppController {
             self.snapshot.duration_sec = tel.duration_sec;
             changed = true;
         }
-        let next_playing = !tel.paused;
+        let next_playing = !tel.paused && !tel.idle_active;
         if self.snapshot.is_playing != next_playing {
             self.snapshot.is_playing = next_playing;
             changed = true;

@@ -95,15 +95,20 @@ fn try_native_mediainfo(path: &Path) -> Option<String> {
 }
 
 fn build_fallback_report(path: &Path) -> String {
-    let size_mb = fs::metadata(path)
-        .map(|m| m.len() as f64 / (1024.0 * 1024.0))
-        .unwrap_or(0.0);
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("unknown")
         .to_ascii_uppercase();
 
+    let Ok(meta) = fs::metadata(path) else {
+        return format!(
+            "General\nComplete name : {}\nFormat        : {ext}\nStatus        : 文件不存在或无法访问\n",
+            path.display()
+        );
+    };
+
+    let size_mb = meta.len() as f64 / (1024.0 * 1024.0);
     let mut report = format!(
         "General\nComplete name : {}\nFormat        : {ext}\nFile size     : {size_mb:.2} MiB\n",
         path.display()

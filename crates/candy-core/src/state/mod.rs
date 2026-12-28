@@ -154,6 +154,8 @@ pub struct ErrorRecoveryState {
     pub title: String,
     pub display_path: String,
     pub detail: String,
+    #[serde(default)]
+    pub technical_detail: Option<String>,
     pub raw_path: PathBuf,
 }
 

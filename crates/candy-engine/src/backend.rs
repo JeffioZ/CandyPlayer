@@ -15,6 +15,8 @@ pub struct EngineTelemetry {
     pub duration_sec: f64,
     pub paused: bool,
     pub eof_reached: bool,
+    pub idle_active: bool,
+    pub load_error: Option<String>,
     pub hwdec_current: String,
     pub video_codec: String,
     pub audio_codec: String,
@@ -258,6 +260,8 @@ impl PlaybackEngine for MockPlaybackEngine {
             duration_sec: s.duration_sec,
             paused: s.paused,
             eof_reached: false,
+            idle_active: false,
+            load_error: None,
             hwdec_current: if is_audio {
                 "none".into()
             } else {

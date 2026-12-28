@@ -1,7 +1,9 @@
 //! 3-tier state memory router: Global persistent / Per-file / Ephemeral session auto-reset.
 
 use crate::config::settings::Settings;
-use crate::state::{AfterPlayAction, EphemeralVideoTuning, MediaKind, PlaybackSnapshot};
+use crate::state::{
+    AfterPlayAction, EphemeralVideoTuning, FormatCertification, MediaKind, PlaybackSnapshot,
+};
 
 /// Clamp volume for global persistence: `>100%` software boost is strictly ephemeral and never persisted.
 pub fn clamp_persistent_volume(volume_percent: u16) -> u8 {
@@ -23,10 +25,25 @@ pub fn apply_media_switch_reset(
         _ if settings.playback.keep_speed_across_episodes => snapshot.speed,
         _ => 1.0,
     };
+    snapshot.position_sec = 0.0;
+    snapshot.duration_sec = 0.0;
+    snapshot.buffered_ratio = 0.0;
     snapshot.ab_loop = None;
     snapshot.audio_delay_ms = 0;
     snapshot.sub_delay_ms = 0;
     snapshot.video_tuning = EphemeralVideoTuning::default();
+    snapshot.audio_tracks.clear();
+    snapshot.sub_tracks.clear();
+    snapshot.active_audio_id = None;
+    snapshot.active_sub_id = None;
+    snapshot.secondary_sub_id = None;
+    snapshot.chapters.clear();
+    snapshot.certification = FormatCertification::default();
+    snapshot.specs_anchor_label.clear();
+    snapshot.fps = 0.0;
+    snapshot.video_bitrate_kbps = 0;
+    snapshot.dropped_frames = 0;
+    snapshot.av_sync_ms = 0.0;
     snapshot.active_error = None;
 }
 
