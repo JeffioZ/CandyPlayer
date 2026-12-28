@@ -87,8 +87,15 @@ jobs:
             macos-${{ matrix.arch }}-release-cargo-
             macOS-cargo-
 
-      - name: Install librsvg for .icns rendering
-        run: brew install librsvg
+      - name: Install librsvg (and libmpv + MoltenVK for arm64 bundle)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if [[ "${{ matrix.arch }}" == "arm64" ]]; then
+            brew install librsvg mpv molten-vk dylibbundler
+          else
+            brew install librsvg
+          fi
 
       - name: Build CandyPlayer Release binary (${{ matrix.target }})
         run: cargo build --release --target ${{ matrix.target }} -p candy-ui
@@ -98,7 +105,12 @@ jobs:
           BIN_PATH="target/${{ matrix.target }}/release/CandyPlayer"
           APP_DIR="target/${{ matrix.target }}/release/CandyPlayer.app"
           ZIP_PATH="target/${{ matrix.target }}/release/CandyPlayer-macos-${{ matrix.arch }}.zip"
-          bash scripts/macos/package_app.sh "${APP_DIR}" "" "${BIN_PATH}"
+          LIBMPV_DIR=""
+          if [[ "${{ matrix.arch }}" == "arm64" ]]; then
+            LIBMPV_DIR="target/${{ matrix.target }}/release/libmpv-bundle"
+            bash scripts/macos/bundle_homebrew_libmpv.sh "${LIBMPV_DIR}"
+          fi
+          bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "${BIN_PATH}"
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
 

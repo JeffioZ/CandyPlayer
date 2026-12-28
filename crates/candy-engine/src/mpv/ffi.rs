@@ -80,7 +80,11 @@ impl MpvApi {
             // SAFETY: Loading shared C library from standard candidate path and resolving documented `mpv_*` symbols.
             let attempt = unsafe { Library::new(&candidate) };
             match attempt {
-                Ok(lib) => return unsafe { Self::from_library(lib) },
+                Ok(lib) => {
+                    #[cfg(target_os = "macos")]
+                    configure_macos_moltenvk_icd(&candidate);
+                    return unsafe { Self::from_library(lib) };
+                }
                 Err(e) => last_err = Some((candidate, e)),
             }
         }
@@ -173,7 +177,7 @@ fn candidate_library_paths() -> Vec<PathBuf> {
     let names: &[&str] = if cfg!(target_os = "windows") {
         &["libmpv-2.dll", "mpv-2.dll"]
     } else if cfg!(target_os = "macos") {
-        &["libmpv.2.dylib", "libmpv.dylib", "/opt/homebrew/lib/libmpv.2.dylib"]
+        &["libmpv.2.dylib", "libmpv.dylib"]
     } else {
         &["libmpv.so.2", "libmpv.so"]
     };
@@ -202,7 +206,31 @@ fn candidate_library_paths() -> Vec<PathBuf> {
     for name in names {
         out.push(PathBuf::from(name));
     }
+    #[cfg(target_os = "macos")]
+    {
+        out.push(PathBuf::from("/opt/homebrew/lib/libmpv.2.dylib"));
+        out.push(PathBuf::from("/usr/local/lib/libmpv.2.dylib"));
+    }
     out
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_moltenvk_icd(candidate: &std::path::Path) {
+    let Some(dir) = candidate.parent() else {
+        return;
+    };
+    let icd = dir.join("vulkan").join("icd.d").join("MoltenVK_icd.json");
+    if !icd.is_file() {
+        return;
+    }
+    if env::var_os("VK_DRIVER_FILES").is_none() {
+        // SAFETY: Called once during libmpv initialization before Vulkan loader reads ICD paths.
+        unsafe { env::set_var("VK_DRIVER_FILES", &icd) };
+    }
+    if env::var_os("VK_ICD_FILENAMES").is_none() {
+        // SAFETY: Called once during libmpv initialization before Vulkan loader reads ICD paths.
+        unsafe { env::set_var("VK_ICD_FILENAMES", &icd) };
+    }
 }
 
 pub fn to_cstring(s: &str) -> Result<CString> {

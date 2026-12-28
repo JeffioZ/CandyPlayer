@@ -18,10 +18,10 @@ pub const RADIUS_POPOVER: f32 = 14.0;
 pub const RADIUS_MODAL: f32 = 16.0;
 pub const RADIUS_PILL: f32 = 999.0;
 
-/// Primary UI font family with crisp DirectWrite CJK fallback on Windows and SF Pro on macOS.
+/// Primary UI font family with crisp DirectWrite CJK fallback on Windows and GPUI's native system font on macOS.
 pub fn ui_font_family() -> &'static str {
     if cfg!(target_os = "macos") {
-        ".AppleSystemUIFont"
+        ".SystemUIFont"
     } else {
         "Segoe UI"
     }
