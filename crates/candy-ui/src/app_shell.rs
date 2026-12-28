@@ -731,7 +731,7 @@ impl PlayerShell {
             }
         }
 
-        if let Some(host) = &self.video_host {
+        if let Some(host) = self.video_host.clone() {
             if self.ctrl.fit_video_pending
                 && self.ctrl.video_source_size.0 >= 64
                 && self.ctrl.video_source_size.1 >= 64
