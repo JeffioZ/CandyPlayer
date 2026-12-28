@@ -58,7 +58,8 @@ done < <(find "${TMP_DIR}" -type l -name '*.dylib' -print0)
 # Ensure libmpv.2.dylib exists (some builds ship libmpv.dylib or versioned symlink)
 if [[ ! -f "${OUT_ABS}/libmpv.2.dylib" ]]; then
   if [[ -f "${OUT_ABS}/libmpv.dylib" ]]; then
-    cp "${OUT_ABS}/libmpv.dylib" "${OUT_ABS}/libmpv.2.dylib"
+    mv "${OUT_ABS}/libmpv.dylib" "${OUT_ABS}/libmpv.2.dylib"
+    ln -sf "libmpv.2.dylib" "${OUT_ABS}/libmpv.dylib"
   else
     MPV_FOUND="$(find "${OUT_ABS}" -maxdepth 1 -name 'libmpv*.dylib' | head -n 1 || true)"
     if [[ -z "${MPV_FOUND}" ]]; then
@@ -82,9 +83,15 @@ for f in "${OUT_ABS}"/*.dylib; do
       install_name_tool -change "${dep}" "@loader_path/${dep_base}" "$f" 2>/dev/null || true
     fi
   done < <(otool -L "$f" | tail -n +2 | awk '{print $1}')
+  while IFS= read -r rpath; do
+    [[ -z "${rpath}" ]] && continue
+    if [[ "${rpath}" == /nix/store/* ]]; then
+      install_name_tool -delete_rpath "${rpath}" "$f" 2>/dev/null || true
+    fi
+  done < <(otool -l "$f" | awk '/cmd LC_RPATH/{f=1} f && /path /{print $2; f=0}')
 done
 
-LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar|/Users/' || true)"
+LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '^[[:space:]]' | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar|/Users/|/nix/store' || true)"
 if [[ -n "${LEAKS}" ]]; then
   echo "ERROR: Found non-portable dylib references:" >&2
   echo "${LEAKS}" >&2
@@ -93,6 +100,7 @@ fi
 
 for f in "${OUT_ABS}"/*.dylib; do
   [[ -f "$f" && ! -L "$f" ]] || continue
+  strip -x "$f" 2>/dev/null || true
   codesign --force -s - "$f"
 done
 

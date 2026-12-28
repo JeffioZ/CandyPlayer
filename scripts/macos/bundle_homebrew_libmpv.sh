@@ -33,9 +33,21 @@ dylibbundler \
   --install-path "@loader_path/" \
   "${SEARCH_ARGS[@]}"
 
-MOLTENVK_DYLIB="$(find "${BREW_PREFIX}/opt/molten-vk" -name 'libMoltenVK.dylib' | head -n 1 || true)"
+MOLTENVK_DYLIB=""
+for candidate in \
+  "${BREW_PREFIX}/opt/molten-vk/lib/libMoltenVK.dylib" \
+  "${BREW_PREFIX}/lib/libMoltenVK.dylib"
+do
+  if [[ -f "${candidate}" ]]; then
+    MOLTENVK_DYLIB="${candidate}"
+    break
+  fi
+done
 if [[ -z "${MOLTENVK_DYLIB}" ]]; then
-  echo "ERROR: libMoltenVK.dylib not found under ${BREW_PREFIX}/opt/molten-vk" >&2
+  MOLTENVK_DYLIB="$(find -L "${BREW_PREFIX}/opt/molten-vk" -name 'libMoltenVK.dylib' 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "${MOLTENVK_DYLIB}" ]]; then
+  echo "ERROR: libMoltenVK.dylib not found under ${BREW_PREFIX}/opt/molten-vk or ${BREW_PREFIX}/lib" >&2
   exit 1
 fi
 cp -L "${MOLTENVK_DYLIB}" "${OUT_ABS}/libMoltenVK.dylib"
@@ -73,7 +85,7 @@ for f in "${OUT_ABS}"/*.dylib; do
   dedup_rpaths "$f"
 done
 
-LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' || true)"
+LEAKS="$(otool -L "${OUT_ABS}"/*.dylib 2>/dev/null | grep -E '^[[:space:]]' | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' || true)"
 if [[ -n "${LEAKS}" ]]; then
   echo "ERROR: Found non-portable Homebrew dylib references:" >&2
   echo "${LEAKS}" >&2
@@ -82,6 +94,7 @@ fi
 
 for f in "${OUT_ABS}"/*.dylib; do
   [[ -e "$f" ]] || continue
+  strip -x "$f" 2>/dev/null || true
   codesign --force -s - "$f"
 done
 

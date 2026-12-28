@@ -27,6 +27,7 @@ fi
 if [[ -n "${LIBMPV_DIR}" && -d "${LIBMPV_DIR}" ]]; then
   cp -a "${LIBMPV_DIR}/"*.dylib "${FW_DIR}/" 2>/dev/null || true
   if [[ -d "${LIBMPV_DIR}/vulkan" ]]; then
+    rm -rf "${FW_DIR}/vulkan"
     cp -a "${LIBMPV_DIR}/vulkan" "${FW_DIR}/vulkan"
   fi
 fi
@@ -40,22 +41,26 @@ render_icns() {
   local tmp_set="${tmp_root}/icon.iconset"
   mkdir -p "${tmp_set}"
 
-  for sz in 16 32 128 256 512; do
-    local sz2=$((sz * 2))
-    if command -v rsvg-convert >/dev/null 2>&1; then
-      rsvg-convert -w "${sz}" -h "${sz}" "${svg_in}" -o "${tmp_set}/icon_${sz}x${sz}.png"
-      rsvg-convert -w "${sz2}" -h "${sz2}" "${svg_in}" -o "${tmp_set}/icon_${sz}x${sz}@2x.png"
-    else
-      qlmanage -t -s "${sz2}" -o "${tmp_root}" "${svg_in}" >/dev/null 2>&1
-      local base_png="${tmp_root}/$(basename "${svg_in}").png"
-      if [[ ! -f "${base_png}" ]]; then
-        echo "ERROR: qlmanage failed to render ${svg_in}" >&2
-        return 1
+  if [[ -n "${RENDER_ICONSET_BIN:-}" && -x "${RENDER_ICONSET_BIN}" ]]; then
+    "${RENDER_ICONSET_BIN}" "${svg_in}" "${tmp_set}"
+  else
+    for sz in 16 32 128 256 512; do
+      local sz2=$((sz * 2))
+      if command -v rsvg-convert >/dev/null 2>&1; then
+        rsvg-convert -w "${sz}" -h "${sz}" "${svg_in}" -o "${tmp_set}/icon_${sz}x${sz}.png"
+        rsvg-convert -w "${sz2}" -h "${sz2}" "${svg_in}" -o "${tmp_set}/icon_${sz}x${sz}@2x.png"
+      else
+        qlmanage -t -s "${sz2}" -o "${tmp_root}" "${svg_in}" >/dev/null 2>&1
+        local base_png="${tmp_root}/$(basename "${svg_in}").png"
+        if [[ ! -f "${base_png}" ]]; then
+          echo "ERROR: qlmanage failed to render ${svg_in}" >&2
+          return 1
+        fi
+        sips -z "${sz}" "${sz}" "${base_png}" --out "${tmp_set}/icon_${sz}x${sz}.png" >/dev/null
+        sips -z "${sz2}" "${sz2}" "${base_png}" --out "${tmp_set}/icon_${sz}x${sz}@2x.png" >/dev/null
       fi
-      sips -z "${sz}" "${sz}" "${base_png}" --out "${tmp_set}/icon_${sz}x${sz}.png" >/dev/null
-      sips -z "${sz2}" "${sz2}" "${base_png}" --out "${tmp_set}/icon_${sz}x${sz}@2x.png" >/dev/null
-    fi
-  done
+    done
+  fi
 
   iconutil -c icns "${tmp_set}" -o "${icns_out}"
 }
