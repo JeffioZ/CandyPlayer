@@ -7,6 +7,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_DIR="${1:-${ROOT_DIR}/target/release/CandyPlayer.app}"
 LIBMPV_DIR="${2:-}"
+BIN_PATH="${3:-${ROOT_DIR}/target/release/CandyPlayer}"
 RES_DIR="${APP_DIR}/Contents/Resources"
 MACOS_DIR="${APP_DIR}/Contents/MacOS"
 FW_DIR="${APP_DIR}/Contents/Frameworks"
@@ -15,9 +16,12 @@ mkdir -p "${MACOS_DIR}" "${RES_DIR}" "${FW_DIR}"
 
 cp "${ROOT_DIR}/scripts/macos/Info.plist" "${APP_DIR}/Contents/Info.plist"
 
-if [[ -f "${ROOT_DIR}/target/release/CandyPlayer" ]]; then
-  cp "${ROOT_DIR}/target/release/CandyPlayer" "${MACOS_DIR}/CandyPlayer"
+if [[ -f "${BIN_PATH}" ]]; then
+  cp "${BIN_PATH}" "${MACOS_DIR}/CandyPlayer"
   chmod +x "${MACOS_DIR}/CandyPlayer"
+else
+  echo "ERROR: CandyPlayer binary not found at ${BIN_PATH}" >&2
+  exit 1
 fi
 
 if [[ -n "${LIBMPV_DIR}" && -d "${LIBMPV_DIR}" ]]; then
