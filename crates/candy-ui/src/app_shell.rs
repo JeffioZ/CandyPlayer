@@ -1534,6 +1534,9 @@ impl Render for PlayerShell {
         );
 
         self.ensure_playlist_thumbnails(cx);
+        if self.ctrl.specs_card_open && self.ctrl.specs_mediainfo_tab {
+            self.ctrl.ensure_mediainfo_loaded();
+        }
 
         for overlay in [
             render_format_osd(self),

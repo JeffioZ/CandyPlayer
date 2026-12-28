@@ -902,7 +902,11 @@ impl AppController {
         apply_media_switch_reset(&mut self.snapshot, next_kind, &self.settings);
         self.snapshot.origin = candy_core::state::MediaOrigin::Local;
         self.eof_handled_for_media = false;
-        self.loading_latch.set_active(true);
+        if next_kind != MediaKind::Audio {
+            self.loading_latch.set_active(true);
+        } else {
+            self.loading_latch.set_active(false);
+        }
 
         let path_str = path.to_string_lossy().into_owned();
         let start_sec = if self.settings.playback.resume_playback {
@@ -982,14 +986,33 @@ impl AppController {
         self.fit_video_pending = next_kind == MediaKind::Video
             && self.settings.general.open_window_behavior
                 != candy_core::config::settings::OpenWindowBehavior::KeepWindow;
-        self.cached_mediainfo_text = inspect_mediainfo_report(&path);
-        self.loading_latch.set_active(false);
+        self.cached_mediainfo_text.clear();
+        if next_kind != MediaKind::Audio {
+            self.loading_latch.set_active(false);
+        }
         self.sync_from_engine();
         self.format_osd_seq = self.format_osd_seq.wrapping_add(1);
         self.format_osd_until = Some(Instant::now() + Duration::from_millis(4600));
         self.record_history_entry(&path);
         self.platform
             .set_keep_screen_awake(next_kind != MediaKind::Audio);
+    }
+
+    /// Lazily inspect and cache the full MediaInfo report only when the user actually views the MediaInfo tab.
+    pub fn ensure_mediainfo_loaded(&mut self) {
+        if !self.cached_mediainfo_text.is_empty() {
+            return;
+        }
+        let Some(path) = self.snapshot.media_path.as_ref() else {
+            return;
+        };
+        if self.snapshot.origin == candy_core::state::MediaOrigin::Stream
+            || Self::is_remote_uri_path(path)
+        {
+            self.cached_mediainfo_text = format!("Stream URL: {}", path.display());
+        } else {
+            self.cached_mediainfo_text = inspect_mediainfo_report(path);
+        }
     }
 
     pub fn apply_engine_smart_policy(&mut self) {
