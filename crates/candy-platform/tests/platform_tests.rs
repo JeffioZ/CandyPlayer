@@ -83,7 +83,7 @@ fn mini_mode_visible_insets_snap_and_dock_expand_clamp() {
     assert_eq!(insets_closed, (3, 78, 3, 270));
 
     // Dragging visible mini bar near bottom edge (10px away from taskbar) must snap its VISIBLE bottom to 1040
-    let outer_w = (416.0_f32 * 1.5).round() as i32; // 624
+    let outer_w = (364.0_f32 * 1.5).round() as i32; // 546
     let outer_h = (286.0_f32 * 1.5).round() as i32; // 429
     let (il, it, ir, ib) = insets_closed;
     let vis_bottom_near_taskbar = 1030;

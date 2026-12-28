@@ -1,4 +1,4 @@
-//! Compact Floating Mini Music Capsule (`416px` wide, zero clipped shadow halo):
+//! Compact Floating Mini Music Capsule (`364px` wide, zero clipped shadow halo):
 //! 1px real-bounds scrubber, unified 1.5px stroke icons, slim lyrics dock, and collapsible mini queue.
 
 use crate::app_shell::PlayerShell;
@@ -31,7 +31,7 @@ pub fn desired_mini_window_logical_size(lyrics_open: bool, playlist_open: bool) 
     if playlist_open {
         h += 178.0; // 172px mini tracklist dock + 6px gap
     }
-    (416.0, h)
+    (364.0, h)
 }
 
 pub fn render_mini_audio_bar(
@@ -194,11 +194,7 @@ pub fn render_mini_audio_bar(
         .as_ref()
         .and_then(|m| m.artist.clone())
         .unwrap_or_else(|| "本地音频".into());
-    let time_str = format!(
-        "{} / {}",
-        format_timecode(ctrl.snapshot.position_sec, false),
-        format_timecode(dur, false)
-    );
+    let time_str = format_timecode(ctrl.snapshot.position_sec, false);
 
     let cover_el = match &ctrl.current_cover {
         CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => img(p.clone())
@@ -306,7 +302,7 @@ pub fn render_mini_audio_bar(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(9.0))
+        .gap(px(8.0))
         .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
             let dy = ev.delta.pixel_delta(px(20.0)).y;
             let step = if f32::from(dy) > 0.0 { 5 } else { -5 };
@@ -332,8 +328,8 @@ pub fn render_mini_audio_bar(
         )
         .child(
             div()
-                .w(px(36.0))
-                .h(px(36.0))
+                .w(px(34.0))
+                .h(px(34.0))
                 .flex_shrink_0()
                 .rounded(px(8.0))
                 .border_1()
@@ -403,7 +399,7 @@ pub fn render_mini_audio_bar(
                         "mini-prev",
                         IconKind::Prev,
                         24.0,
-                        12.0,
+                        13.5,
                         tokens,
                         false,
                         false,
@@ -450,7 +446,7 @@ pub fn render_mini_audio_bar(
                             } else {
                                 IconKind::Play
                             },
-                            12.0,
+                            13.5,
                             tokens.fg_inverse,
                         ))
                         .into_any_element(),
@@ -465,7 +461,7 @@ pub fn render_mini_audio_bar(
                         "mini-next",
                         IconKind::Next,
                         24.0,
-                        12.0,
+                        13.5,
                         tokens,
                         false,
                         false,
@@ -496,7 +492,7 @@ pub fn render_mini_audio_bar(
                         "mini-lrc-toggle",
                         IconKind::LyricsNote,
                         24.0,
-                        13.0,
+                        13.5,
                         tokens,
                         ctrl.mini_lyrics_dock_open,
                         false,
@@ -527,7 +523,7 @@ pub fn render_mini_audio_bar(
                         "mini-queue-toggle",
                         IconKind::Playlist,
                         24.0,
-                        13.0,
+                        13.5,
                         tokens,
                         ctrl.mini_playlist_dock_open,
                         false,
@@ -558,7 +554,7 @@ pub fn render_mini_audio_bar(
                         "mini-restore-btn",
                         IconKind::ExpandWindow,
                         24.0,
-                        12.5,
+                        13.5,
                         tokens,
                         false,
                         false,
@@ -761,7 +757,7 @@ pub fn render_mini_audio_bar(
                                 "mini-loop-btn",
                                 cur_loop_icon,
                                 26.0,
-                                16.0,
+                                15.0,
                                 tokens,
                                 ctrl.mini_loop_menu_open || ctrl.loop_mode != LoopMode::Sequential,
                                 false,

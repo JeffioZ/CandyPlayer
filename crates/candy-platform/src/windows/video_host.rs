@@ -213,8 +213,8 @@ impl DualLayerHdrHost {
         sync_video_underlay_to_ui(ui);
     }
 
-    /// Transform `ui_hwnd` between the full player window and the frameless floating Mini Music Bar (`416x286` fixed canvas).
-    /// Keeping the OS window at a constant `416x286` while in Mini Mode and updating ONLY the Win32 `SetWindowRgn` clip
+    /// Transform `ui_hwnd` between the full player window and the frameless floating Mini Music Bar (`364x286` fixed canvas).
+    /// Keeping the OS window at a constant `364x286` while in Mini Mode and updating ONLY the Win32 `SetWindowRgn` clip
     /// eliminates DXGI swapchain `ResizeBuffers` teardown completely -> ZERO flicker when toggling lyrics or playlist docks,
     /// while keeping closed dock slots 100% click-through to desktop windows behind them!
     pub fn sync_mini_audio_window(
@@ -232,7 +232,7 @@ impl DualLayerHdrHost {
                 MINI_PLAYLIST_OPEN.store(playlist_open, Ordering::Relaxed);
                 let dpi = GetDpiForWindow(ui).max(96) as f32;
                 let scale = dpi / 96.0;
-                let total_w = (416.0 * scale).round() as i32;
+                let total_w = (364.0 * scale).round() as i32;
                 let total_h = (286.0 * scale).round() as i32;
                 let vis_insets = mini_visible_insets_px(scale, lyrics_open, playlist_open);
 
@@ -772,7 +772,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
         let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
         let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
         let scale = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
-        // In Mini Audio Mode, the OS window is a fixed `416x286` canvas clipped by `SetWindowRgn`, so snap
+        // In Mini Audio Mode, the OS window is a fixed `364x286` canvas clipped by `SetWindowRgn`, so snap
         // against the TRUE visible capsule bounds rather than the invisible clipped dock slots!
         // In normal window mode, measure Win11 invisible DWM resize/shadow frame insets instead.
         let (inset_l, inset_t, inset_r, inset_b) = if AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {

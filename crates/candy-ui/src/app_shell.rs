@@ -1493,24 +1493,31 @@ impl Render for PlayerShell {
             ),
         );
 
-        // Right-edge Playlist Ear Handle (`‹` balanced 20x50px translucent cinema tab)
+        // Right-edge Playlist Ear Handle (centered SVG chevron in a balanced 20x50px translucent cinema tab)
         if self.ctrl.active_popover != Some(ActivePopover::Playlist) {
             let ear = div()
                 .id("playlist-edge-ear")
+                .group("playlist-edge-ear")
                 .absolute()
                 .top(px((win_h * 0.5 - 25.0).max(52.0)))
-                .w(px(20.0)).h(px(50.0)).rounded_l(px(9.0))
+                .w(px(20.0)).h(px(50.0)).rounded_l(px(10.0))
                 .border_1().border_r_0().border_color(tokens.border_subtle).bg(tokens.l1_chrome)
                 .flex().items_center().justify_center()
-                .text_size(px(12.0)).text_color(tokens.fg_secondary).cursor_pointer()
-                .hover(|s| s.bg(tokens.l2_popover).text_color(tokens.fg_primary))
+                .cursor_pointer()
+                .hover(|s| s.bg(tokens.l2_popover).border_color(tokens.border_control))
                 .active(|s| s.bg(tokens.icon_pressed))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.ctrl.toggle_popover(ActivePopover::Playlist);
                     cx.notify();
                 }))
-                .child("‹")
+                .child(crate::components::svg_icon::render_icon_hoverable(
+                    crate::components::svg_icon::IconKind::ChevronLeft,
+                    13.0,
+                    tokens.fg_icon,
+                    Some(tokens.fg_icon_hover),
+                    "playlist-edge-ear",
+                ))
                 .with_spring("chrome-ear-spring", soft_chrome_spring(chrome_target), |el, v| {
                     el.right(px(if v <= 0.015 { -40.0 } else { -8.0 * (1.0 - v) })).opacity(v * 0.85)
                 });

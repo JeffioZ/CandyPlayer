@@ -826,7 +826,7 @@ pub fn render_playlist_drawer(
                                         "pl-search-toggle",
                                         IconKind::Search,
                                         26.0,
-                                        13.5,
+                                        15.0,
                                         tokens,
                                         ctrl.playlist_search_open
                                             || !ctrl.playlist_filter.query.is_empty(),
@@ -862,7 +862,7 @@ pub fn render_playlist_drawer(
                                             IconKind::ViewCompact
                                         },
                                         26.0,
-                                        14.0,
+                                        15.0,
                                         tokens,
                                         ctrl.settings.general.playlist_thumbnail_view,
                                         false,
@@ -893,7 +893,7 @@ pub fn render_playlist_drawer(
                                         "pl-loop-toggle",
                                         cur_loop_icon,
                                         26.0,
-                                        16.0,
+                                        15.0,
                                         tokens,
                                         ctrl.playlist_loop_menu_open
                                             || ctrl.loop_mode != LoopMode::Sequential,

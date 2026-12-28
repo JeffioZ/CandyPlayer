@@ -471,7 +471,7 @@ impl VideoHost for MacVideoHost {
                 } else {
                     cur_frame
                 };
-                let target = compute_centered_appkit_frame(cur_frame, vis, 416.0, 286.0);
+                let target = compute_centered_appkit_frame(cur_frame, vis, 364.0, 286.0);
                 let _: () = msg_send![ui_win, setFrame: target, display: Bool::YES, animate: Bool::NO];
             } else if let Some(prev) = self.saved_main_frame.lock().take() {
                 let _: () = msg_send![ui_win, setFrame: prev, display: Bool::YES, animate: Bool::NO];

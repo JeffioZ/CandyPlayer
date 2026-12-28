@@ -5,14 +5,14 @@ use crate::RectPx;
 pub const BASE_SNAP_THRESHOLD_PX: f32 = 14.0;
 pub const CROSS_MONITOR_FAST_PX_PER_EVENT: i32 = 28;
 
-/// Logical padding/slot constants matching `candy-ui/src/audio_view/mini_bar.rs` (`416x286` fixed canvas):
+/// Logical padding/slot constants matching `candy-ui/src/audio_view/mini_bar.rs` (`364x286` fixed canvas):
 /// `2dp` outer padding, `44dp` lyrics slot + `6dp` gap (`52dp` top when closed), `54dp` main bar (`106dp`),
 /// `6dp` gap + `172dp` playlist dock + `2dp` bottom padding (`180dp` bottom when closed).
 pub const MINI_OUTER_PAD_DP: f32 = 2.0;
 pub const MINI_CLOSED_TOP_INSET_DP: f32 = 52.0;
 pub const MINI_CLOSED_BOTTOM_INSET_DP: f32 = 180.0;
 
-/// Physical `(left, top, right, bottom)` insets from the fixed `416x286` Mini Audio OS window
+/// Physical `(left, top, right, bottom)` insets from the fixed `364x286` Mini Audio OS window
 /// to the actually visible, unclipped capsule edges.
 pub fn mini_visible_insets_px(
     scale_factor: f32,
