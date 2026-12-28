@@ -53,10 +53,18 @@ jobs:
         run: cargo test --workspace
 
   package-macos:
-    name: Build & Package macOS App (arm64)
+    name: Build & Package macOS App (${{ matrix.arch }})
     needs: check-and-test
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x86_64
+            runner: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -72,9 +80,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: macos-release-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-${{ matrix.arch }}-release-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            macos-release-cargo-
+            macos-${{ matrix.arch }}-release-cargo-
             macOS-cargo-
 
       - name: Install librsvg for .icns rendering
@@ -86,11 +94,11 @@ jobs:
       - name: Package CandyPlayer.app bundle
         run: |
           bash scripts/macos/package_app.sh target/release/CandyPlayer.app
-          ditto -c -k --sequesterRsrc --keepParent target/release/CandyPlayer.app target/release/CandyPlayer-macos-arm64.zip
+          ditto -c -k --sequesterRsrc --keepParent target/release/CandyPlayer.app target/release/CandyPlayer-macos-${{ matrix.arch }}.zip
 
       - name: Upload CandyPlayer.app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CandyPlayer-macos-arm64
-          path: target/release/CandyPlayer-macos-arm64.zip
+          name: CandyPlayer-macos-${{ matrix.arch }}
+          path: target/release/CandyPlayer-macos-${{ matrix.arch }}.zip
           retention-days: 14
