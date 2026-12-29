@@ -149,7 +149,6 @@ pub fn render_quick_search_modal(
         .id("quick-search-scrim")
         .absolute()
         .inset_0()
-        .occlude()
         .bg(tokens.l4_scrim)
         .on_mouse_down(
             MouseButton::Left,
@@ -159,6 +158,9 @@ pub fn render_quick_search_modal(
                 cx.notify();
             }),
         )
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .with_animation(
             SharedString::from(if is_closing {
                 format!("quick-search-scrim-exit-{seq}")

@@ -437,8 +437,12 @@ pub fn render_titlebar(
         .flex()
         .items_center()
         .justify_between()
-        .occlude()
+        // Stop clicks/scrolls from leaking into the stage without `.occlude()`, because
+        // `HitboxBehavior::BlockMouse` cuts off ancestor `root`'s `on_mouse_move`/`on_mouse_up`
+        // that drive `pending_window_drag`!
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
             this.ctrl.titlebar_hovered = *hovered;
             if *hovered {

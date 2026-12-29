@@ -40,7 +40,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect,
-    GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowRect, GWL_STYLE, HICON, HTCAPTION,
+    GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowRect, GWL_STYLE, HICON, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE,
     LR_SHARED, LoadImageW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW,
     SM_CMONITORS, SM_CXBORDER, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYBORDER, SW_HIDE,
@@ -746,6 +747,24 @@ unsafe extern "system" fn ui_master_subclass_proc(
         WM_CLOSE if !window_anim::is_closing_complete() => {
             window_anim::begin_close_timer_if_needed(hwnd, SLAVE_VIDEO_HWND.load(Ordering::SeqCst));
             return LRESULT(0);
+        }
+        WM_NCLBUTTONDOWN
+            if matches!(
+                wparam.0 as u32,
+                HTCAPTION
+                    | HTLEFT
+                    | HTRIGHT
+                    | HTTOP
+                    | HTTOPLEFT
+                    | HTTOPRIGHT
+                    | HTBOTTOM
+                    | HTBOTTOMLEFT
+                    | HTBOTTOMRIGHT
+            ) =>
+        {
+            // Bypass GPUI's synthetic MouseDown dispatch on native caption drag and resize borders
+            // so titlebar/chrome `stop_propagation()` handlers cannot swallow move or resize loops.
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
         WM_ENTERSIZEMOVE | WM_SIZING => window_anim::cancel_geom_anim(hwnd),
         WM_EXITSIZEMOVE => window_anim::record_manual_size_move_exit(hwnd, AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed)),
