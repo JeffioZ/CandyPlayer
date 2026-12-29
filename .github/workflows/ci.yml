@@ -98,7 +98,7 @@ jobs:
           SMOKE_LIB="${RUNNER_TEMP}/candy-smoke-libmpv"
           bash scripts/macos/bundle_mediakit_libmpv.sh "${SMOKE_LIB}" "${HOST_ARCH}"
           CANDY_MPV_DLL="${SMOKE_LIB}/libmpv.2.dylib" \
-            cargo test -p candy-engine macos_live_libmpv_opengl_render_context_smoke -- --nocapture
+            cargo test --workspace --test engine_tests macos_live_libmpv_opengl_render_context_smoke -- --nocapture
 
       - name: Install ARM64 Homebrew libmpv & MoltenVK (ARM64 runners only)
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && runner.arch == 'ARM64'
@@ -129,7 +129,7 @@ jobs:
             bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/aarch64-apple-darwin/release/CandyPlayer"
           if [[ "$(uname -m)" == "arm64" ]]; then
             CANDY_MPV_DLL="${APP_DIR}/Contents/Frameworks/libmpv.2.dylib" \
-              cargo test -p candy-engine macos_live_libmpv_opengl_render_context_smoke -- --nocapture
+              cargo test --workspace --test engine_tests macos_live_libmpv_opengl_render_context_smoke -- --nocapture
           fi
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"
@@ -163,7 +163,7 @@ jobs:
             bash scripts/macos/package_app.sh "${APP_DIR}" "${LIBMPV_DIR}" "target/x86_64-apple-darwin/release/CandyPlayer"
           if [[ "$(uname -m)" == "x86_64" ]]; then
             CANDY_MPV_DLL="${APP_DIR}/Contents/Frameworks/libmpv.2.dylib" \
-              cargo test -p candy-engine macos_live_libmpv_opengl_render_context_smoke -- --nocapture
+              cargo test --workspace --test engine_tests macos_live_libmpv_opengl_render_context_smoke -- --nocapture
           fi
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"

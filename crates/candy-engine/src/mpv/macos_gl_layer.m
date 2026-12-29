@@ -345,6 +345,14 @@ static CGLPixelFormatObj candy_choose_pixel_format(void) {
         st->api.render(st->render_ctx, params);
         while (glGetError() != GL_NO_ERROR) {}
     } else {
+        int skip = 1;
+        int block = 0;
+        candy_mpv_render_param skip_params[] = {
+            { CANDY_MPV_RENDER_PARAM_SKIP_RENDERING, &skip },
+            { CANDY_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block },
+            { CANDY_MPV_RENDER_PARAM_INVALID, NULL },
+        };
+        st->api.render(st->render_ctx, skip_params);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
     }
