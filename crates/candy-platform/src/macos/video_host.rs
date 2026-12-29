@@ -297,6 +297,7 @@ pub struct MacVideoHost {
     video_view_raw: AtomicIsize,
     video_active: AtomicBool,
     fullscreen: AtomicBool,
+    stealth_cloaked: AtomicBool,
     saved_main_frame: Mutex<Option<CGRect>>,
 }
 
@@ -317,6 +318,7 @@ impl MacVideoHost {
             }),
             video_active: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
+            stealth_cloaked: AtomicBool::new(false),
             saved_main_frame: Mutex::new(None),
         })
     }
@@ -446,6 +448,27 @@ impl VideoHost for MacVideoHost {
                 let _: () = msg_send![ui_win, removeChildWindow: vid_win];
                 let _: () = msg_send![vid_win, setAlphaValue: 0.0f64];
                 let _: () = msg_send![vid_win, orderOut: ptr::null::<AnyObject>()];
+            }
+        }
+    }
+
+    fn set_stealth_cloaked(&self, cloaked: bool) {
+        let prev = self.stealth_cloaked.swap(cloaked, Ordering::AcqRel);
+        if prev == cloaked {
+            return;
+        }
+        let alpha = if cloaked { 0.0f64 } else { 1.0f64 };
+        let shadow = if cloaked { Bool::NO } else { Bool::YES };
+        unsafe {
+            if let Some(ui_win) = window_from_ns_view(self.ui_view_raw) {
+                let _: () = msg_send![ui_win, setAlphaValue: alpha];
+                let _: () = msg_send![ui_win, setHasShadow: shadow];
+            }
+            if cloaked {
+                let vid_win_raw = self.video_window_raw.load(Ordering::Acquire);
+                if let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject) {
+                    let _: () = msg_send![vid_win, setAlphaValue: 0.0f64];
+                }
             }
         }
     }

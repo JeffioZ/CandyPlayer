@@ -362,13 +362,22 @@ pub fn render_audio_album_stage(
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, ev: &gpui::MouseDownEvent, win, cx| {
                         if this.ctrl.context_menu_pos.take().is_some()
                             || this.ctrl.playlist_row_menu.take().is_some()
                             || this.ctrl.timeline_menu.take().is_some()
                             || this.ctrl.close_active_popover()
                         {
                             cx.notify();
+                            return;
+                        }
+                        if ev.click_count == 2 {
+                            this.ctrl.pending_window_drag = None;
+                            this.maximize_host(win);
+                            cx.notify();
+                        } else if !this.ctrl.is_fullscreen {
+                            this.ctrl.pending_window_drag =
+                                Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                         }
                     }),
                 )

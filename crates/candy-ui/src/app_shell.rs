@@ -193,6 +193,7 @@ impl PlayerShell {
         }
         self.ctrl.pointer_inside_window = inside;
         if inside {
+            self.ctrl.stealth_armed = true;
             self.ctrl.stealth_hidden = false;
             self.ctrl.last_pointer_activity = Instant::now();
             self.ctrl.platform.set_cursor_visible(true);
@@ -205,7 +206,11 @@ impl PlayerShell {
         // Restore OS cursor & close hover-only popups; Empty Welcome Stage keeps chrome resident (no startup flash-and-vanish!)
         self.ctrl.platform.set_cursor_visible(true);
         self.clear_hover_transients();
-        if self.ctrl.settings.general.stealth_mode && self.ctrl.active_popover.is_none() {
+        if self.ctrl.settings.general.stealth_mode
+            && self.ctrl.stealth_armed
+            && self.ctrl.active_popover.is_none()
+            && self.ctrl.open_child_windows.is_empty()
+        {
             self.ctrl.stealth_hidden = true;
         }
         if self.ctrl.snapshot.media_kind == MediaKind::Video
@@ -1088,6 +1093,10 @@ impl Render for PlayerShell {
             && !self.ctrl.boss_hidden
             && !self.ctrl.stealth_hidden;
 
+        if let Some(host) = &self.video_host {
+            host.set_stealth_cloaked(self.ctrl.stealth_hidden || self.ctrl.boss_hidden);
+        }
+
         let now_mini = Instant::now();
         let mini_lrc_vis = self.ctrl.mini_lyrics_dock_open
             || self
@@ -1272,7 +1281,11 @@ impl Render for PlayerShell {
             return mini_root.into_any_element();
         }
 
-        let stage_bg = if video_underlay_active { rgba(0x00000000) } else { tokens.l0_stage };
+        let stage_bg = if video_underlay_active || self.ctrl.stealth_hidden || self.ctrl.boss_hidden {
+            rgba(0x00000000)
+        } else {
+            tokens.l0_stage
+        };
         let shell_opacity = if self.ctrl.stealth_hidden || self.ctrl.boss_hidden {
             0.0
         } else {
@@ -1333,6 +1346,7 @@ impl Render for PlayerShell {
                     }
                 };
                 if woke {
+                    this.ctrl.stealth_armed = true;
                     this.ctrl.last_pointer_pos = (nx, ny);
                     this.ctrl.last_pointer_activity = Instant::now();
                     this.ctrl.platform.set_cursor_visible(true);

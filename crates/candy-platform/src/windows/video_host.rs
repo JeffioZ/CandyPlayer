@@ -27,9 +27,10 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering}
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
-    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE,
-    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DwmGetWindowAttribute, DwmSetWindowAttribute,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAK,
+    DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmGetWindowAttribute,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateRectRgn, CreateSolidBrush, DeleteObject, GetMonitorInfoW,
@@ -67,6 +68,7 @@ static MINI_LYRICS_OPEN: AtomicBool = AtomicBool::new(true);
 static MINI_PLAYLIST_OPEN: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WORK_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+static STEALTH_CLOAKED: AtomicBool = AtomicBool::new(false);
 static SAVED_MAX_L: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAX_T: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAX_R: AtomicI32 = AtomicI32::new(0);
@@ -153,6 +155,32 @@ impl DualLayerHdrHost {
         let prev = VIDEO_LAYER_VISIBLE.swap(active, Ordering::AcqRel);
         if prev != active {
             sync_video_underlay_to_ui(HWND(self.ui_hwnd as *mut c_void));
+        }
+    }
+
+    /// Cloak both `ui_hwnd` and `video_hwnd` via DWM (`DWMWA_CLOAK`) so Stealth Mode / Boss Key leaves
+    /// zero visible background, 1px border, or drop shadow while keeping `GetWindowRect` intact for cursor re-entry.
+    pub fn set_stealth_cloaked(&self, cloaked: bool) {
+        let prev = STEALTH_CLOAKED.swap(cloaked, Ordering::AcqRel);
+        if prev == cloaked {
+            return;
+        }
+        let val: i32 = if cloaked { 1 } else { 0 };
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        let vid = HWND(self.video_hwnd as *mut c_void);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                ui,
+                DWMWA_CLOAK,
+                (&val as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                vid,
+                DWMWA_CLOAK,
+                (&val as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
         }
     }
 
@@ -555,6 +583,9 @@ impl crate::video_host::VideoHost for DualLayerHdrHost {
 
     fn set_video_layer_active(&self, active: bool) {
         DualLayerHdrHost::set_video_layer_active(self, active);
+    }
+    fn set_stealth_cloaked(&self, cloaked: bool) {
+        DualLayerHdrHost::set_stealth_cloaked(self, cloaked);
     }
 
     fn set_fullscreen_chrome(&self, fullscreen: bool) {

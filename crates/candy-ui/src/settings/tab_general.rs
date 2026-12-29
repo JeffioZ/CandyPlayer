@@ -202,6 +202,11 @@ pub fn render_tab_general(
                     cx.listener(|this, _, _, cx| {
                         this.ctrl.settings.general.stealth_mode =
                             !this.ctrl.settings.general.stealth_mode;
+                        if this.ctrl.settings.general.stealth_mode {
+                            this.ctrl.stealth_armed = true;
+                        } else {
+                            this.ctrl.stealth_hidden = false;
+                        }
                         let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
                         cx.notify();
                     }),

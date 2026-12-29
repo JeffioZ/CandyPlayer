@@ -11,6 +11,8 @@ pub trait VideoHost: Send + Sync {
     fn ui_window_raw(&self) -> Option<isize>;
     /// Show or hide the underlying video rendering layer (hidden on Empty/Audio stages).
     fn set_video_layer_active(&self, active: bool);
+    /// Cloak or uncloak the OS window completely (zero border/shadow) for Stealth Mode / Boss Key while preserving geometry for cursor re-entry.
+    fn set_stealth_cloaked(&self, _cloaked: bool) {}
     /// Synchronize the underlying video surface bounds after UI window resize (needed on macOS child NSWindow).
     fn sync_video_bounds(&self) {}
     /// Toggle OS fullscreen window chrome (e.g., Win11 rounded corners/borders).

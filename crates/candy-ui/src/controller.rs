@@ -238,6 +238,9 @@ pub struct AppController {
     pub active_scrollbar_handle: Option<gpui::ScrollHandle>,
     pub lang_dropdown_open: bool,
     pub stealth_hidden: bool,
+    /// Armed only after the user's cursor enters/interacts with the window (or toggles Stealth ON),
+    /// preventing cold-start flash-and-vanish when launched from Explorer outside the window bounds.
+    pub stealth_armed: bool,
     pub specs_card_open: bool,
     pub specs_mediainfo_tab: bool,
     pub cached_mediainfo_text: String,
@@ -428,6 +431,7 @@ impl AppController {
             active_scrollbar_handle: None,
             lang_dropdown_open: false,
             stealth_hidden: false,
+            stealth_armed: false,
             specs_card_open: false,
             specs_mediainfo_tab: false,
             cached_mediainfo_text: String::new(),

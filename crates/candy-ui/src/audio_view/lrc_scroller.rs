@@ -178,6 +178,7 @@ pub fn render_lrc_scroller(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         this.ctrl.lyrics_user_scroll_until = None;
                         let _ = this.ctrl.engine.seek_absolute(seek_sec);
                         this.ctrl.snapshot.position_sec = seek_sec;
