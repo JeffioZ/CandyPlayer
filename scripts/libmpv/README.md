@@ -9,16 +9,16 @@
 ### 必保能力（与代码依赖逐项对齐）
 - **画质与渲染**：`vo=gpu-next`、`libplacebo`、`shaderc`、`spirv-cross`、`lcms2`（ICC / 3D LUT）
   - Windows：`d3d11` + `d3d-hwaccel`（`d3d11va`）+ `vulkan`
-  - macOS：`vulkan` + 随包内置 `MoltenVK`（桥接 Metal EDR）+ `VideoToolbox`
+  - macOS：正式发布与 CI 默认使用精简自包含 `media-kit` `libmpv`（`scripts/macos/bundle_mediakit_libmpv.sh`，`vo=libmpv` OpenGL `CAOpenGLLayer` + `VideoToolbox` 硬解，体积约 11 MB）；本目录中的 `build_macos_libmpv.sh` 保留用于需要 `libplacebo` / `MoltenVK` 的自定义构建场景
 - **原盘与协议**：`libbluray`（`bd://`）、`dvdnav`（`dvd://`）
 - **音频与滤镜**：`libswresample`（原生 `audio-swresample-o` 人声增强下混）、`libavfilter`（含 `vf=hflip,vflip` 翻转及自定义滤镜）、`librubberband`、`spdif` 复用器（AC-3 / E-AC-3 / TrueHD / DTS / DTS-HD 源码直通）
 - **截图与字幕**：FFmpeg `png` / `mjpeg` 图片编码器（`screenshot-to-file`）、`libass` + `uchardet` + `subrandr`（系统字体直连 DirectWrite / CoreText）
-- **性能与架构**：GPL + O3 + ThinLTO + Release Strip；Windows 产出 `x86-64-v3`（主力，AVX2/FMA）与 `x86-64`（兜底），macOS 分架构产出 `arm64`（可选 `x86_64`），不打 Universal 胖包。
+- **性能与架构**：GPL + O3 + ThinLTO + Release Strip；Windows 产出 `x86-64-v3`（主力，AVX2/FMA）与 `x86-64`（兜底），macOS 分架构产出 `arm64` 与 `x86_64`，不打 Universal 胖包。
 
 ### 裁剪项（CandyPlayer 未使用的组件）
 - FFmpeg 重型视频/音频编码器（`x264`/`x265`/`SVT-AV1`/`aom`/`vpx` 等）与 `fftools` 命令行程序
 - `mpv` 自带前端 `cplayer`、`lua`（LuaJIT）、`javascript`（MuJS）
-- `gl` / `egl-angle`、`fontconfig`、`sdl2-gamepad`、`openal`、`sixel`、`libarchive`、`pdf`/`manpage`
+- `gl` / `egl-angle`（仅 Windows 裁剪，macOS `vo=libmpv` 依赖 OpenGL/CGL）、`fontconfig`、`sdl2-gamepad`、`openal`、`sixel`、`libarchive`、`pdf`/`manpage`
 
 ## 使用方式
 
