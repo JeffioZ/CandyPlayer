@@ -15,6 +15,9 @@ FW_DIR="${APP_DIR}/Contents/Frameworks"
 mkdir -p "${MACOS_DIR}" "${RES_DIR}" "${FW_DIR}"
 
 cp "${ROOT_DIR}/scripts/macos/Info.plist" "${APP_DIR}/Contents/Info.plist"
+if [[ -n "${APP_VERSION:-}" ]] && command -v /usr/libexec/PlistBuddy >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${APP_VERSION}" "${APP_DIR}/Contents/Info.plist"
+fi
 
 if [[ -f "${BIN_PATH}" ]]; then
   cp "${BIN_PATH}" "${MACOS_DIR}/CandyPlayer"
