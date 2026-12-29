@@ -1,6 +1,6 @@
 {
   "app_name": "CandyPlayer",
-  "empty_sub": "拖入本地影片、蓝光原盘或无损音乐开始播放",
+  "empty_sub": "拖入视频、音频或文件夹开始播放",
   "open_file": "打开文件",
   "open_local_file": "打开本地文件",
   "open_folder": "打开文件夹",

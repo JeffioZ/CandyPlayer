@@ -1,6 +1,6 @@
 {
   "app_name": "CandyPlayer",
-  "empty_sub": "Drop local videos, Blu-ray discs, or lossless music to play",
+  "empty_sub": "Drop videos, audio, or folders to play",
   "open_file": "Open File",
   "open_local_file": "Open Local File",
   "open_folder": "Open Folder",

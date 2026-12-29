@@ -1,6 +1,6 @@
 {
   "app_name": "CandyPlayer",
-  "empty_sub": "拖入本機影片、藍光光碟或無失真音樂開始播放",
+  "empty_sub": "拖入影片、音訊或資料夾開始播放",
   "open_file": "開啟檔案",
   "open_local_file": "開啟本機檔案",
   "open_folder": "開啟資料夾",

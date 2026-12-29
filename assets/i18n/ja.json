@@ -1,6 +1,6 @@
 {
   "app_name": "CandyPlayer",
-  "empty_sub": "ローカル動画、Blu-ray、ロスレス音楽をドロップして再生",
+  "empty_sub": "動画、音声、またはフォルダをドロップして再生",
   "open_file": "ファイルを開く",
   "open_local_file": "ローカルファイルを開く",
   "open_folder": "フォルダーを開く",

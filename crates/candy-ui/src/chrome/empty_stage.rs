@@ -40,11 +40,42 @@ pub fn render_empty_stage(
     let open_label = shell.ctrl.i18n.tr("open_file").to_string();
     let split_open = shell.ctrl.active_popover == Some(ActivePopover::OpenSplitMenu);
 
-    // 80x80 static hit area + 20px symmetric vertical optical margin; 168x168 unclipped vector canvas pinned at (-24, -24)!
+    // Continuous height-driven adaptation (zero timers, 0fps standby) so resizing between
+    // standard windows and the 480x270 mini corner window (docs/DESIGN.md §7) glides smoothly
+    // without hard layout jumps or CTA collision with the bottom control bar.
+    let win_h = f32::from(window.viewport_size().height);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let t_all = ((win_h - 270.0) / 160.0).clamp(0.0, 1.0);
+    let t_scale = ((win_h - 270.0) / 80.0).clamp(0.0, 1.0);
+    let t_pad = ((win_h - 340.0) / 90.0).clamp(0.0, 1.0);
+    let t_sub = ((win_h - 355.0) / 35.0).clamp(0.0, 1.0);
+
+    let icon_scale = lerp(0.70, 1.0, t_scale);
+    let logo_img = 168.0 * icon_scale;
+    let logo_pad = lerp(0.0, 6.0, t_scale) + lerp(0.0, 14.0, t_pad);
+    let logo_box = 80.0 * icon_scale + logo_pad * 2.0;
+    let logo_offset = (logo_box - logo_img) * 0.5;
+
+    let title_size = lerp(15.0, 18.0, t_all);
+    let cta_h = lerp(34.0, 38.0, t_all);
+    let cta_mt = lerp(8.0, 10.0, t_all);
+    let cta_pl = lerp(16.0, 20.0, t_all);
+    let cta_pr = lerp(13.0, 16.0, t_all);
+
+    // Estimate vertical hero height inside the [40px top, 92px bottom] chrome safe area
+    // to decide whether the split dropdown should flip upward to avoid bottom-edge clipping.
+    let est_title_h = title_size * 1.33;
+    let est_sub_h = if t_sub > 0.01 { 22.0 * t_sub } else { 0.0 };
+    let est_content_h = logo_box + 4.0 + est_title_h + est_sub_h + cta_mt + cta_h;
+    let safe_h = (win_h - 132.0).max(0.0);
+    let space_below_cta = 92.0 + (safe_h - est_content_h).max(0.0) * 0.5;
+    let flip_dropdown_up = space_below_cta < 129.0;
+
+    // 80x80 static hit area + symmetric optical margin; unclipped vector canvas centered inside `logo_box`!
     let mut logo_stage = div()
         .id("empty-v3b-cadence-logo")
-        .w(px(120.0))
-        .h(px(120.0))
+        .w(px(logo_box))
+        .h(px(logo_box))
         .flex_shrink_0()
         .relative();
     if !reduced {
@@ -81,10 +112,10 @@ pub fn render_empty_stage(
     let logo_stage = logo_stage.child(
         img(ImageSource::Render(cadence_image))
             .absolute()
-            .left(px(-24.0))
-            .top(px(-24.0))
-            .w(px(168.0))
-            .h(px(168.0)),
+            .left(px(logo_offset))
+            .top(px(logo_offset))
+            .w(px(logo_img))
+            .h(px(logo_img)),
     );
 
     let split_shadow = vec![BoxShadow {
@@ -96,7 +127,7 @@ pub fn render_empty_stage(
     }];
 
     let mut split_wrap = div()
-        .mt(px(10.0))
+        .mt(px(cta_mt))
         .relative()
         .flex()
         .items_center()
@@ -106,9 +137,9 @@ pub fn render_empty_stage(
         .child(
             div()
                 .id("empty-open-main-btn")
-                .h(px(38.0))
-                .pl(px(20.0))
-                .pr(px(16.0))
+                .h(px(cta_h))
+                .pl(px(cta_pl))
+                .pr(px(cta_pr))
                 .rounded_l(px(999.0))
                 .text_color(tokens.fg_inverse)
                 .text_size(px(13.0))
@@ -132,11 +163,11 @@ pub fn render_empty_stage(
                 .child(render_icon(IconKind::Plus, 14.0, tokens.fg_inverse))
                 .child(open_label),
         )
-        .child(div().w(px(1.0)).h(px(38.0)).bg(rgba(0x0a0c1026)))
+        .child(div().w(px(1.0)).h(px(cta_h)).bg(rgba(0x0a0c1026)))
         .child(
             div()
                 .id("empty-open-caret-btn")
-                .h(px(38.0))
+                .h(px(cta_h))
                 .pl(px(10.0))
                 .pr(px(13.0))
                 .rounded_r(px(999.0))
@@ -248,12 +279,25 @@ pub fn render_empty_stage(
             .justify_center()
             .child(dropdown)
             .with_animation(
-                "open-split-pop",
+                if flip_dropdown_up {
+                    "open-split-pop-up"
+                } else {
+                    "open-split-pop-down"
+                },
                 Animation::new(crate::components::motion::motion_duration(160))
                     .with_easing(ease_out_quint()),
                 move |el, t| {
-                    let y = if reduced { 46.0 } else { 42.0 + 4.0 * t };
-                    el.opacity(t).top(px(y))
+                    let offset = if reduced {
+                        cta_h + 8.0
+                    } else {
+                        cta_h + 4.0 + 4.0 * t
+                    };
+                    let el = el.opacity(t);
+                    if flip_dropdown_up {
+                        el.bottom(px(offset))
+                    } else {
+                        el.top(px(offset))
+                    }
                 },
             );
 
@@ -268,7 +312,8 @@ pub fn render_empty_stage(
         .flex_col()
         .items_center()
         .justify_center()
-        .pb(px(30.0))
+        .pt(px(40.0))
+        .pb(px(92.0))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &gpui::MouseDownEvent, win, cx| {
@@ -292,18 +337,23 @@ pub fn render_empty_stage(
         .child(
             div()
                 .mt(px(4.0))
-                .text_size(px(18.0))
+                .text_size(px(title_size))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(tokens.fg_primary)
                 .child("CandyPlayer"),
         )
-        .child(
+        .children((t_sub > 0.01).then(|| {
             div()
-                .mt(px(4.0))
+                .mt(px(4.0 * t_sub))
+                .h(px(18.0 * t_sub))
+                .overflow_hidden()
+                .opacity(t_sub)
+                .flex()
+                .items_center()
                 .text_size(px(13.0))
                 .text_color(tokens.fg_secondary)
-                .child(sub_copy),
-        )
+                .child(sub_copy)
+        }))
         .child(split_wrap)
         .into_any_element()
 }
