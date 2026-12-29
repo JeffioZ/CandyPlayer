@@ -335,7 +335,18 @@ impl MacVideoHost {
             };
             let ui_frame: CGRect = msg_send![ui_win, frame];
             let content_rect: CGRect = msg_send![ui_win, contentRectForFrameRect: ui_frame];
-            let _: () = msg_send![vid_win, setFrame: content_rect, display: Bool::NO];
+            let _: () = msg_send![vid_win, setFrame: content_rect, display: Bool::YES];
+            let content_view_ptr: *mut AnyObject = msg_send![vid_win, contentView];
+            if let Some(content_view) = as_obj(content_view_ptr) {
+                let layer_ptr: *mut AnyObject = msg_send![content_view, layer];
+                if let Some(layer) = as_obj(layer_ptr) {
+                    let scale: f64 = msg_send![ui_win, backingScaleFactor];
+                    if scale > 0.0 {
+                        let _: () = msg_send![layer, setContentsScale: scale];
+                    }
+                    let _: () = msg_send![layer, setNeedsDisplay];
+                }
+            }
         }
     }
 }
@@ -384,13 +395,6 @@ unsafe fn create_underlay_video_window(ui_ns_view_raw: isize) -> (isize, isize) 
     }
 
     let content_view: *mut AnyObject = unsafe { msg_send![vid_win, contentView] };
-    if !content_view.is_null() {
-        unsafe {
-            let view_ref = &*content_view;
-            let _: () = msg_send![view_ref, setWantsLayer: Bool::YES];
-        }
-    }
-
     (vid_win_ptr as isize, content_view as isize)
 }
 
@@ -427,6 +431,17 @@ impl VideoHost for MacVideoHost {
                     addChildWindow: vid_win,
                     ordered: NS_WINDOW_BELOW
                 ];
+                let ui_win_num: isize = msg_send![ui_win, windowNumber];
+                if ui_win_num > 0 {
+                    let _: () = msg_send![vid_win, orderWindow: NS_WINDOW_BELOW, relativeTo: ui_win_num];
+                }
+                let content_view_ptr: *mut AnyObject = msg_send![vid_win, contentView];
+                if let Some(content_view) = as_obj(content_view_ptr) {
+                    let layer_ptr: *mut AnyObject = msg_send![content_view, layer];
+                    if let Some(layer) = as_obj(layer_ptr) {
+                        let _: () = msg_send![layer, setNeedsDisplay];
+                    }
+                }
             } else {
                 let _: () = msg_send![ui_win, removeChildWindow: vid_win];
                 let _: () = msg_send![vid_win, setAlphaValue: 0.0f64];

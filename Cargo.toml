@@ -23,7 +23,7 @@ candy-network = { path = "crates/candy-network" }
 
 # Native GPU UI (Zed GPUI 0.3)
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
-gpui_platform = { version = "0.3.0", default-features = false }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 
 # Core serialization, config & embedded SQLite (with FTS5 & WAL)
 serde = { version = "1.0", features = ["derive"] }

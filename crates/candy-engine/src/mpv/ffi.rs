@@ -11,6 +11,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub type mpv_handle = c_void;
+#[cfg(target_os = "macos")]
+pub type mpv_render_context = c_void;
+#[cfg(target_os = "macos")]
+pub type mpv_render_update_fn = unsafe extern "C" fn(*mut c_void);
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+pub struct mpv_render_param {
+    pub param_type: c_int,
+    pub data: *mut c_void,
+}
 
 pub const MPV_FORMAT_STRING: c_int = 1;
 pub const MPV_FORMAT_FLAG: c_int = 3;
@@ -69,14 +80,34 @@ pub struct MpvApi {
     pub request_log_messages: unsafe extern "C" fn(*mut mpv_handle, *const c_char) -> c_int,
     pub free: unsafe extern "C" fn(*mut c_void),
     pub error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    #[cfg(target_os = "macos")]
+    pub render_context_create: unsafe extern "C" fn(
+        *mut *mut mpv_render_context,
+        *mut mpv_handle,
+        *mut mpv_render_param,
+    ) -> c_int,
+    #[cfg(target_os = "macos")]
+    pub render_context_set_update_callback:
+        unsafe extern "C" fn(*mut mpv_render_context, Option<mpv_render_update_fn>, *mut c_void),
+    #[cfg(target_os = "macos")]
+    pub render_context_update: unsafe extern "C" fn(*mut mpv_render_context) -> u64,
+    #[cfg(target_os = "macos")]
+    pub render_context_render:
+        unsafe extern "C" fn(*mut mpv_render_context, *mut mpv_render_param) -> c_int,
+    #[cfg(target_os = "macos")]
+    pub render_context_report_swap: unsafe extern "C" fn(*mut mpv_render_context),
+    #[cfg(target_os = "macos")]
+    pub render_context_free: unsafe extern "C" fn(*mut mpv_render_context),
 }
 
 impl MpvApi {
     pub fn load() -> Result<Self> {
         let candidates = candidate_library_paths();
+        let mut existing_err = None;
         let mut last_err = None;
 
         for candidate in candidates {
+            let existed = candidate.is_file();
             // SAFETY: Loading shared C library from standard candidate path and resolving documented `mpv_*` symbols.
             let attempt = unsafe { Library::new(&candidate) };
             match attempt {
@@ -85,11 +116,18 @@ impl MpvApi {
                     configure_macos_moltenvk_icd(&candidate);
                     return unsafe { Self::from_library(lib) };
                 }
-                Err(e) => last_err = Some((candidate, e)),
+                Err(e) => {
+                    if existed && existing_err.is_none() {
+                        existing_err = Some((candidate, e));
+                    } else {
+                        last_err = Some((candidate, e));
+                    }
+                }
             }
         }
 
-        let detail = last_err
+        let detail = existing_err
+            .or(last_err)
             .map(|(p, e)| format!("{} ({e})", p.display()))
             .unwrap_or_else(|| "no candidate library paths".into());
         anyhow::bail!("libmpv-2 shared library not found: {detail}")
@@ -130,6 +168,30 @@ impl MpvApi {
             let error_string = *lib
                 .get(b"mpv_error_string\0")
                 .context("missing mpv_error_string")?;
+            #[cfg(target_os = "macos")]
+            let render_context_create = *lib
+                .get(b"mpv_render_context_create\0")
+                .context("missing mpv_render_context_create")?;
+            #[cfg(target_os = "macos")]
+            let render_context_set_update_callback = *lib
+                .get(b"mpv_render_context_set_update_callback\0")
+                .context("missing mpv_render_context_set_update_callback")?;
+            #[cfg(target_os = "macos")]
+            let render_context_update = *lib
+                .get(b"mpv_render_context_update\0")
+                .context("missing mpv_render_context_update")?;
+            #[cfg(target_os = "macos")]
+            let render_context_render = *lib
+                .get(b"mpv_render_context_render\0")
+                .context("missing mpv_render_context_render")?;
+            #[cfg(target_os = "macos")]
+            let render_context_report_swap = *lib
+                .get(b"mpv_render_context_report_swap\0")
+                .context("missing mpv_render_context_report_swap")?;
+            #[cfg(target_os = "macos")]
+            let render_context_free = *lib
+                .get(b"mpv_render_context_free\0")
+                .context("missing mpv_render_context_free")?;
 
             Ok(Self {
                 _lib: Arc::new(lib),
@@ -148,6 +210,18 @@ impl MpvApi {
                 request_log_messages,
                 free,
                 error_string,
+                #[cfg(target_os = "macos")]
+                render_context_create,
+                #[cfg(target_os = "macos")]
+                render_context_set_update_callback,
+                #[cfg(target_os = "macos")]
+                render_context_update,
+                #[cfg(target_os = "macos")]
+                render_context_render,
+                #[cfg(target_os = "macos")]
+                render_context_report_swap,
+                #[cfg(target_os = "macos")]
+                render_context_free,
             })
         }
     }
