@@ -7,8 +7,8 @@ use crate::components::tooltip::kbd_badge;
 use crate::controller::ActivePopover;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, BoxShadow, Context, ImageSource, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div,
-    ease_out_quint, hsla, img, point, px, rgba,
+    IntoElement, MouseButton, ParentElement, ScrollEvent, StatefulInteractiveElement, Styled,
+    Window, deferred, div, ease_out_quint, hsla, img, point, px, rgba,
 };
 
 pub fn render_empty_stage(
@@ -203,8 +203,10 @@ pub fn render_empty_stage(
             .flex()
             .flex_col()
             .gap(px(2.0))
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_: &ScrollEvent, _, cx| cx.stop_propagation())
             .child(menu_item_row(
                 "split-open-folder",
                 lbl_folder,
@@ -255,7 +257,7 @@ pub fn render_empty_stage(
                 },
             );
 
-        split_wrap = split_wrap.child(dropdown_wrap);
+        split_wrap = split_wrap.child(deferred(dropdown_wrap).with_priority(5));
     }
 
     div()
