@@ -26,15 +26,15 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
-    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAK,
-    DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmGetWindowAttribute,
-    DwmSetWindowAttribute,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMNCRP_DISABLED,
+    DWMSBT_TRANSIENTWINDOW, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_BORDER_COLOR,
+    DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateRectRgn, CreateSolidBrush, DeleteObject, GetMonitorInfoW,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
+    ClientToScreen, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -69,6 +69,9 @@ static MINI_PLAYLIST_OPEN: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WORK_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 static STEALTH_CLOAKED: AtomicBool = AtomicBool::new(false);
+static VID_RGN_W: AtomicI32 = AtomicI32::new(-1);
+static VID_RGN_H: AtomicI32 = AtomicI32::new(-1);
+static VID_RGN_ROUNDED: AtomicI32 = AtomicI32::new(-1);
 static SAVED_MAX_L: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAX_T: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAX_R: AtomicI32 = AtomicI32::new(0);
@@ -684,6 +687,32 @@ fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
             return;
         }
 
+        // Clip `video_hwnd` to match `ui_hwnd`'s 8dp Win11 rounded corners without triggering a second DWM shadow
+        // (cached on `(cw, ch, rounded_dpi)` so window dragging `WM_MOVE` on the same monitor never calls `SetWindowRgn`).
+        let want_rounded = !FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed)
+            && !WORK_MAXIMIZED.load(Ordering::Relaxed)
+            && !IsZoomed(ui_hwnd).as_bool();
+        let dpi = GetDpiForWindow(ui_hwnd).max(96);
+        let rounded_key = if want_rounded { dpi as i32 } else { 0 };
+        if VID_RGN_W.load(Ordering::Relaxed) != cw
+            || VID_RGN_H.load(Ordering::Relaxed) != ch
+            || VID_RGN_ROUNDED.load(Ordering::Relaxed) != rounded_key
+        {
+            VID_RGN_W.store(cw, Ordering::Relaxed);
+            VID_RGN_H.store(ch, Ordering::Relaxed);
+            VID_RGN_ROUNDED.store(rounded_key, Ordering::Relaxed);
+            if want_rounded {
+                let scale = (dpi as f32) / 96.0;
+                let r = (8.0 * scale).round() as i32;
+                let rgn = CreateRoundRectRgn(0, 0, cw + 1, ch + 1, r * 2, r * 2);
+                if !rgn.is_invalid() && SetWindowRgn(video_hwnd, Some(rgn), true) == 0 {
+                    let _ = DeleteObject(rgn.into());
+                }
+            } else {
+                let _ = SetWindowRgn(video_hwnd, None, true);
+            }
+        }
+
         // `Some(ui_hwnd)` places `video_hwnd` IMMEDIATELY BELOW `ui_hwnd` in Win32 Z-order!
         let _ = SetWindowPos(video_hwnd, Some(ui_hwnd), top_left.x, top_left.y, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
@@ -712,16 +741,18 @@ pub fn apply_dark_rounded_chrome(hwnd_raw: isize, enable_transient_backdrop_blur
     }
 }
 
-/// Keep `video_hwnd` borderless (`DWMWA_COLOR_NONE`) while matching `ui_hwnd`'s smooth Win11 `DWMWCP_ROUND` corner clip.
+/// Disable DWM non-client rendering on `video_hwnd` so Win11 never paints a second drop shadow
+/// behind `ui_hwnd`; rounded corner clipping is handled cleanly via cached `CreateRoundRectRgn`.
 fn apply_underlay_borderless_chrome(hwnd_raw: isize) {
     let hwnd = HWND(hwnd_raw as *mut c_void);
     unsafe {
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark as *const i32).cast(), size_of::<i32>() as u32);
-        let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
-        let no_border = COLORREF(DWMWA_COLOR_NONE);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&no_border as *const COLORREF).cast(), size_of::<COLORREF>() as u32);
+        let policy = DWMNCRP_DISABLED.0 as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&policy as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
     }
 }
 

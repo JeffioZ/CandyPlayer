@@ -1150,18 +1150,17 @@ impl Render for PlayerShell {
             }
         }
 
-        // Never drop `ui_hwnd` to transparent while `loading_latch` (`正在载入媒体...`) is visible or while
-        // mpv is still reconfiguring its HDR10 / Dolby Vision D3D11 Flip swapchain (`140ms` frame-ready settle).
+        // Never drop `ui_hwnd` to transparent while mpv is still loading or presenting Frame 1
+        // (`60ms` settle after `video_source_size` arrives, with a `1.2s` safety fallback).
         let video_underlay_active = want_video_underlay
             && !self.ctrl.snapshot.is_loading
-            && !self.ctrl.loading_latch.is_visible()
             && self.video_layer_shown_at.is_some_and(|t| {
                 let shown_ms = t.elapsed();
-                (shown_ms >= Duration::from_millis(120)
+                (shown_ms >= Duration::from_millis(40)
                     && self
                         .video_frame_ready_at
-                        .is_some_and(|r| r.elapsed() >= Duration::from_millis(140)))
-                    || shown_ms >= Duration::from_millis(2500)
+                        .is_some_and(|r| r.elapsed() >= Duration::from_millis(60)))
+                    || shown_ms >= Duration::from_millis(1200)
             });
 
         #[cfg(target_os = "windows")]

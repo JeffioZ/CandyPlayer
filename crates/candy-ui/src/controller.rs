@@ -476,7 +476,7 @@ impl AppController {
             factory_reset_confirm_until: None,
             format_osd_until: None,
             undo_banner: None,
-            loading_latch: MinDisplayLatch::default(),
+            loading_latch: MinDisplayLatch::with_defer(std::time::Duration::from_millis(150)),
             cadence: CadenceAuraState::default(),
             boss_hidden: false,
             shutdown_done: false,
@@ -797,7 +797,6 @@ impl AppController {
         self.fit_video_pending = self.settings.general.open_window_behavior
             != candy_core::config::settings::OpenWindowBehavior::KeepWindow;
         self.cached_mediainfo_text = format!("Stream URL: {url}");
-        self.loading_latch.set_active(false);
         self.format_osd_seq = self.format_osd_seq.wrapping_add(1);
         self.format_osd_until = Some(Instant::now() + Duration::from_millis(4600));
         self.platform.set_keep_screen_awake(true);
@@ -908,7 +907,7 @@ impl AppController {
         apply_media_switch_reset(&mut self.snapshot, next_kind, &self.settings);
         self.snapshot.origin = candy_core::state::MediaOrigin::Local;
         self.eof_handled_for_media = false;
-        if next_kind != MediaKind::Audio {
+        if next_kind != MediaKind::Audio || !self.engine.is_live_mpv() {
             self.loading_latch.set_active(true);
         } else {
             self.loading_latch.set_active(false);
@@ -993,9 +992,6 @@ impl AppController {
             && self.settings.general.open_window_behavior
                 != candy_core::config::settings::OpenWindowBehavior::KeepWindow;
         self.cached_mediainfo_text.clear();
-        if next_kind != MediaKind::Audio {
-            self.loading_latch.set_active(false);
-        }
         self.sync_from_engine();
         self.format_osd_seq = self.format_osd_seq.wrapping_add(1);
         self.format_osd_until = Some(Instant::now() + Duration::from_millis(4600));

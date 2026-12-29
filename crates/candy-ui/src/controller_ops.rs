@@ -518,6 +518,7 @@ impl AppController {
         }
         self.persist_current_media_progress();
         let _ = self.engine.stop();
+        self.loading_latch.reset();
         self.snapshot = candy_core::state::PlaybackSnapshot {
             volume_percent: u16::from(self.settings.playback.volume_percent),
             muted: self.snapshot.muted,
@@ -1042,6 +1043,21 @@ impl AppController {
         if tel.eof_reached && !self.eof_handled_for_media {
             self.eof_handled_for_media = true;
             self.handle_media_eof();
+            changed = true;
+        }
+
+        let is_video_waiting_frame = self.snapshot.media_kind == MediaKind::Video
+            && !self.snapshot.audio_only_mode
+            && self.video_source_size == (0, 0);
+        let still_loading = self.snapshot.active_error.is_none()
+            && self.snapshot.media_kind != MediaKind::Empty
+            && self.snapshot.is_playing
+            && (!self.engine.is_live_mpv()
+                || self.snapshot.is_loading
+                || is_video_waiting_frame);
+        let was_vis = self.loading_latch.is_visible();
+        self.loading_latch.set_active(still_loading);
+        if self.loading_latch.is_visible() != was_vis {
             changed = true;
         } else if !tel.eof_reached {
             self.eof_handled_for_media = false;

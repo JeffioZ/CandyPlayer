@@ -76,27 +76,73 @@ pub fn spinner_arc_colored(
         .into_any_element()
 }
 
-/// Guarantees loading/busy indicators stay visible for at least `420ms` once triggered (no 1-frame flash).
-#[derive(Debug, Clone, Default)]
+/// Guarantees loading/busy indicators stay visible for at least `min_display` once shown (no 1-frame flash),
+/// with an optional `defer` grace window so fast local loads finish cleanly without ever showing a spinner.
+#[derive(Debug, Clone)]
 pub struct MinDisplayLatch {
+    activated_at: Option<Instant>,
     shown_at: Option<Instant>,
     raw_active: bool,
+    defer: Duration,
+    min_display: Duration,
+}
+
+impl Default for MinDisplayLatch {
+    fn default() -> Self {
+        Self {
+            activated_at: None,
+            shown_at: None,
+            raw_active: false,
+            defer: Duration::ZERO,
+            min_display: MIN_LOADING_DISPLAY,
+        }
+    }
 }
 
 impl MinDisplayLatch {
+    pub fn with_defer(defer: Duration) -> Self {
+        Self {
+            activated_at: None,
+            shown_at: None,
+            raw_active: false,
+            defer,
+            min_display: Duration::from_millis(350),
+        }
+    }
+
     pub fn set_active(&mut self, active: bool) {
         if active && !self.raw_active {
-            self.shown_at = Some(Instant::now());
+            let now = Instant::now();
+            self.activated_at = Some(now);
+            if self.defer.is_zero() {
+                self.shown_at = Some(now);
+            }
+        } else if !active {
+            self.activated_at = None;
         }
         self.raw_active = active;
     }
 
+    /// Immediately clear all active/latched state (e.g., on explicit Stop Playback).
+    pub fn reset(&mut self) {
+        self.activated_at = None;
+        self.shown_at = None;
+        self.raw_active = false;
+    }
+
     pub fn is_visible(&mut self) -> bool {
         if self.raw_active {
-            return true;
+            if self.shown_at.is_some() {
+                return true;
+            }
+            if self.activated_at.is_some_and(|t| t.elapsed() >= self.defer) {
+                self.shown_at = Some(Instant::now());
+                return true;
+            }
+            return false;
         }
         if let Some(t0) = self.shown_at {
-            if t0.elapsed() < MIN_LOADING_DISPLAY {
+            if t0.elapsed() < self.min_display {
                 return true;
             }
             self.shown_at = None;
