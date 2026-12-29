@@ -752,8 +752,10 @@ impl AppController {
 
     pub fn open_url(&mut self, raw_url: &str) {
         let url = raw_url.trim();
-        if !url.contains("://") {
-            self.show_hud("请输入包含协议头的有效网址（如 https://）", None, true);
+        let is_unc = url.starts_with(r"\\") && url.len() > 4;
+        if !url.contains("://") && !is_unc {
+            let msg = self.i18n.tr("open_url_invalid").to_string();
+            self.show_hud(msg, None, true);
             return;
         }
         self.persist_current_media_progress();
@@ -771,7 +773,7 @@ impl AppController {
         let _ = self.engine.load_media(&target, 0.0);
 
         let display_name = url
-            .rsplit('/')
+            .rsplit(['/', '\\'])
             .find(|seg| !seg.is_empty())
             .unwrap_or(url)
             .split('?')

@@ -145,7 +145,7 @@ pub fn render_mini_audio_bar(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(10.5))
+                                .text_size(px(11.0))
                                 .text_color(tokens.fg_muted)
                                 .child(next_lyric)
                         }))
@@ -371,14 +371,14 @@ pub fn render_mini_audio_bar(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(10.5))
+                                .text_size(px(11.0))
                                 .text_color(tokens.fg_secondary)
                                 .child(artist),
                         )
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(10.5))
+                                .text_size(px(11.0))
                                 .text_color(tokens.fg_muted)
                                 .child(time_str),
                         ),
@@ -657,7 +657,7 @@ pub fn render_mini_audio_bar(
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .text_color(row_fg)
                                     .child(item.title.clone()),
                             ),
@@ -666,7 +666,7 @@ pub fn render_mini_audio_bar(
                         div()
                             .flex_shrink_0()
                             .font_family(crate::theme::tokens::mono_font_family())
-                            .text_size(px(10.0))
+                            .text_size(px(11.0))
                             .text_color(tokens.fg_muted)
                             .child(format_timecode(item.duration_sec, false))
                     })),
@@ -684,7 +684,10 @@ pub fn render_mini_audio_bar(
             );
         }
 
-        let (cur_loop_icon, cur_loop_lbl) = loop_mode_meta(ctrl.loop_mode);
+        let (cur_loop_icon, _) = loop_mode_meta(ctrl.loop_mode);
+        let cur_loop_lbl = ctrl
+            .i18n
+            .tr(crate::playlist::drawer::loop_mode_i18n_key(ctrl.loop_mode));
         let mini_loop_popover = (ctrl.mini_loop_menu_open && !playlist_closing).then(|| {
             render_loop_mode_popover(
                 shell,
@@ -692,7 +695,7 @@ pub fn render_mini_audio_bar(
                 "mini-loop-pop-anim",
                 35.0,
                 9.0,
-                152.0,
+                184.0,
                 24.0,
                 15.0,
                 true,
@@ -750,7 +753,8 @@ pub fn render_mini_audio_bar(
                         )
                         .child(with_tip(
                             "mini-loop-btn",
-                            format!("播放顺序 · {cur_loop_lbl}"),
+                            ctrl.i18n
+                                .tr_fmt("hud_loop_mode_fmt", &[("mode", cur_loop_lbl)]),
                             None,
                             true,
                             icon_button(

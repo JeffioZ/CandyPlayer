@@ -159,7 +159,7 @@ pub fn render_settings_window_content(
 
     let ver = env!("CARGO_PKG_VERSION");
     let mode_tag = if ctrl.paths.is_portable {
-        format!("v{ver} · Portable")
+        format!("v{ver} · {}", ctrl.i18n.tr("portable_badge"))
     } else {
         format!("v{ver}")
     };
@@ -193,10 +193,10 @@ pub fn render_settings_window_content(
                 div()
                     .flex_shrink_0()
                     .px(px(6.0))
-                    .py(px(1.5))
+                    .py(px(2.0))
                     .rounded(px(999.0))
                     .bg(bg)
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(fg)
                     .child(label)
@@ -288,6 +288,7 @@ pub fn render_settings_window_content(
                         .size_full()
                         .min_w(px(0.0))
                         .px(px(20.0))
+                        .pt(px(14.0))
                         .pb(px(22.0))
                         .child(if ctrl.settings_tab_seq > 0 {
                             animate_pane_reveal(

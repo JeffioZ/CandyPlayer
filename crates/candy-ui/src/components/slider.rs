@@ -18,6 +18,26 @@ pub fn clickable_slider_bar(
     tokens: ThemeTokens,
     on_change_ratio: impl Fn(&f32, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    clickable_slider_bar_disabled(
+        id_prefix,
+        ratio,
+        width_px,
+        amber_highlight,
+        false,
+        tokens,
+        on_change_ratio,
+    )
+}
+
+pub fn clickable_slider_bar_disabled(
+    id_prefix: &'static str,
+    ratio: f32,
+    width_px: Option<f32>,
+    amber_highlight: bool,
+    disabled: bool,
+    tokens: ThemeTokens,
+    on_change_ratio: impl Fn(&f32, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
     let clamped = ratio.clamp(0.0, 1.0);
     let fill_color = if amber_highlight {
         tokens.accent_hdr
@@ -44,21 +64,27 @@ pub fn clickable_slider_bar(
         .h(px(20.0))
         .relative()
         .flex()
-        .items_center()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
-            cx.stop_propagation();
-            if let Some(r) = compute_ratio(ev.position.x, &down_cell) {
-                down_cb(&r, win, cx);
-            }
-        })
-        .on_mouse_move(move |ev: &MouseMoveEvent, win, cx| {
-            if ev.pressed_button == Some(MouseButton::Left)
-                && let Some(r) = compute_ratio(ev.position.x, &move_cell)
-            {
-                move_cb(&r, win, cx);
-            }
-        });
+        .items_center();
+
+    if disabled {
+        outer = outer.opacity(0.35);
+    } else {
+        outer = outer
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
+                cx.stop_propagation();
+                if let Some(r) = compute_ratio(ev.position.x, &down_cell) {
+                    down_cb(&r, win, cx);
+                }
+            })
+            .on_mouse_move(move |ev: &MouseMoveEvent, win, cx| {
+                if ev.pressed_button == Some(MouseButton::Left)
+                    && let Some(r) = compute_ratio(ev.position.x, &move_cell)
+                {
+                    move_cb(&r, win, cx);
+                }
+            });
+    }
 
     outer = match width_px {
         Some(w) => outer.w(px(w)),
@@ -132,7 +158,7 @@ pub fn tune_slider_row(
 #[allow(clippy::too_many_arguments)]
 pub fn tune_slider_row_with_reset(
     id_prefix: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     ratio: f32,
     value_label: String,
     amber_highlight: bool,
@@ -178,10 +204,14 @@ pub fn tune_slider_row_with_reset(
         .gap(px(10.0))
         .child(
             div()
-                .w(px(46.0))
+                .w(px(68.0))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(FONT_SM))
                 .text_color(tokens.fg_secondary)
-                .child(label),
+                .child(label.into()),
         )
         .child(clickable_slider_bar(
             id_prefix,

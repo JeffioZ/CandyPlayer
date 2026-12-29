@@ -15,7 +15,7 @@ pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Opt
     window.request_animation_frame();
     let tokens = shell.ctrl.tokens();
     let label = if shell.ctrl.snapshot.loading_subtitle.is_empty() {
-        "载入中…".to_string()
+        shell.ctrl.i18n.tr("loading_default").to_string()
     } else {
         shell.ctrl.snapshot.loading_subtitle.clone()
     };
@@ -29,7 +29,8 @@ pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Opt
             .justify_center()
             .child(
                 div()
-                    .h(px(32.0))
+                    .h(px(34.0))
+                    .max_w(px(320.0))
                     .pl(px(11.0))
                     .pr(px(14.0))
                     .rounded(px(999.0))
@@ -43,6 +44,9 @@ pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Opt
                     .child(spinner_arc("canvas-loader-spinner", SpinnerSize::Small13, tokens))
                     .child(
                         div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(12.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(tokens.fg_primary)

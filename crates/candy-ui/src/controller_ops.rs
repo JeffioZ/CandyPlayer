@@ -1307,7 +1307,7 @@ pub(crate) fn build_specs_anchor_text(
         return parts.join(" · ");
     }
 
-    "GPU-Next".into()
+    "SDR".into()
 }
 
 pub fn file_name_str(path: &Path) -> String {

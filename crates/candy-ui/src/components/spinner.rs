@@ -34,11 +34,19 @@ pub fn spinner_arc(
     size: SpinnerSize,
     tokens: ThemeTokens,
 ) -> AnyElement {
+    spinner_arc_colored(id, size, tokens.accent_primary)
+}
+
+pub fn spinner_arc_colored(
+    id: impl Into<ElementId>,
+    size: SpinnerSize,
+    color: gpui::Rgba,
+) -> AnyElement {
     let s = size.px();
     let icon = svg()
         .data(SPINNER_ARC_SVG)
         .size(px(s))
-        .text_color(tokens.accent_primary);
+        .text_color(color);
     let animated = if is_reduced_motion() {
         icon.with_animation(
             id,

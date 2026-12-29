@@ -416,7 +416,7 @@ fn multi_monitor_hdr_resolution_and_format_osd_sub_labels() {
     assert_eq!(resolve_video_sub_label(&hdr10, false), "SDR 映射");
 
     let sdr = FormatCertification::default();
-    assert_eq!(resolve_video_sub_label(&sdr, false), "GPU-Next");
+    assert_eq!(resolve_video_sub_label(&sdr, false), "SDR");
 }
 
 #[test]

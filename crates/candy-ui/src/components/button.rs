@@ -16,22 +16,45 @@ pub fn primary_button(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    primary_button_busy(id, label, false, tokens, disabled, on_click)
+}
+
+/// Primary button with integrated inline busy spinner (keeps button width stable, no floating external spinner).
+pub fn primary_button_busy(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    busy: bool,
+    tokens: ThemeTokens,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let elem_id: ElementId = id.into();
+    let spinner_id: ElementId = ElementId::from((elem_id.clone(), "busy-spinner"));
+    let is_disabled = disabled || busy;
     let mut el = div()
-        .id(id)
+        .id(elem_id)
         .h(px(30.0))
         .px(px(14.0))
         .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(6.0))
         .bg(tokens.accent_primary)
         .text_color(tokens.fg_inverse)
         .text_size(px(FONT_SM))
         .font_weight(gpui::FontWeight::SEMIBOLD)
+        .children(busy.then(|| {
+            crate::components::spinner::spinner_arc_colored(
+                spinner_id,
+                crate::components::spinner::SpinnerSize::Small13,
+                tokens.fg_inverse,
+            )
+        }))
         .child(label.into());
 
-    if disabled {
-        el = el.opacity(0.38);
+    if is_disabled {
+        el = el.opacity(if busy { 0.72 } else { 0.38 });
     } else {
         el = el
             .cursor_pointer()
@@ -39,8 +62,42 @@ pub fn primary_button(
             .active(|s| {
                 s.bg(tokens.accent_primary_active)
                     .shadow(pressed_inset_shadow())
-                    .pt(px(2.5))
+                    .pt(px(1.0))
             })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_click);
+    }
+    el.into_any_element()
+}
+
+/// Quiet ghost button for secondary modal left-side actions (e.g. Paste, Cancel, Clear).
+pub fn ghost_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    tokens: ThemeTokens,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let mut el = div()
+        .id(id)
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_SM))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(tokens.fg_secondary)
+        .text_size(px(FONT_SM))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(label.into());
+
+    if disabled {
+        el = el.opacity(0.35);
+    } else {
+        el = el
+            .cursor_pointer()
+            .hover(|s| s.bg(tokens.control_fill).text_color(tokens.fg_primary))
+            .active(|s| s.bg(tokens.row_pressed).pt(px(1.0)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(on_click);
     }

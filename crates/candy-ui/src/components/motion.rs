@@ -59,23 +59,41 @@ pub fn pressed_inset_shadow() -> Vec<BoxShadow> {
 }
 
 pub fn elevated_popover_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.58),
-        offset: point(px(0.0), px(18.0)),
-        blur_radius: px(46.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.58),
+            offset: point(px(0.0), px(18.0)),
+            blur_radius: px(46.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.6, 0.25, 0.92, 0.08),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ]
 }
 
 pub fn elevated_modal_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.72),
-        offset: point(px(0.0), px(28.0)),
-        blur_radius: px(76.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.72),
+            offset: point(px(0.0), px(28.0)),
+            blur_radius: px(76.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.6, 0.25, 0.92, 0.09),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ]
 }
 
 /// Compute exact horizontal `left_px` centered above a trigger slot on `#bottom-control-capsule` (`proto/app.js` `anchorPopoverTo`).

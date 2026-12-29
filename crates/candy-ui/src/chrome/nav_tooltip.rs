@@ -1,5 +1,6 @@
 //! Multi-line previous/next episode preview card with middle-elided filename preserving file extension.
 
+use crate::components::motion::elevated_popover_shadow;
 use crate::controller::middle_elide_path;
 use crate::theme::tokens::ThemeTokens;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
@@ -11,12 +12,13 @@ pub fn render_nav_preview_card(
 ) -> AnyElement {
     div()
         .max_w(px(280.0))
-        .px(px(11.0))
-        .py(px(8.0))
-        .rounded(px(10.0))
+        .px(px(12.0))
+        .py(px(9.0))
+        .rounded(px(12.0))
         .border_1()
-        .border_color(tokens.border_glass)
-        .bg(tokens.l2_popover)
+        .border_color(tokens.border_modal)
+        .bg(tokens.l3_modal)
+        .shadow(elevated_popover_shadow())
         .flex()
         .flex_col()
         .gap(px(3.0))

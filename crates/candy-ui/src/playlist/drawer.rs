@@ -1,4 +1,4 @@
-//! Right floating Playlist Drawer (`338px`), `[ 列表 | 最近 | 章节(动态) ]` tabs, and zero-item clean empty state.
+//! Right floating Playlist Drawer (`340px`), `[ 列表 | 最近 | 章节(动态) ]` tabs, and zero-item clean empty state.
 
 use crate::app_shell::PlayerShell;
 use crate::chrome::control_bar::with_tip;
@@ -24,6 +24,16 @@ use gpui::{
     MouseButton, ParentElement, SharedString, Styled, div, ease_out_quint, px, rgba,
 };
 use std::time::{Duration, Instant};
+
+pub fn loop_mode_i18n_key(mode: LoopMode) -> &'static str {
+    match mode {
+        LoopMode::Sequential => "loop_sequential",
+        LoopMode::LoopPlaylist => "loop_playlist",
+        LoopMode::LoopSingle => "loop_single",
+        LoopMode::Shuffle => "loop_shuffle",
+        LoopMode::PauseAfterCurrent => "loop_pause_after",
+    }
+}
 
 pub fn loop_mode_meta(mode: LoopMode) -> (IconKind, &'static str) {
     match mode {
@@ -66,15 +76,18 @@ pub fn render_loop_mode_popover(
         .p(px(if is_mini { 4.0 } else { 5.0 }))
         .rounded(px(if is_mini { 10.0 } else { 12.0 }))
         .border_1()
-        .border_color(tokens.border_glass)
+        .border_color(tokens.border_modal)
         .bg(tokens.l3_modal)
         .flex()
         .flex_col()
         .gap(px(if is_mini { 1.0 } else { 2.0 }))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     for (idx, mode) in modes.into_iter().enumerate() {
-        let (icon, label) = loop_mode_meta(mode);
+        let (icon, _) = loop_mode_meta(mode);
+        let mode_key = loop_mode_i18n_key(mode);
+        let label = ctrl.i18n.tr(mode_key).to_string();
         let active = ctrl.loop_mode == mode;
         let fg = if active {
             tokens.accent_primary_hover
@@ -104,6 +117,7 @@ pub fn render_loop_mode_popover(
                         s.bg(tokens.control_hover)
                     }
                 })
+                .active(|s| s.bg(tokens.row_pressed))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -113,7 +127,12 @@ pub fn render_loop_mode_popover(
                             this.ctrl.mini_loop_menu_open = false;
                         } else {
                             this.ctrl.playlist_loop_menu_open = false;
-                            this.ctrl.show_hud(format!("播放顺序 · {label}"), None, false);
+                            let mode_lbl = this.ctrl.i18n.tr(mode_key);
+                            let msg = this
+                                .ctrl
+                                .i18n
+                                .tr_fmt("hud_loop_mode_fmt", &[("mode", mode_lbl)]);
+                            this.ctrl.show_hud(msg, None, false);
                         }
                         cx.notify();
                     }),
@@ -123,7 +142,7 @@ pub fn render_loop_mode_popover(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .text_size(px(if is_mini { 11.5 } else { 12.0 }))
+                        .text_size(px(if is_mini { 11.0 } else { 12.0 }))
                         .font_weight(if active {
                             gpui::FontWeight::SEMIBOLD
                         } else {
@@ -306,14 +325,17 @@ pub fn render_playlist_drawer(
                                 .map(|i| i.path.clone())
                                 .collect();
                             let count = paths.len();
+                            let n_s = count.to_string();
                             crate::playlist::DragPlaylistPayload {
                                 paths,
-                                label: format!("移动 {count} 项"),
+                                label: ctrl.i18n.tr_fmt("pl_move_n_fmt", &[("n", &n_s)]),
                             }
                         } else {
                             crate::playlist::DragPlaylistPayload {
                                 paths: vec![item.path.clone()],
-                                label: format!("移动 · {}", item.title),
+                                label: ctrl
+                                    .i18n
+                                    .tr_fmt("pl_move_one_fmt", &[("title", &item.title)]),
                             }
                         };
                         let thumb = ctrl
@@ -371,7 +393,7 @@ pub fn render_playlist_drawer(
                     let q_display = if has_q {
                         ctrl.playlist_filter.query.clone()
                     } else {
-                        "输入关键词筛选列表… (Esc 关闭)".to_string()
+                        ctrl.i18n.tr("pl_search_placeholder").to_string()
                     };
                     let search_anim_id = SharedString::from(format!(
                         "pl-search-bar-{}-{}",
@@ -487,7 +509,7 @@ pub fn render_playlist_drawer(
             "pl-loop-pop-anim",
             44.0,
             12.0,
-            158.0,
+            192.0,
             30.0,
             15.5,
             false,
@@ -497,15 +519,15 @@ pub fn render_playlist_drawer(
 
     let filter_popover = ctrl.playlist_filter_menu_open.then(|| {
         let sorts = [
-            (PlaylistSortMode::NaturalNameAsc, "按名称升序"),
-            (PlaylistSortMode::NaturalNameDesc, "按名称降序"),
-            (PlaylistSortMode::DurationDesc, "按时长降序"),
-            (PlaylistSortMode::AddedOrder, "按添加顺序"),
+            (PlaylistSortMode::NaturalNameAsc, "pl_sort_name_asc"),
+            (PlaylistSortMode::NaturalNameDesc, "pl_sort_name_desc"),
+            (PlaylistSortMode::DurationDesc, "pl_sort_duration_desc"),
+            (PlaylistSortMode::AddedOrder, "pl_sort_added"),
         ];
         let watches = [
-            (PlaylistWatchFilter::All, "全部状态"),
-            (PlaylistWatchFilter::Unwatched, "仅看未播"),
-            (PlaylistWatchFilter::Watched, "仅看已播"),
+            (PlaylistWatchFilter::All, "pl_watch_all"),
+            (PlaylistWatchFilter::Unwatched, "pl_watch_unwatched"),
+            (PlaylistWatchFilter::Watched, "pl_watch_watched"),
         ];
         let mut menu = div()
             .id("pl-filter-sort-popover")
@@ -515,28 +537,30 @@ pub fn render_playlist_drawer(
             .p(px(5.0))
             .rounded(px(12.0))
             .border_1()
-            .border_color(tokens.border_glass)
+            .border_color(tokens.border_modal)
             .bg(tokens.l3_modal)
             .flex()
             .flex_col()
             .gap(px(2.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px(px(8.0))
                     .py(px(3.0))
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .text_color(tokens.fg_muted)
-                    .child("排序方式"),
+                    .child(ctrl.i18n.tr("pl_sort_by").to_string()),
             );
-        for (idx, (mode, label)) in sorts.into_iter().enumerate() {
+        for (idx, (mode, label_key)) in sorts.into_iter().enumerate() {
             let active = ctrl.playlist_sort == mode;
+            let label = ctrl.i18n.tr(label_key).to_string();
             menu = menu.child(
                 div()
                     .id(SharedString::from(format!("pl-sort-opt-{idx}")))
                     .w_full()
-                    .h(px(28.0))
-                    .px(px(8.0))
+                    .h(px(30.0))
+                    .px(px(10.0))
                     .rounded(px(7.0))
                     .bg(if active { tokens.selected_row_bg } else { rgba(0x00000000) })
                     .flex()
@@ -556,7 +580,9 @@ pub fn render_playlist_drawer(
                             );
                             let _ = this.ctrl.playlist_repo.replace_all(&this.ctrl.playlist_items);
                             this.ctrl.playlist_filter_menu_open = false;
-                            this.ctrl.show_hud(format!("列表排序 · {label}"), None, false);
+                            let m = this.ctrl.i18n.tr(label_key);
+                            let msg = this.ctrl.i18n.tr_fmt("hud_pl_sort_fmt", &[("mode", m)]);
+                            this.ctrl.show_hud(msg, None, false);
                             cx.notify();
                         }),
                     )
@@ -579,18 +605,19 @@ pub fn render_playlist_drawer(
                 div()
                     .px(px(8.0))
                     .py(px(3.0))
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .text_color(tokens.fg_muted)
-                    .child("观看状态"),
+                    .child(ctrl.i18n.tr("pl_watch_state").to_string()),
             );
-        for (idx, (wf, label)) in watches.into_iter().enumerate() {
+        for (idx, (wf, label_key)) in watches.into_iter().enumerate() {
             let active = ctrl.playlist_filter.watch_status == wf;
+            let label = ctrl.i18n.tr(label_key).to_string();
             menu = menu.child(
                 div()
                     .id(SharedString::from(format!("pl-watch-opt-{idx}")))
                     .w_full()
-                    .h(px(28.0))
-                    .px(px(8.0))
+                    .h(px(30.0))
+                    .px(px(10.0))
                     .rounded(px(7.0))
                     .bg(if active { tokens.selected_row_bg } else { rgba(0x00000000) })
                     .flex()
@@ -622,7 +649,8 @@ pub fn render_playlist_drawer(
                     .children(active.then(|| render_icon(IconKind::Check, 12.5, tokens.accent_primary))),
             );
         }
-        animate_card_drop("pl-filter-pop-anim", 82.0, menu)
+        let pop_top = if ctrl.playlist_search_open { 120.0 } else { 82.0 };
+        animate_card_drop("pl-filter-pop-anim", pop_top, menu)
     });
 
     let more_popover = ctrl.playlist_more_menu_open.then(|| {
@@ -634,19 +662,20 @@ pub fn render_playlist_drawer(
             .id("pl-more-actions-popover")
             .absolute()
             .right(px(12.0))
-            .w(px(172.0))
+            .w(px(216.0))
             .p(px(5.0))
             .rounded(px(12.0))
             .border_1()
-            .border_color(tokens.border_glass)
+            .border_color(tokens.border_modal)
             .bg(tokens.l3_modal)
             .flex()
             .flex_col()
             .gap(px(2.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(more_menu_row(
                 "pl-act-add-files",
-                "添加文件…",
+                ctrl.i18n.tr("ctx_open_file_dots"),
                 false,
                 false,
                 tokens,
@@ -659,7 +688,7 @@ pub fn render_playlist_drawer(
             ))
             .child(more_menu_row(
                 "pl-act-add-dir",
-                "添加文件夹…",
+                ctrl.i18n.tr("ctx_open_folder_dots"),
                 false,
                 false,
                 tokens,
@@ -673,7 +702,7 @@ pub fn render_playlist_drawer(
             .child(div().h(px(1.0)).my(px(3.0)).mx(px(6.0)).bg(tokens.border_subtle))
             .child(more_menu_row(
                 "pl-act-import",
-                "导入列表 (.m3u8)…",
+                ctrl.i18n.tr("pl_import_m3u8"),
                 false,
                 false,
                 tokens,
@@ -686,7 +715,7 @@ pub fn render_playlist_drawer(
             ))
             .child(more_menu_row(
                 "pl-act-export",
-                "导出列表 (.m3u8)…",
+                ctrl.i18n.tr("pl_export_m3u8"),
                 false,
                 empty_list,
                 tokens,
@@ -700,7 +729,7 @@ pub fn render_playlist_drawer(
             .child(div().h(px(1.0)).my(px(3.0)).mx(px(6.0)).bg(tokens.border_subtle))
             .child(more_menu_row(
                 "pl-act-prune",
-                "清理失效文件",
+                ctrl.i18n.tr("pl_prune_missing"),
                 false,
                 empty_list,
                 tokens,
@@ -714,9 +743,9 @@ pub fn render_playlist_drawer(
             .child(more_menu_row(
                 "pl-act-clear",
                 if awaiting_clear {
-                    "再次点击确认清空"
+                    ctrl.i18n.tr("pl_clear_confirm")
                 } else {
-                    "清空播放列表"
+                    ctrl.i18n.tr("pl_clear_all")
                 },
                 awaiting_clear,
                 empty_list,
@@ -738,7 +767,8 @@ pub fn render_playlist_drawer(
                     cx.notify();
                 }),
             ));
-        animate_card_drop("pl-more-pop-anim", 82.0, menu)
+        let pop_top = if ctrl.playlist_search_open { 120.0 } else { 82.0 };
+        animate_card_drop("pl-more-pop-anim", pop_top, menu)
     });
 
     Some(animate_drawer_slide_state(
@@ -751,7 +781,7 @@ pub fn render_playlist_drawer(
             .right(px(16.0))
             .top(px(48.0))
             .bottom(px(90.0))
-            .w(px(338.0))
+            .w(px(340.0))
             .p(px(12.0))
             .rounded(px(16.0))
             .border_1()
@@ -819,7 +849,7 @@ pub fn render_playlist_drawer(
                                 .then(|| {
                                     with_tip(
                                         "pl-search-toggle",
-                                    "搜索列表".into(),
+                                    ctrl.i18n.tr("pl_tip_search").into(),
                                     Some(if cfg!(target_os = "macos") { "Cmd+F" } else { "Ctrl+F" }),
                                     true,
                                     icon_button(
@@ -848,9 +878,9 @@ pub fn render_playlist_drawer(
                                 with_tip(
                                     "pl-layout-toggle",
                                     if ctrl.settings.general.playlist_thumbnail_view {
-                                        "切换紧凑列表".into()
+                                        ctrl.i18n.tr("pl_tip_compact").into()
                                     } else {
-                                        "切换缩略图视图".into()
+                                        ctrl.i18n.tr("pl_tip_thumbs").into()
                                     },
                                     None,
                                     true,
@@ -883,10 +913,11 @@ pub fn render_playlist_drawer(
                                 )
                             }))
                             .children((ctrl.playlist_tab == PlaylistTab::Queue).then(|| {
-                                let (_, loop_lbl) = loop_mode_meta(ctrl.loop_mode);
+                                let loop_lbl = ctrl.i18n.tr(loop_mode_i18n_key(ctrl.loop_mode));
                                 with_tip(
                                     "pl-loop-toggle",
-                                    format!("播放顺序 · {loop_lbl}"),
+                                    ctrl.i18n
+                                        .tr_fmt("hud_loop_mode_fmt", &[("mode", loop_lbl)]),
                                     None,
                                     true,
                                     icon_button(
@@ -912,7 +943,7 @@ pub fn render_playlist_drawer(
                             }))
                             .child(with_tip(
                                 "pl-close-btn",
-                                "关闭列表".into(),
+                                ctrl.i18n.tr("pl_tip_close").into(),
                                 Some("Esc"),
                                 true,
                                 icon_button(
@@ -950,7 +981,7 @@ pub fn render_playlist_drawer(
 
 fn more_menu_row(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     amber: bool,
     disabled: bool,
     tokens: crate::theme::tokens::ThemeTokens,
@@ -959,8 +990,8 @@ fn more_menu_row(
     let mut el = div()
         .id(id)
         .w_full()
-        .h(px(28.0))
-        .px(px(9.0))
+        .h(px(30.0))
+        .px(px(10.0))
         .rounded(px(7.0))
         .flex()
         .items_center()
@@ -970,7 +1001,15 @@ fn more_menu_row(
         } else {
             tokens.fg_primary
         })
-        .child(label);
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label.into()),
+        );
     if disabled {
         el = el.opacity(0.35);
     } else {

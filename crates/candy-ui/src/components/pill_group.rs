@@ -15,7 +15,18 @@ pub fn pill_group<T: Copy + PartialEq + 'static>(
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    pill_group_inner(group_id, options, Some(selected), false, tokens, on_select)
+    pill_group_inner(group_id, options, Some(selected), false, false, tokens, on_select)
+}
+
+pub fn pill_group_disabled<T: Copy + PartialEq + 'static>(
+    group_id: &'static str,
+    options: &[(T, &str)],
+    selected: T,
+    disabled: bool,
+    tokens: ThemeTokens,
+    on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    pill_group_inner(group_id, options, Some(selected), false, disabled, tokens, on_select)
 }
 
 /// Full-width equal-split segmented tab bar (`flex_1` items filling 100% of popover header width).
@@ -26,7 +37,7 @@ pub fn pill_tabs_full<T: Copy + PartialEq + 'static>(
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    pill_group_inner(group_id, options, Some(selected), true, tokens, on_select)
+    pill_group_inner(group_id, options, Some(selected), true, false, tokens, on_select)
 }
 
 pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
@@ -36,7 +47,17 @@ pub fn pill_group_optional<T: Copy + PartialEq + 'static>(
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    pill_group_inner(group_id, options, selected, false, tokens, on_select)
+    pill_group_inner(group_id, options, selected, false, false, tokens, on_select)
+}
+
+pub fn pill_group_optional_full<T: Copy + PartialEq + 'static>(
+    group_id: &'static str,
+    options: &[(T, &str)],
+    selected: Option<T>,
+    tokens: ThemeTokens,
+    on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    pill_group_inner(group_id, options, selected, true, false, tokens, on_select)
 }
 
 fn pill_group_inner<T: Copy + PartialEq + 'static>(
@@ -44,6 +65,7 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
     options: &[(T, &str)],
     selected: Option<T>,
     full_width: bool,
+    disabled: bool,
     tokens: ThemeTokens,
     on_select: impl Fn(&T, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -105,7 +127,7 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
             .relative()
             .h(px(if full_width { 26.0 } else { 24.0 }))
             .px(px(10.0))
-            .rounded(px(6.5))
+            .rounded(px(6.0))
             .bg(bg)
             .text_color(fg)
             .text_size(px(12.0))
@@ -113,25 +135,28 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .hover(|s| {
-                if is_sel {
-                    s
-                } else {
-                    s.text_color(tokens.fg_primary).bg(tokens.control_fill)
-                }
-            })
-            .active(|s| {
-                if is_sel {
-                    s
-                } else {
-                    s.bg(tokens.row_pressed).pt(px(1.0))
-                }
-            })
-            .on_mouse_down(MouseButton::Left, move |_ev, win, cx| {
-                handler(&val, win, cx);
-            })
             .child(label.to_string());
+        if !disabled {
+            item = item
+                .cursor_pointer()
+                .hover(|s| {
+                    if is_sel {
+                        s
+                    } else {
+                        s.text_color(tokens.fg_primary).bg(tokens.control_fill)
+                    }
+                })
+                .active(|s| {
+                    if is_sel {
+                        s
+                    } else {
+                        s.bg(tokens.row_pressed).pt(px(1.0))
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_ev, win, cx| {
+                    handler(&val, win, cx);
+                });
+        }
         if full_width {
             item = item.flex_1();
         }
@@ -140,14 +165,17 @@ fn pill_group_inner<T: Copy + PartialEq + 'static>(
     }
 
     let mut track = div()
-        .p(px(2.5))
-        .rounded(px(9.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(tokens.border_subtle)
         .bg(tokens.pill_track)
         .flex()
         .items_center()
         .child(row);
+    if disabled {
+        track = track.opacity(0.36);
+    }
     if full_width {
         track = track.w_full();
     }

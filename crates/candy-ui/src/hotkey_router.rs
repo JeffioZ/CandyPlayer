@@ -219,7 +219,12 @@ impl PlayerShell {
                         (idx + 1) % tabs.len()
                     };
                     self.ctrl.settings_tab = tabs[next_idx];
+                    self.ctrl.settings_tab_seq = self.ctrl.settings_tab_seq.wrapping_add(1);
                     self.ctrl.lang_dropdown_open = false;
+                    self.ctrl.scrolls.settings.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+                    if self.ctrl.settings_tab == SettingsTab::Advanced {
+                        self.ctrl.refresh_advanced_caches();
+                    }
                     cx.notify();
                 }
             }
@@ -233,7 +238,7 @@ impl PlayerShell {
                     if let Some(item) = cx.read_from_clipboard()
                         && let Some(text) = item.text()
                     {
-                        self.ctrl.open_url_input.push_str(text.trim());
+                        self.ctrl.open_url_input = text.trim().to_string();
                         cx.notify();
                     }
                     return;
@@ -262,13 +267,15 @@ impl PlayerShell {
                     }
                     if key == "enter" {
                         let url = self.ctrl.open_url_input.trim().to_string();
-                        if url.contains("://") && url.len() > 7 {
+                        let valid_url = (url.contains("://") && url.len() > 7)
+                            || (url.starts_with(r"\\") && url.len() > 4);
+                        if valid_url {
                             self.ctrl.close_child_window(ChildWindowKind::OpenUrl);
                             self.ctrl.open_url(&url);
                             cx.notify();
                         } else {
                             self.ctrl.show_hud(
-                                "请输入包含协议头的有效网址（如 https://）",
+                                self.ctrl.i18n.tr("open_url_invalid").to_string(),
                                 None,
                                 true,
                             );
@@ -294,7 +301,7 @@ impl PlayerShell {
                     if let Some(item) = cx.read_from_clipboard()
                         && let Some(text) = item.text()
                     {
-                        self.ctrl.goto_time_input.push_str(text.trim());
+                        self.ctrl.goto_time_input = text.trim().to_string();
                         cx.notify();
                     }
                     return;
@@ -322,30 +329,40 @@ impl PlayerShell {
                         return;
                     }
                     if key == "enter" {
-                        if let Some(target) =
-                            crate::controller_ops::parse_timecode_input(&self.ctrl.goto_time_input)
+                        let dur = self.ctrl.snapshot.duration_sec.max(0.0);
+                        match crate::controller_ops::parse_timecode_input(&self.ctrl.goto_time_input)
                         {
-                            let dur = self.ctrl.snapshot.duration_sec;
-                            let clamped = if dur > 0.1 {
-                                target.clamp(0.0, dur)
-                            } else {
-                                target.max(0.0)
-                            };
-                            let _ = self.ctrl.engine.seek_absolute(clamped);
-                            self.ctrl.snapshot.position_sec = clamped;
-                            self.ctrl.close_child_window(ChildWindowKind::GoToTime);
-                            self.ctrl.show_hud_typed(
-                                crate::controller::HudKind::Seek,
-                                format!(
-                                    "已跳转至 {}",
-                                    crate::controller::format_timecode(clamped, false)
-                                ),
-                                None,
-                                false,
-                            );
-                        } else {
-                            self.ctrl
-                                .show_hud("请输入有效时间点（如 12:30 或 90）", None, true);
+                            Some(target) if dur <= 0.1 || target <= dur + 0.5 => {
+                                let clamped = if dur > 0.1 {
+                                    target.clamp(0.0, dur)
+                                } else {
+                                    target.max(0.0)
+                                };
+                                let _ = self.ctrl.engine.seek_absolute(clamped);
+                                self.ctrl.snapshot.position_sec = clamped;
+                                self.ctrl.close_child_window(ChildWindowKind::GoToTime);
+                                let tc = crate::controller::format_timecode(clamped, false);
+                                let msg = self.ctrl.i18n.tr_fmt("hud_jumped_fmt", &[("tc", &tc)]);
+                                self.ctrl.show_hud_typed(
+                                    crate::controller::HudKind::Seek,
+                                    msg,
+                                    None,
+                                    false,
+                                );
+                            }
+                            Some(_) => {
+                                let d = crate::controller::format_timecode(dur, false);
+                                let msg = self.ctrl.i18n.tr_fmt("goto_exceeds_fmt", &[("dur", &d)]);
+                                self.ctrl.show_hud(
+                                    msg,
+                                    None,
+                                    true,
+                                );
+                            }
+                            None => {
+                                let msg = self.ctrl.i18n.tr("goto_invalid_hint").to_string();
+                                self.ctrl.show_hud(msg, None, true);
+                            }
                         }
                         cx.notify();
                         return;
@@ -388,6 +405,18 @@ impl PlayerShell {
             ChildWindowKind::GifSnap => {
                 if key == "escape" && !self.ctrl.gif_exporting {
                     self.ctrl.close_child_window(ChildWindowKind::GifSnap);
+                    cx.notify();
+                } else if key == "enter"
+                    && !ctrl_or_cmd
+                    && !self.ctrl.gif_exporting
+                    && self
+                        .ctrl
+                        .snapshot
+                        .media_path
+                        .as_ref()
+                        .is_some_and(|p| p.is_file())
+                {
+                    self.export_gif_clip_async(cx);
                     cx.notify();
                 }
             }

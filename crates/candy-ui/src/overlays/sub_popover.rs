@@ -1,4 +1,4 @@
-//! Independent `372px` Subtitle / Synced Lyrics popover (`[ 字幕 | 字幕调节 ]`).
+//! Independent `376px` Subtitle / Synced Lyrics popover (`[ 字幕 | 字幕调节 ]`).
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
@@ -41,8 +41,8 @@ pub fn render_sub_popover(
         return Some(render_audio_lyrics_popover(shell, win_w, anim_id, is_closing, cx));
     }
 
-    let left_px = compute_control_popover_left(win_w, 372.0, 151.0);
-    let max_body_h = (win_h - 210.0).clamp(160.0, 380.0);
+    let left_px = compute_control_popover_left(win_w, 376.0, 151.0);
+    let max_body_h = (win_h - 230.0).clamp(210.0, 268.0);
     let tune_tab = ctrl.sub_popover_tune_tab;
     let active_kind = ctrl
         .snapshot
@@ -56,7 +56,7 @@ pub fn render_sub_popover(
         let off_selected = ctrl.snapshot.active_sub_id.is_none();
         let mut list = div()
             .id("sub-track-scroll")
-            .max_h(px(max_body_h - 72.0))
+            .max_h(px((max_body_h - 96.0).max(96.0)))
             .pr(px(8.0))
             .flex()
             .flex_col()
@@ -80,7 +80,7 @@ pub fn render_sub_popover(
                         rgba(0x00000000)
                     })
                     .cursor_pointer()
-                    .hover(|s| s.bg(tokens.control_fill))
+                    .hover(move |s| if off_selected { s } else { s.bg(tokens.control_fill) })
                     .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -95,7 +95,7 @@ pub fn render_sub_popover(
                         div()
                             .text_size(px(13.0))
                             .text_color(tokens.fg_primary)
-                            .child("关闭字幕"),
+                            .child(ctrl.i18n.tr("sub_off").to_string()),
                     ),
             );
 
@@ -127,7 +127,7 @@ pub fn render_sub_popover(
                     .justify_between()
                     .gap(px(8.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(tokens.control_fill))
+                    .hover(move |s| if selected { s } else { s.bg(tokens.control_fill) })
                     .active(|s| s.bg(tokens.row_pressed))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -141,14 +141,19 @@ pub fn render_sub_popover(
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(13.0))
                             .text_color(tokens.fg_primary)
                             .child(trk.title.clone()),
                     )
                     .child(
                         div()
-                            .px(px(6.0))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .px(px(7.0))
                             .py(px(2.0))
                             .rounded(px(5.0))
                             .border_1()
@@ -162,14 +167,14 @@ pub fn render_sub_popover(
                             } else {
                                 tokens.control_fill
                             })
-                            .text_size(px(10.0))
+                            .text_size(px(11.0))
                             .text_color(if is_ext {
                                 tokens.accent_hdr
                             } else {
                                 tokens.fg_secondary
                             })
                             .child(if is_ext {
-                                "外挂".to_string()
+                                ctrl.i18n.tr("badge_external").to_string()
                             } else {
                                 trk.meta_summary.clone()
                             }),
@@ -182,18 +187,21 @@ pub fn render_sub_popover(
             .secondary_sub_id
             .and_then(|sid| ctrl.snapshot.sub_tracks.iter().find(|t| t.id == sid))
             .map(|t| t.short_tag.clone())
-            .unwrap_or_else(|| "无（点击轮换）".into());
+            .unwrap_or_else(|| ctrl.i18n.tr("opt_none").into());
 
         let scroll_list =
             with_vertical_scrollbar("sub-trk-scrollbar", list, &ctrl.scrolls.sub_tracks, ctrl, cx);
 
         let pane = div()
+            .flex_1()
+            .min_h(px(0.0))
             .flex()
             .flex_col()
+            .justify_between()
             .gap(px(8.0))
             .child(scroll_list)
             .child(sub_row(
-                "第二字幕",
+                ctrl.i18n.tr("sub_secondary"),
                 ctrl.snapshot.sub_tracks.len() < 2,
                 secondary_button(
                     "sub-sec-cycle",
@@ -229,7 +237,7 @@ pub fn render_sub_popover(
             ))
             .child(dashed_add_btn(
                 "sub-add-ext-btn",
-                "+ 添加字幕",
+                ctrl.i18n.tr("sub_add_ext"),
                 tokens,
                 cx.listener(|this, _, _, cx| {
                     this.load_external_subtitle_async(cx);
@@ -255,7 +263,7 @@ pub fn render_sub_popover(
         is_closing,
         div()
             .id("sub-popover")
-            .w(px(372.0))
+            .w(px(376.0))
             .px(px(14.0))
             .pt(px(12.0))
             .pb(px(14.0))
@@ -264,6 +272,7 @@ pub fn render_sub_popover(
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -287,7 +296,7 @@ pub fn render_sub_popover(
             .child(
                 div()
                     .w_full()
-                    .h(px(max_body_h.clamp(220.0, 320.0)))
+                    .h(px(max_body_h))
                     .overflow_hidden()
                     .flex()
                     .flex_col()

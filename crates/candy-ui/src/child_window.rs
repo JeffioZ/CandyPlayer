@@ -68,24 +68,24 @@ impl ChildWindowKind {
                 card_size: size(px(780.0), px(540.0)),
             },
             Self::ContactSheet => ChildWindowSpec {
-                title: "导出缩略图预览墙 · CandyPlayer",
-                card_size: size(px(620.0), px(516.0)),
+                title: "导出预览墙 · CandyPlayer",
+                card_size: size(px(620.0), px(524.0)),
             },
             Self::GifSnap => ChildWindowSpec {
-                title: "截取 GIF 动图 · CandyPlayer",
+                title: "截取 GIF · CandyPlayer",
                 card_size: size(px(460.0), px(398.0)),
             },
             Self::OpenUrl => ChildWindowSpec {
-                title: "打开网络流 / URL · CandyPlayer",
-                card_size: size(px(520.0), px(228.0)),
+                title: "打开网络地址 · CandyPlayer",
+                card_size: size(px(520.0), px(236.0)),
             },
             Self::GoToTime => ChildWindowSpec {
-                title: "跳转到指定时间 · CandyPlayer",
-                card_size: size(px(420.0), px(236.0)),
+                title: "跳转时间 · CandyPlayer",
+                card_size: size(px(420.0), px(244.0)),
             },
             Self::FolderImport => ChildWindowSpec {
                 title: "导入文件夹 · CandyPlayer",
-                card_size: size(px(448.0), px(276.0)),
+                card_size: size(px(496.0), px(284.0)),
             },
         }
     }
@@ -101,11 +101,18 @@ fn child_window_shadow() -> Vec<BoxShadow> {
             inset: false,
         },
         BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.42),
+            color: hsla(0.0, 0.0, 0.0, 0.44),
             offset: point(px(0.0), px(8.0)),
             blur_radius: px(16.0),
             spread_radius: px(0.0),
             inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.6, 0.25, 0.92, 0.09),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
         },
     ]
 }

@@ -1,7 +1,7 @@
 //! Mac-style unified cinema tooltip (`Label` + `<kbd>` shortcut pill) & subtle `?` help badge.
 
-use crate::theme::tokens::{FONT_MICRO, FONT_SM, RADIUS_SM, ThemeTokens};
-use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px, rgba};
+use crate::theme::tokens::{FONT_SM, FONT_XS, RADIUS_SM, ThemeTokens};
+use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 pub fn tooltip_pill(
     label: impl Into<SharedString>,
@@ -31,21 +31,20 @@ pub fn tooltip_pill(
     }
 
     let mut row = div()
-        .h(px(26.0))
-        .px(px(9.0))
+        .h(px(28.0))
+        .px(px(10.0))
         .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(tokens.border_modal)
         .bg(tokens.l3_modal)
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .child(
             div()
                 .whitespace_nowrap()
                 .text_size(px(FONT_SM))
-                .line_height(px(14.0))
-                .pb(px(0.5))
+                .line_height(px(16.0))
                 .text_color(tokens.fg_primary)
                 .child(label_str),
         );
@@ -58,20 +57,20 @@ pub fn tooltip_pill(
 
 pub fn kbd_badge(text: impl Into<SharedString>, tokens: ThemeTokens) -> AnyElement {
     div()
-        .h(px(17.0))
-        .min_w(px(17.0))
+        .h(px(19.0))
+        .min_w(px(19.0))
         .px(px(5.0))
         .rounded(px(4.0))
         .border_1()
         .border_color(tokens.border_subtle)
-        .bg(rgba(0xffffff0a))
+        .bg(tokens.pill_track)
         .flex()
         .items_center()
         .justify_center()
         .child(
             div()
-                .text_size(px(FONT_MICRO))
-                .line_height(px(12.0))
+                .text_size(px(FONT_XS))
+                .line_height(px(13.0))
                 .text_color(tokens.fg_muted)
                 .child(text.into()),
         )
@@ -80,8 +79,8 @@ pub fn kbd_badge(text: impl Into<SharedString>, tokens: ThemeTokens) -> AnyEleme
 
 pub fn help_question_badge(tokens: ThemeTokens) -> AnyElement {
     div()
-        .w(px(15.0))
-        .h(px(15.0))
+        .w(px(16.0))
+        .h(px(16.0))
         .rounded(px(999.0))
         .border_1()
         .border_color(tokens.border_control)
@@ -89,7 +88,7 @@ pub fn help_question_badge(tokens: ThemeTokens) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(10.0))
+        .text_size(px(FONT_XS))
         .text_color(tokens.fg_muted)
         .child("?")
         .into_any_element()

@@ -2,7 +2,7 @@
 
 use crate::components::motion::{animate_card_drop, snappy_spring};
 use crate::components::svg_icon::{IconKind, render_icon};
-use crate::theme::tokens::{FONT_SM, RADIUS_MD, RADIUS_SM, ThemeTokens};
+use crate::theme::tokens::{FONT_SM, RADIUS_SM, ThemeTokens};
 use gpui::{
     AnimationExt as _, AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
@@ -87,15 +87,18 @@ pub fn dropdown_select<T: Copy + PartialEq + 'static>(
             .absolute()
             .right_0()
             .w(px(width_px))
-            .p(px(4.0))
-            .rounded(px(RADIUS_MD))
+            .max_h(px(240.0))
+            .overflow_y_scroll()
+            .p(px(5.0))
+            .rounded(px(12.0))
             .border_1()
             .border_color(tokens.border_modal)
             .bg(tokens.l3_modal)
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         for (idx, (val, label)) in options.iter().enumerate() {
             let val = *val;
@@ -106,9 +109,9 @@ pub fn dropdown_select<T: Copy + PartialEq + 'static>(
                 div()
                     .id(opt_id)
                     .w_full()
-                    .h(px(28.0))
-                    .px(px(9.0))
-                    .rounded(px(6.0))
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .rounded(px(7.0))
                     .bg(if active {
                         tokens.selected_row_bg
                     } else {

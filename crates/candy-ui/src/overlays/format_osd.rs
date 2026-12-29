@@ -51,9 +51,10 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
         IconKind::HiResWave
     };
 
+    let osd_top = if shell.ctrl.chrome_visible { 54.0 } else { 18.0 };
     let mut plaque = div()
         .absolute()
-        .top(px(58.0))
+        .top(px(osd_top))
         .right(px(22.0))
         .h(px(48.0))
         .px(px(14.0))
@@ -74,7 +75,9 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
             .child(div().w(px(1.0)).h(px(26.0)).bg(tokens.border_osd))
             .child(cert_col(
                 "DOLBY ATMOS",
-                cert.audio_sub.as_deref().unwrap_or("源码直通"),
+                cert.audio_sub
+                    .as_deref()
+                    .unwrap_or(shell.ctrl.i18n.tr("osd_bitstream")),
                 tokens,
             ));
     } else {
@@ -87,7 +90,9 @@ pub fn render_format_osd(shell: &PlayerShell) -> Option<AnyElement> {
         if let Some(ab) = &cert.audio_badge {
             plaque = plaque.child(cert_col(
                 ab,
-                cert.audio_sub.as_deref().unwrap_or("无损输出"),
+                cert.audio_sub
+                    .as_deref()
+                    .unwrap_or(shell.ctrl.i18n.tr("osd_lossless")),
                 tokens,
             ));
         }
@@ -166,7 +171,7 @@ pub fn resolve_video_sub_label(
             None => mode.to_string(),
         };
     }
-    cert.video_sub.as_deref().unwrap_or("GPU-Next").to_string()
+    cert.video_sub.as_deref().unwrap_or("SDR").to_string()
 }
 
 fn cert_col(

@@ -5,9 +5,10 @@ use crate::components::button::secondary_button;
 use crate::components::motion::{
     animate_pane_reveal, compute_control_popover_left, present_anchored_bottom_popover,
 };
-use crate::components::pill_group::pill_group;
+use crate::components::pill_group::{pill_group, pill_group_disabled};
+use crate::components::popover_row::{popover_divider_row_last, popover_footer_bar};
 use crate::components::scrollbar::with_vertical_scrollbar;
-use crate::components::slider::clickable_slider_bar;
+use crate::components::slider::{clickable_slider_bar, clickable_slider_bar_disabled};
 use crate::components::switch::toggle_switch;
 use candy_core::state::SubtitleTrackKind;
 use candy_core::subtitle::font_stack::capabilities_for_track;
@@ -32,10 +33,13 @@ pub fn render_audio_lyrics_popover(
 ) -> AnyElement {
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
-    let left_px = compute_control_popover_left(win_w, 336.0, 151.0);
+    let left_px = compute_control_popover_left(win_w, 312.0, 151.0);
     let lrc_delay_s = ctrl.lyric_delay_ms as f64 / 1000.0;
     let lrc_sz = ctrl.settings.av.lyric_font_size_px;
     let sz_ratio = (f32::from(lrc_sz.saturating_sub(16)) / 14.0).clamp(0.0, 1.0);
+    let lrc_dirty = ctrl.lyric_delay_ms != 0
+        || lrc_sz != 22
+        || !ctrl.settings.av.show_bilingual_lyric_translation;
 
     present_anchored_bottom_popover(
         anim_id,
@@ -45,31 +49,32 @@ pub fn render_audio_lyrics_popover(
         is_closing,
         div()
             .id("lyrics-popover")
-            .w(px(336.0))
+            .w(px(312.0))
             .px(px(14.0))
-            .pt(px(11.0))
+            .pt(px(12.0))
             .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(8.0))
             .child(
                 div()
-                    .pb(px(9.0))
+                    .pb(px(10.0))
                     .border_b_1()
                     .border_color(tokens.border_subtle)
                     .text_size(px(13.0))
                     .line_height(px(18.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(tokens.fg_primary)
-                    .child("歌词"),
+                    .child(ctrl.i18n.tr("lyrics_panel").to_string()),
             )
             .child(sub_row(
-                "显示双语译文",
+                ctrl.i18n.tr("lyrics_bilingual"),
                 false,
                 toggle_switch(
                     "lrc-trans-switch",
@@ -86,7 +91,7 @@ pub fn render_audio_lyrics_popover(
                 tokens,
             ))
             .child(sub_row(
-                "歌词偏移",
+                ctrl.i18n.tr("lyrics_offset"),
                 false,
                 div()
                     .flex()
@@ -94,7 +99,7 @@ pub fn render_audio_lyrics_popover(
                     .gap(px(6.0))
                     .child(secondary_button(
                         "lrc-delay-dec",
-                        "-0.5s",
+                        "−0.5s",
                         tokens,
                         false,
                         false,
@@ -124,7 +129,8 @@ pub fn render_audio_lyrics_popover(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
                                             this.ctrl.lyric_delay_ms = 0;
-                                            this.ctrl.show_hud("歌词偏移已归零", None, false);
+                                            let msg = this.ctrl.i18n.tr("hud_lyrics_offset_reset").to_string();
+                                            this.ctrl.show_hud(msg, None, false);
                                             cx.notify();
                                         }),
                                     )
@@ -145,8 +151,8 @@ pub fn render_audio_lyrics_popover(
                     .into_any_element(),
                 tokens,
             ))
-            .child(sub_row(
-                "歌词字号",
+            .child(popover_divider_row_last(
+                ctrl.i18n.tr("lyrics_font_size"),
                 false,
                 div()
                     .flex()
@@ -172,7 +178,7 @@ pub fn render_audio_lyrics_popover(
                             .w(px(36.0))
                             .text_right()
                             .text_size(px(12.0))
-                            .text_color(tokens.fg_secondary)
+                            .text_color(tokens.fg_primary)
                             .child(format!("{lrc_sz}px")),
                     )
                     .into_any_element(),
@@ -180,11 +186,36 @@ pub fn render_audio_lyrics_popover(
             ))
             .child(dashed_add_btn(
                 "lrc-load-ext-btn",
-                "+ 加载歌词",
+                ctrl.i18n.tr("lyrics_add_ext"),
                 tokens,
                 cx.listener(|this, _, _, cx| {
                     this.load_external_lyrics_async(cx);
                 }),
+            ))
+            .child(popover_footer_bar(
+                {
+                    let sz_s = lrc_sz.to_string();
+                    let off_s = format!("{lrc_delay_s:+.1}");
+                    ctrl.i18n
+                        .tr_fmt("lyrics_summary_fmt", &[("size", &sz_s), ("offset", &off_s)])
+                },
+                Some(secondary_button(
+                    "lrc-reset-btn",
+                    ctrl.i18n.tr("action_reset_default"),
+                    tokens,
+                    false,
+                    !lrc_dirty,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.lyric_delay_ms = 0;
+                        this.ctrl.settings.av.lyric_font_size_px = 22;
+                        this.ctrl.settings.av.show_bilingual_lyric_translation = true;
+                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                        let msg = this.ctrl.i18n.tr("hud_lyrics_reset").to_string();
+                        this.ctrl.show_hud(msg, None, false);
+                        cx.notify();
+                    }),
+                )),
+                tokens,
             )),
     )
 }
@@ -217,7 +248,7 @@ pub fn render_sub_style_tune_tab(
             .border_color(if active {
                 tokens.playhead_thumb
             } else {
-                rgba(0x00000044)
+                tokens.border_modal
             });
         if can_style {
             dot = dot.cursor_pointer().on_mouse_down(
@@ -245,7 +276,7 @@ pub fn render_sub_style_tune_tab(
 
     let mut adj = div()
         .id("sub-tune-scroll")
-        .max_h(px(max_body_h))
+        .max_h(px((max_body_h - 48.0).max(120.0)))
         .pr(px(8.0))
         .flex()
         .flex_col()
@@ -267,12 +298,19 @@ pub fn render_sub_style_tune_tab(
 
     adj = adj
         .child(sub_row(
-            "字幕字体",
+            ctrl.i18n.tr("sub_font"),
             !can_style,
-            pill_group(
+            pill_group_disabled(
                 "sub-font-seg",
-                &[(0u8, "优选"), (1, "黑体"), (2, "楷体"), (3, "宋体"), (4, "等宽")],
+                &[
+                    (0u8, ctrl.i18n.tr("sub_font_auto")),
+                    (1, ctrl.i18n.tr("sub_font_sans")),
+                    (2, ctrl.i18n.tr("sub_font_kai")),
+                    (3, ctrl.i18n.tr("sub_font_serif")),
+                    (4, ctrl.i18n.tr("sub_font_mono")),
+                ],
                 font_idx,
+                !can_style,
                 tokens,
                 cx.listener(move |this, &idx, _, cx| {
                     if !can_style {
@@ -294,17 +332,18 @@ pub fn render_sub_style_tune_tab(
             tokens,
         ))
         .child(sub_row(
-            "字号大小",
+            ctrl.i18n.tr("sub_size"),
             !can_style,
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(clickable_slider_bar(
+                .child(clickable_slider_bar_disabled(
                     "sub-size-slider",
                     sz_ratio,
                     Some(120.0),
                     false,
+                    !can_style,
                     tokens,
                     cx.listener(move |this, &r: &f32, _, cx| {
                         if !can_style {
@@ -329,37 +368,33 @@ pub fn render_sub_style_tune_tab(
                         .text_right()
                         .text_size(px(12.0))
                         .text_color(tokens.fg_primary)
+                        .opacity(if can_style { 1.0 } else { 0.42 })
                         .child(format!("{cur_sz}px")),
                 )
                 .into_any_element(),
             tokens,
         ))
+        .child(sub_row(ctrl.i18n.tr("sub_color"), !can_style, color_dots.into_any_element(), tokens))
         .child(sub_row(
-            "颜色与描边",
+            ctrl.i18n.tr("sub_outline"),
             !can_style,
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(color_dots)
-                .child(toggle_switch(
-                    "sub-stroke-sw",
-                    ctrl.settings.av.subtitle_stroke,
-                    !can_style,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.av.subtitle_stroke =
-                            !this.ctrl.settings.av.subtitle_stroke;
-                        this.ctrl.apply_engine_smart_policy();
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ))
-                .into_any_element(),
+            toggle_switch(
+                "sub-stroke-sw",
+                ctrl.settings.av.subtitle_stroke,
+                !can_style,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.settings.av.subtitle_stroke =
+                        !this.ctrl.settings.av.subtitle_stroke;
+                    this.ctrl.apply_engine_smart_policy();
+                    let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                    cx.notify();
+                }),
+            ),
             tokens,
         ))
         .child(sub_row(
-            "覆盖 ASS 特效",
+            ctrl.i18n.tr("sub_override_ass"),
             !caps.can_toggle_ass_override,
             toggle_switch(
                 "sub-ass-override",
@@ -380,11 +415,14 @@ pub fn render_sub_style_tune_tab(
             tokens,
         ))
         .child(sub_row(
-            "位置",
+            ctrl.i18n.tr("sub_position"),
             false,
             pill_group(
                 "sub-pos-seg",
-                &[(false, "底部"), (true, "顶部")],
+                &[
+                    (false, ctrl.i18n.tr("sub_pos_bottom")),
+                    (true, ctrl.i18n.tr("sub_pos_top")),
+                ],
                 ctrl.sub_top_position,
                 tokens,
                 cx.listener(|this, &top, _, cx| {
@@ -396,8 +434,8 @@ pub fn render_sub_style_tune_tab(
             ),
             tokens,
         ))
-        .child(sub_row(
-            "字幕延迟",
+        .child(popover_divider_row_last(
+            ctrl.i18n.tr("sub_delay"),
             false,
             div()
                 .flex()
@@ -405,7 +443,7 @@ pub fn render_sub_style_tune_tab(
                 .gap(px(6.0))
                 .child(secondary_button(
                     "sub-delay-dec",
-                    "-0.5s",
+                    "−0.5s",
                     tokens,
                     false,
                     false,
@@ -438,7 +476,8 @@ pub fn render_sub_style_tune_tab(
                                     cx.listener(|this, _, _, cx| {
                                         this.ctrl.snapshot.sub_delay_ms = 0;
                                         let _ = this.ctrl.engine.set_property_str("sub-delay", "0.00");
-                                        this.ctrl.show_hud("字幕延迟已归零", None, false);
+                                        let msg = this.ctrl.i18n.tr("hud_sub_delay_reset").to_string();
+                                        this.ctrl.show_hud(msg, None, false);
                                         cx.notify();
                                     }),
                                 )
@@ -460,16 +499,36 @@ pub fn render_sub_style_tune_tab(
                 ))
                 .into_any_element(),
             tokens,
-        ))
-        .child(sub_row(
-            "样式重置",
-            false,
-            secondary_button(
+        ));
+
+    let sub_dirty = ctrl.settings.av.subtitle_font_preset != "default"
+        || cur_sz != 20
+        || !ctrl.settings.av.subtitle_color_hex.eq_ignore_ascii_case("#F8FAFC")
+        || !ctrl.settings.av.subtitle_stroke
+        || ctrl.snapshot.ass_override
+        || ctrl.snapshot.sub_delay_ms != 0
+        || ctrl.sub_top_position;
+    let scroll_adj = with_vertical_scrollbar("sub-tune-scrollbar", adj, &ctrl.scrolls.sub_tune, ctrl, cx);
+    let wrapped = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(8.0))
+        .child(div().flex_1().min_h(px(0.0)).overflow_hidden().child(scroll_adj))
+        .child(popover_footer_bar(
+            {
+                let sz_s = cur_sz.to_string();
+                let d_s = format!("{delay_s:+.1}");
+                ctrl.i18n
+                    .tr_fmt("sub_summary_fmt", &[("size", &sz_s), ("delay", &d_s)])
+            },
+            Some(secondary_button(
                 "sub-reset-btn",
-                "恢复默认",
+                ctrl.i18n.tr("action_reset_default"),
                 tokens,
                 false,
-                false,
+                !sub_dirty,
                 cx.listener(|this, _, _, cx| {
                     this.ctrl.settings.av.subtitle_font_preset = "default".into();
                     this.ctrl.settings.av.subtitle_font_size_px = 20;
@@ -483,26 +542,25 @@ pub fn render_sub_style_tune_tab(
                     let _ = this.ctrl.engine.set_property_str("sub-pos", "100");
                     this.ctrl.apply_engine_smart_policy();
                     let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                    this.ctrl.show_hud("字幕样式已恢复默认", None, false);
+                    let msg = this.ctrl.i18n.tr("hud_sub_reset").to_string();
+                    this.ctrl.show_hud(msg, None, false);
                     cx.notify();
                 }),
-            ),
+            )),
             tokens,
         ));
-
-    let scroll_adj = with_vertical_scrollbar("sub-tune-scrollbar", adj, &ctrl.scrolls.sub_tune, ctrl, cx);
     if ctrl.popover_tab_switch_seq > 0 {
         animate_pane_reveal(
             SharedString::from(format!("sub-pane-tune-{}", ctrl.popover_tab_switch_seq)),
-            div().child(scroll_adj),
+            wrapped,
         )
     } else {
-        div().child(scroll_adj).into_any_element()
+        wrapped.into_any_element()
     }
 }
 
 pub fn sub_row(
-    label: &'static str,
+    label: impl Into<String>,
     dim_label: bool,
     control: AnyElement,
     tokens: crate::theme::tokens::ThemeTokens,
@@ -512,7 +570,7 @@ pub fn sub_row(
 
 pub fn dashed_add_btn(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     tokens: crate::theme::tokens::ThemeTokens,
     on_click: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {

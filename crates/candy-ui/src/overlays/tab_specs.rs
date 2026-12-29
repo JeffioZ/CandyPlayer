@@ -38,7 +38,12 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
             .bg(tokens.pill_track)
             .flex()
             .flex_col()
-            .child(spec_row("文件名称", &ctrl.snapshot.filename, true, tokens));
+            .child(spec_row(
+                ctrl.i18n.tr("spec_filename"),
+                &ctrl.snapshot.filename,
+                true,
+                tokens,
+            ));
 
         if let Some(p) = ctrl.snapshot.media_path.as_ref() {
             let reveal_path = p.clone();
@@ -55,9 +60,9 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                     .gap(px(10.0))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(tokens.fg_muted)
-                            .child("文件位置"),
+                            .child(ctrl.i18n.tr("spec_location").to_string()),
                     )
                     .child(
                         div()
@@ -68,7 +73,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(tokens.accent_primary_hover)
                             .cursor_pointer()
                             .hover(|s| s.text_color(tokens.accent_primary))
@@ -80,17 +85,19 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                             reveal_path.to_string_lossy().into_owned(),
                                         ));
-                                        this.ctrl.show_hud("已复制流地址", None, false);
+                                        let msg = this.ctrl.i18n.tr("hud_copied_url").to_string();
+                                        this.ctrl.show_hud(msg, None, false);
                                     } else if this
                                         .ctrl
                                         .platform
                                         .reveal_in_file_manager(&reveal_path)
                                         .is_ok()
                                     {
-                                        this.ctrl.show_hud("已在文件夹中显示", None, false);
+                                        let msg = this.ctrl.i18n.tr("hud_revealed_folder").to_string();
+                                        this.ctrl.show_hud(msg, None, false);
                                     } else {
-                                        this.ctrl
-                                            .show_hud("无法打开文件所在目录", None, true);
+                                        let msg = this.ctrl.i18n.tr("hud_reveal_failed").to_string();
+                                        this.ctrl.show_hud(msg, None, true);
                                     }
                                     cx.notify();
                                 }),
@@ -114,16 +121,21 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 .map(|m| m.short_spec_badge(ext))
                 .unwrap_or_else(|| ext.to_ascii_uppercase());
             let output_chain = if ctrl.settings.av.exclusive_bit_perfect {
-                "Bit-Perfect 独占直出"
+                ctrl.i18n.tr("specs_chain_bit_perfect")
             } else if ctrl.settings.av.replay_gain {
                 "SoX 64-bit · ReplayGain"
             } else {
-                "SoX 64-bit 浮点混音"
+                ctrl.i18n.tr("specs_chain_sox_float")
             };
             sheet = sheet
-                .child(spec_row("音频格式", &audio_spec, true, tokens))
-                .child(spec_row("输出链路", output_chain, true, tokens))
-                .child(spec_row("播放引擎", ctrl.engine.backend_name(), false, tokens));
+                .child(spec_row(ctrl.i18n.tr("spec_audio_fmt"), &audio_spec, true, tokens))
+                .child(spec_row(ctrl.i18n.tr("spec_output_chain"), output_chain, true, tokens))
+                .child(spec_row(
+                    ctrl.i18n.tr("spec_engine"),
+                    ctrl.engine.backend_name(),
+                    false,
+                    tokens,
+                ));
         } else {
             let hw_effective = is_hwdec_effectively_active(
                 &ctrl.snapshot.hwdec_current,
@@ -176,9 +188,9 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(tokens.fg_muted)
-                        .child("编解码"),
+                        .child(ctrl.i18n.tr("spec_codec").to_string()),
                 )
                 .child(
                     div()
@@ -213,9 +225,14 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
             let sync_line = format!("{:+.1} ms", ctrl.snapshot.av_sync_ms);
             sheet = sheet
                 .child(badge_strip)
-                .child(spec_row("视频规格", &video_line, true, tokens))
-                .child(spec_row("音画同步", &sync_line, true, tokens))
-                .child(spec_row("播放引擎", ctrl.engine.backend_name(), false, tokens));
+                .child(spec_row(ctrl.i18n.tr("spec_video_fmt"), &video_line, true, tokens))
+                .child(spec_row(ctrl.i18n.tr("spec_av_sync"), &sync_line, true, tokens))
+                .child(spec_row(
+                    ctrl.i18n.tr("spec_engine"),
+                    ctrl.engine.backend_name(),
+                    false,
+                    tokens,
+                ));
         }
 
         let footer = if is_audio {
@@ -247,13 +264,14 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 .children(reveal_opt.map(|p| {
                     secondary_button(
                         "specs-open-folder-btn",
-                        "打开所在位置",
+                        ctrl.i18n.tr("action_reveal_folder"),
                         tokens,
                         false,
                         false,
                         cx.listener(move |this, _, _, cx| {
                             let _ = this.ctrl.platform.reveal_in_file_manager(&p);
-                            this.ctrl.show_hud("已在文件夹中显示", None, false);
+                            let msg = this.ctrl.i18n.tr("hud_revealed_folder").to_string();
+                            this.ctrl.show_hud(msg, None, false);
                             cx.notify();
                         }),
                     )
@@ -265,9 +283,9 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 ctrl.snapshot.hwdec_active,
             );
             let hw_label = if hw_effective {
-                "H/W 硬解"
+                ctrl.i18n.tr("specs_hw_decode")
             } else {
-                "S/W 软解"
+                ctrl.i18n.tr("specs_sw_decode")
             };
             let is_hdr_source = ctrl.snapshot.certification.is_hdr_active;
             let effective_hdr = is_hdr_source && ctrl.effective_hdr_passthrough();
@@ -277,14 +295,14 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                 can_toggle_sdr_fix && ctrl.settings.av.sdr_gamma_fix_on_hdr;
             let hdr_label = if !is_hdr_source {
                 if sdr_gamma_fix_active {
-                    "SDR 校正"
+                    ctrl.i18n.tr("specs_sdr_gamma_fix")
                 } else {
-                    "SDR 输出"
+                    ctrl.i18n.tr("specs_sdr_output")
                 }
             } else if effective_hdr {
-                "HDR 直通"
+                ctrl.i18n.tr("specs_hdr_passthrough")
             } else {
-                "SDR 映射"
+                ctrl.i18n.tr("specs_sdr_tonemap")
             };
             let hdr_btn = if sdr_gamma_fix_active {
                 div()
@@ -309,10 +327,11 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                         this.ctrl.refresh_display_hdr_state();
                         this.ctrl.apply_engine_smart_policy();
                         let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        this.ctrl.show_hud("已恢复默认 SDR 输出", None, false);
+                        let msg = this.ctrl.i18n.tr("hud_sdr_default").to_string();
+                        this.ctrl.show_hud(msg, None, false);
                         cx.notify();
                     }))
-                    .child(hdr_label)
+                    .child(hdr_label.to_string())
                     .into_any_element()
             } else {
                 secondary_button(
@@ -329,10 +348,11 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             this.ctrl.apply_engine_smart_policy();
                             let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
                             let msg = if this.ctrl.settings.av.sdr_gamma_fix_on_hdr {
-                                "已开启 SDR 暗部校正"
+                                this.ctrl.i18n.tr("hud_sdr_gamma_on")
                             } else {
-                                "已恢复默认 SDR 输出"
-                            };
+                                this.ctrl.i18n.tr("hud_sdr_default")
+                            }
+                            .to_string();
                             this.ctrl.show_hud(msg, None, false);
                             cx.notify();
                             return;
@@ -340,15 +360,15 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                         let hdr_ready = this.ctrl.refresh_display_hdr_state();
                         let (msg, warn) = if !hdr_ready {
                             this.ctrl.apply_engine_smart_policy();
-                            ("当前显示器未开启系统 HDR，已保持 SDR 色调映射", true)
+                            (this.ctrl.i18n.tr("hud_hdr_no_display").to_string(), true)
                         } else {
                             this.ctrl.snapshot.hdr_passthrough_active =
                                 !this.ctrl.snapshot.hdr_passthrough_active;
                             this.ctrl.apply_engine_smart_policy();
                             if this.ctrl.snapshot.hdr_passthrough_active {
-                                ("已切换为 HDR 直通", false)
+                                (this.ctrl.i18n.tr("hud_hdr_passthrough").to_string(), false)
                             } else {
-                                ("已切换为 SDR 色调映射", false)
+                                (this.ctrl.i18n.tr("hud_sdr_tonemap").to_string(), false)
                             }
                         };
                         this.ctrl.show_hud(msg, None, warn);
@@ -378,20 +398,18 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                                     this.ctrl.snapshot.hwdec_active,
                                 );
                                 if this.ctrl.snapshot.hwdec_active && !effective_now {
-                                    this.ctrl.show_hud(
-                                        "当前显卡不支持该编码硬解，已保持软件解码",
-                                        None,
-                                        true,
-                                    );
+                                    let msg = this.ctrl.i18n.tr("hud_hwdec_unsupported").to_string();
+                                    this.ctrl.show_hud(msg, None, true);
                                 } else {
                                     this.ctrl.snapshot.hwdec_active =
                                         !this.ctrl.snapshot.hwdec_active;
                                     this.ctrl.apply_engine_smart_policy();
                                     let msg = if this.ctrl.snapshot.hwdec_active {
-                                        "已切换为硬件解码"
+                                        this.ctrl.i18n.tr("hud_hwdec_on")
                                     } else {
-                                        "已切换为软件解码"
-                                    };
+                                        this.ctrl.i18n.tr("hud_swdec_on")
+                                    }
+                                    .to_string();
                                     this.ctrl
                                         .show_hud(msg, None, !this.ctrl.snapshot.hwdec_active);
                                 }
@@ -408,10 +426,9 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                         } else {
                             tokens.accent_hdr
                         })
-                        .child(if ctrl.snapshot.dropped_frames == 0 {
-                            "0 丢帧".to_string()
-                        } else {
-                            format!("{} 丢帧", ctrl.snapshot.dropped_frames)
+                        .child({
+                            let n = ctrl.snapshot.dropped_frames.to_string();
+                            ctrl.i18n.tr_fmt("specs_dropped_fmt", &[("n", &n)])
                         }),
                 )
                 .into_any_element()
@@ -429,7 +446,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
             .into_any_element()
     } else {
         let mi_text = if ctrl.cached_mediainfo_text.trim().is_empty() {
-            "暂无详细媒体信息".to_string()
+            ctrl.i18n.tr("specs_details_empty").to_string()
         } else {
             ctrl.cached_mediainfo_text.clone()
         };
@@ -474,11 +491,11 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                         div()
                             .text_size(px(11.0))
                             .text_color(tokens.fg_muted)
-                            .child("MediaInfo 完整参数"),
+                            .child(ctrl.i18n.tr("specs_full_params").to_string()),
                     )
                     .child(secondary_button(
                         "specs-copy-mi-btn",
-                        "复制文本",
+                        ctrl.i18n.tr("action_copy_text"),
                         tokens,
                         false,
                         ctrl.cached_mediainfo_text.is_empty(),
@@ -486,7 +503,8 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 this.ctrl.cached_mediainfo_text.clone(),
                             ));
-                            this.ctrl.show_hud("已复制媒体信息文本", None, false);
+                            let msg = this.ctrl.i18n.tr("hud_copied_specs").to_string();
+                            this.ctrl.show_hud(msg, None, false);
                             cx.notify();
                         }),
                     )),
@@ -505,31 +523,35 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
         div()
             .id("tab-specs-card")
             .absolute()
-            .top(px(48.0))
+            .top(px(56.0))
             .left(px(18.0))
-            .w(px(396.0))
+            .w(px(400.0))
             .px(px(14.0))
-            .pt(px(10.0))
+            .pt(px(12.0))
             .pb(px(14.0))
             .rounded(px(14.0))
             .border_1()
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(
                 div()
+                    .pb(px(8.0))
+                    .border_b_1()
+                    .border_color(tokens.border_subtle)
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(13.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(tokens.fg_primary)
-                            .child("媒体信息"),
+                            .child(ctrl.i18n.tr("specs_title").to_string()),
                     )
                     .child(
                         div()
@@ -538,7 +560,10 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             .gap(px(6.0))
                             .child(pill_group(
                                 "specs-tab-seg",
-                                &[(false, "概览"), (true, "MediaInfo")],
+                                &[
+                                    (false, ctrl.i18n.tr("specs_tab_overview")),
+                                    (true, ctrl.i18n.tr("specs_tab_details")),
+                                ],
                                 is_mi,
                                 tokens,
                                 cx.listener(|this, &tab, _, cx| {
@@ -553,7 +578,7 @@ pub fn render_specs_card(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> 
                             .child(icon_button(
                                 "specs-close-btn",
                                 IconKind::Close,
-                                26.0,
+                                28.0,
                                 13.0,
                                 tokens,
                                 false,
@@ -620,7 +645,7 @@ fn tech_badge(
         .items_center()
         .justify_center()
         .font_family(crate::theme::tokens::mono_font_family())
-        .text_size(px(10.5))
+        .text_size(px(11.0))
         .font_weight(weight)
         .text_color(text_color)
         .child(label.to_string())
@@ -628,7 +653,7 @@ fn tech_badge(
 }
 
 fn spec_row(
-    k: &'static str,
+    k: &str,
     v: &str,
     has_divider: bool,
     tokens: crate::theme::tokens::ThemeTokens,
@@ -643,9 +668,9 @@ fn spec_row(
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(tokens.fg_muted)
-                .child(k),
+                .child(k.to_string()),
         )
         .child(
             div()
@@ -655,7 +680,7 @@ fn spec_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(tokens.fg_primary)
                 .child(v.to_string()),
         );

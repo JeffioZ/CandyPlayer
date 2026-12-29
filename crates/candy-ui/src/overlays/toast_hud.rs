@@ -2,7 +2,9 @@
 //! + Top-Center `2.0x 长按加速中` hold-to-speed capsule.
 
 use crate::app_shell::PlayerShell;
-use crate::components::motion::{is_reduced_motion, motion_duration, snappy_spring, soft_chrome_spring};
+use crate::components::motion::{
+    elevated_popover_shadow, is_reduced_motion, motion_duration, snappy_spring, soft_chrome_spring,
+};
 use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::HudKind;
 use candy_core::state::OsdStyle;
@@ -39,8 +41,9 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
     };
 
     let mut pill = div()
-        .h(px(29.0))
-        .px(px(11.0))
+        .h(px(30.0))
+        .max_w(px(360.0))
+        .px(px(12.0))
         .rounded(px(9.0))
         .flex()
         .items_center()
@@ -74,6 +77,9 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
 
     pill = pill.child(
         div()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
             .text_size(px(13.0))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(text_color)
@@ -145,6 +151,9 @@ pub fn render_status_hud(shell: &PlayerShell) -> Option<AnyElement> {
 }
 
 pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
+    if shell.ctrl.pending_power_countdown.is_some() {
+        return None;
+    }
     let now = Instant::now();
     let (rate, is_exiting) = if let Some(r) = shell.ctrl.snapshot.hold_speed {
         (r, false)
@@ -159,6 +168,8 @@ pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
     };
     let tokens = shell.ctrl.tokens();
     let reduced = is_reduced_motion();
+    let rest_top = if shell.ctrl.chrome_visible { 54.0 } else { 18.0 };
+    let suffix = shell.ctrl.i18n.tr("hold_speed_suffix");
     Some(
         div()
             .absolute()
@@ -174,6 +185,7 @@ pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
                     .border_1()
                     .border_color(tokens.border_glass)
                     .bg(tokens.l2_popover)
+                    .shadow(elevated_popover_shadow())
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -181,7 +193,7 @@ pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(tokens.fg_primary)
                     .child(render_icon(IconKind::FastForward, 13.0, tokens.accent_hdr))
-                    .child(format!("{rate:.1}x 长按加速中")),
+                    .child(format!("{rate:.1}x {suffix}")),
             )
             .with_animation(
                 if is_exiting { "hold-speed-exit" } else { "hold-speed-slide" },
@@ -189,10 +201,10 @@ pub fn render_hold_speed_pill(shell: &PlayerShell) -> Option<AnyElement> {
                     .with_easing(ease_out_quint()),
                 move |el, t| {
                     if is_exiting {
-                        let y = if reduced { 58.0 } else { 58.0 - 6.0 * t };
+                        let y = if reduced { rest_top } else { rest_top - 6.0 * t };
                         el.opacity((1.0 - t).max(0.0)).top(px(y))
                     } else {
-                        let y = if reduced { 58.0 } else { 52.0 + 6.0 * t };
+                        let y = if reduced { rest_top } else { (rest_top - 6.0) + 6.0 * t };
                         el.opacity(t).top(px(y))
                     }
                 },

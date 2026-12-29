@@ -1,4 +1,4 @@
-//! Independent `372px` Audio popover (`[ 音轨 | 声音调节 ]` two tabs aligned 1:1 with `proto/template.html`).
+//! Independent `376px` Audio popover (`[ 音轨 | 声音调节 ]`).
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
@@ -6,6 +6,9 @@ use crate::components::motion::{
     animate_pane_reveal, compute_control_popover_left, present_anchored_bottom_popover,
 };
 use crate::components::pill_group::{pill_group, pill_tabs_full};
+use crate::components::popover_row::{
+    popover_dashed_add_btn, popover_divider_row_last, popover_footer_bar,
+};
 use crate::components::scrollbar::with_vertical_scrollbar;
 use crate::components::switch::toggle_switch;
 use crate::controller::ActivePopover;
@@ -28,8 +31,9 @@ pub fn render_audio_popover(
     let ctrl = &shell.ctrl;
     let tokens = ctrl.tokens();
     let tune_tab = ctrl.audio_popover_tune_tab;
-    let left_px = compute_control_popover_left(win_w, 372.0, 191.0);
-    let max_list_h = (win_h - 220.0).clamp(150.0, 280.0);
+    let left_px = compute_control_popover_left(win_w, 376.0, 191.0);
+    let body_h = (win_h - 230.0).clamp(210.0, 268.0);
+    let max_list_h = (body_h - 44.0).max(120.0);
     let anim_id = SharedString::from(if is_closing {
         format!("audio-pop-exit-{}", ctrl.popover_seq)
     } else {
@@ -52,7 +56,7 @@ pub fn render_audio_popover(
                     .text_center()
                     .text_size(px(12.0))
                     .text_color(tokens.fg_muted)
-                    .child("默认主音轨已激活"),
+                    .child(ctrl.i18n.tr("audio_default_track_active").to_string()),
             );
         } else {
             for (idx, trk) in ctrl.snapshot.audio_tracks.iter().enumerate() {
@@ -83,7 +87,7 @@ pub fn render_audio_popover(
                         .justify_between()
                         .gap(px(10.0))
                         .cursor_pointer()
-                        .hover(|s| s.bg(tokens.control_fill))
+                        .hover(move |s| if selected { s } else { s.bg(tokens.control_fill) })
                         .active(|s| s.bg(tokens.row_pressed))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -96,12 +100,16 @@ pub fn render_audio_popover(
                         .child(
                             div()
                                 .flex_1()
+                                .min_w(px(0.0))
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.0))
                                 .child(
                                     div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
                                         .text_size(px(13.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(tokens.fg_primary)
@@ -109,6 +117,9 @@ pub fn render_audio_popover(
                                 )
                                 .child(
                                     div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
                                         .text_size(px(11.0))
                                         .text_color(tokens.fg_secondary)
                                         .child(trk.meta_summary.clone()),
@@ -116,7 +127,9 @@ pub fn render_audio_popover(
                         )
                         .child(
                             div()
-                                .px(px(6.0))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .px(px(7.0))
                                 .py(px(2.0))
                                 .rounded(px(5.0))
                                 .border_1()
@@ -130,13 +143,18 @@ pub fn render_audio_popover(
                                 } else {
                                     tokens.control_fill
                                 })
-                                .text_size(px(10.0))
+                                .text_size(px(11.0))
                                 .text_color(if is_ext {
                                     tokens.accent_hdr
                                 } else {
                                     tokens.fg_secondary
                                 })
-                                .child(if is_ext { "外挂" } else { "内嵌" }),
+                                .child(if is_ext {
+                                    ctrl.i18n.tr("badge_external")
+                                } else {
+                                    ctrl.i18n.tr("badge_embedded")
+                                }
+                                .to_string()),
                         ),
                 );
             }
@@ -146,40 +164,21 @@ pub fn render_audio_popover(
             with_vertical_scrollbar("audio-trk-scrollbar", list, &ctrl.scrolls.audio_tracks, ctrl, cx);
 
         let pane = div()
+            .flex_1()
+            .min_h(px(0.0))
             .flex()
             .flex_col()
+            .justify_between()
             .gap(px(8.0))
             .child(scroll_list)
-            .child(
-                div()
-                    .id("audio-add-ext-btn")
-                    .w_full()
-                    .h(px(30.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(tokens.border_glass)
-                    .bg(rgba(0xffffff08))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .text_color(tokens.fg_secondary)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tokens.control_hover).text_color(tokens.fg_primary))
-                    .active(|s| {
-                        s.bg(tokens.control_pressed)
-                            .border_color(tokens.border_control_pressed)
-                            .shadow(crate::components::motion::pressed_inset_shadow())
-                            .pt(px(1.0))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.load_external_audio_async(cx);
-                        }),
-                    )
-                    .child("+ 添加音轨"),
-            );
+            .child(popover_dashed_add_btn(
+                "audio-add-ext-btn",
+                ctrl.i18n.tr("audio_add_ext"),
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.load_external_audio_async(cx);
+                }),
+            ));
         if ctrl.popover_tab_switch_seq > 0 {
             animate_pane_reveal(
                 SharedString::from(format!("audio-pane-tracks-{}", ctrl.popover_tab_switch_seq)),
@@ -197,19 +196,22 @@ pub fn render_audio_popover(
             "headphone" => 3,
             _ => 0,
         };
-        let tune_pane = div()
+        let tune_list = div()
+            .id("audio-tune-scroll")
+            .max_h(px(body_h))
+            .pr(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(4.0))
             .child(adj_row(
-                "输出设备",
+                ctrl.i18n.tr("audio_output_device"),
                     pill_group(
                         "aud-dev-seg",
                         &[
-                            (0u8, "默认"),
+                            (0u8, ctrl.i18n.tr("opt_default")),
                             (1, "HDMI"),
                             (2, "DAC"),
-                            (3, "耳机"),
+                            (3, ctrl.i18n.tr("opt_headphones")),
                         ],
                         dev_idx,
                         tokens,
@@ -229,13 +231,13 @@ pub fn render_audio_popover(
                     tokens,
                 ))
                 .child(adj_row(
-                    "声音场景",
+                    ctrl.i18n.tr("audio_scene"),
                     pill_group(
                         "aud-scene-seg",
                         &[
-                            (AudioScene::Original, "原声"),
-                            (AudioScene::ClearVoice, "清晰人声"),
-                            (AudioScene::LateNight, "深夜"),
+                            (AudioScene::Original, ctrl.i18n.tr("audio_scene_original")),
+                            (AudioScene::ClearVoice, ctrl.i18n.tr("audio_scene_clear_voice")),
+                            (AudioScene::LateNight, ctrl.i18n.tr("audio_scene_late_night")),
                         ],
                         ctrl.snapshot.audio_scene,
                         tokens,
@@ -248,14 +250,14 @@ pub fn render_audio_popover(
                     tokens,
                 ))
                 .child(adj_row(
-                    "音轨延迟",
+                    ctrl.i18n.tr("audio_delay"),
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
                         .child(secondary_button(
                             "aud-delay-dec",
-                            "-100ms",
+                            "−100ms",
                             tokens,
                             false,
                             false,
@@ -299,7 +301,8 @@ pub fn render_audio_popover(
                                                 .ctrl
                                                 .engine
                                                 .set_property_str("audio-delay", "0.000");
-                                            this.ctrl.show_hud("音轨延迟已归零", None, false);
+                                            let msg = this.ctrl.i18n.tr("hud_audio_delay_reset").to_string();
+                                            this.ctrl.show_hud(msg, None, false);
                                             cx.notify();
                                         }
                                     }),
@@ -326,16 +329,14 @@ pub fn render_audio_popover(
                     tokens,
                 ))
                 .child(adj_row(
-                    "声道选择",
+                    ctrl.i18n.tr("audio_channels"),
                     pill_group(
                         "aud-chan-seg",
                         &[
-                            (ChannelMode::Auto, "自动"),
-                            (ChannelMode::StereoDownmix, "2.0"),
+                            (ChannelMode::Auto, ctrl.i18n.tr("opt_auto")),
+                            (ChannelMode::StereoDownmix, ctrl.i18n.tr("audio_ch_stereo")),
                             (ChannelMode::Surround51, "5.1"),
-                            (ChannelMode::LeftOnly, "左"),
-                            (ChannelMode::RightOnly, "右"),
-                            (ChannelMode::Mono, "单"),
+                            (ChannelMode::Mono, ctrl.i18n.tr("audio_ch_mono")),
                         ],
                         ctrl.snapshot.channel_mode,
                         tokens,
@@ -347,8 +348,9 @@ pub fn render_audio_popover(
                     ),
                     tokens,
                 ))
-                .child(adj_row(
-                    "仅播音频（省电听声）",
+                .child(popover_divider_row_last(
+                    ctrl.i18n.tr("audio_only_mode"),
+                    is_pure_audio,
                     toggle_switch(
                         "aud-only-switch",
                         ctrl.snapshot.audio_only_mode,
@@ -361,37 +363,32 @@ pub fn render_audio_popover(
                         }),
                     ),
                     tokens,
-                ))
-                .child(adj_row(
-                    "声音重置",
-                    secondary_button(
-                        "aud-reset-btn",
-                        "恢复默认",
-                        tokens,
-                        false,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.ctrl.snapshot.audio_scene = AudioScene::Original;
-                            this.ctrl.snapshot.channel_mode = ChannelMode::Auto;
-                            this.ctrl.snapshot.audio_delay_ms = 0;
-                            this.ctrl.snapshot.audio_only_mode = false;
-                            let _ = this.ctrl.engine.set_property_str("audio-delay", "0.000");
-                            this.ctrl.apply_engine_smart_policy();
-                            this.ctrl.show_hud("声音调节已恢复默认", None, false);
-                            cx.notify();
-                        }),
-                    ),
-                    tokens,
                 ));
+        let scroll_tune =
+            with_vertical_scrollbar("audio-tune-scrollbar", tune_list, &ctrl.scrolls.audio_tracks, ctrl, cx);
         if ctrl.popover_tab_switch_seq > 0 {
             animate_pane_reveal(
                 SharedString::from(format!("audio-pane-tune-{}", ctrl.popover_tab_switch_seq)),
-                tune_pane,
+                div().child(scroll_tune),
             )
         } else {
-            tune_pane.into_any_element()
+            div().child(scroll_tune).into_any_element()
         }
     };
+
+    let audio_dirty = ctrl.snapshot.audio_scene != AudioScene::Original
+        || ctrl.snapshot.channel_mode != ChannelMode::Auto
+        || ctrl.snapshot.audio_delay_ms != 0
+        || ctrl.snapshot.audio_only_mode;
+    let scene_name = match ctrl.snapshot.audio_scene {
+        AudioScene::Original => ctrl.i18n.tr("audio_scene_original"),
+        AudioScene::ClearVoice => ctrl.i18n.tr("audio_scene_clear_voice"),
+        AudioScene::LateNight => ctrl.i18n.tr("audio_scene_late_night"),
+    };
+    let delay_str = ctrl.snapshot.audio_delay_ms.to_string();
+    let footer_summary = ctrl
+        .i18n
+        .tr_fmt("audio_summary_fmt", &[("scene", scene_name), ("ms", &delay_str)]);
 
     Some(present_anchored_bottom_popover(
         anim_id,
@@ -401,7 +398,7 @@ pub fn render_audio_popover(
         is_closing,
         div()
             .id("audio-popover")
-            .w(px(372.0))
+            .w(px(376.0))
             .px(px(14.0))
             .pt(px(12.0))
             .pb(px(14.0))
@@ -410,6 +407,7 @@ pub fn render_audio_popover(
             .border_color(tokens.border_glass)
             .bg(tokens.l2_popover)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -426,6 +424,10 @@ pub fn render_audio_popover(
                         this.ctrl.audio_popover_tune_tab = tab;
                         this.ctrl.popover_tab_switch_seq =
                             this.ctrl.popover_tab_switch_seq.wrapping_add(1);
+                        this.ctrl
+                            .scrolls
+                            .audio_tracks
+                            .set_offset(gpui::point(px(0.0), px(0.0)));
                     }
                     cx.notify();
                 }),
@@ -433,17 +435,39 @@ pub fn render_audio_popover(
             .child(
                 div()
                     .w_full()
-                    .h(px((max_list_h + 44.0).clamp(190.0, 290.0)))
+                    .h(px(body_h))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(body),
-            ),
+            )
+            .child(popover_footer_bar(
+                footer_summary,
+                Some(secondary_button(
+                    "aud-reset-btn",
+                    ctrl.i18n.tr("action_reset_default"),
+                    tokens,
+                    false,
+                    !audio_dirty,
+                    cx.listener(|this, _, _, cx| {
+                        this.ctrl.snapshot.audio_scene = AudioScene::Original;
+                        this.ctrl.snapshot.channel_mode = ChannelMode::Auto;
+                        this.ctrl.snapshot.audio_delay_ms = 0;
+                        this.ctrl.snapshot.audio_only_mode = false;
+                        let _ = this.ctrl.engine.set_property_str("audio-delay", "0.000");
+                        this.ctrl.apply_engine_smart_policy();
+                        let msg = this.ctrl.i18n.tr("hud_audio_reset").to_string();
+                        this.ctrl.show_hud(msg, None, false);
+                        cx.notify();
+                    }),
+                )),
+                tokens,
+            )),
     ))
 }
 
 fn adj_row(
-    label: &'static str,
+    label: impl Into<String>,
     control: AnyElement,
     tokens: crate::theme::tokens::ThemeTokens,
 ) -> AnyElement {
