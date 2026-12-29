@@ -5,15 +5,30 @@ use std::path::Path;
 
 /// Base initialization options applied before `mpv_initialize()` for zero-copy 10-bit HDR & fast startup.
 pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
+    #[allow(unused_mut)]
     let mut opts = vec![
-        ("vo", if cfg!(target_os = "macos") { "gpu-next,gpu" } else { "gpu-next" }),
+        (
+            "vo",
+            if cfg!(target_os = "macos") {
+                "libmpv"
+            } else {
+                "gpu-next"
+            },
+        ),
         ("keep-open", "yes"),
         ("idle", "yes"),
         ("osc", "no"),
         ("osd-level", "0"),
         ("input-default-bindings", "no"),
         ("input-vo-keyboard", "no"),
-        ("video-sync", "display-resample"),
+        (
+            "video-sync",
+            if cfg!(target_os = "macos") {
+                "audio"
+            } else {
+                "display-resample"
+            },
+        ),
         ("target-colorspace-hint", "yes"),
         ("hdr-compute-peak", "yes"),
         ("tone-mapping", "auto"),
@@ -41,7 +56,8 @@ pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
 
     #[cfg(target_os = "macos")]
     {
-        opts.push(("gpu-api", "auto"));
+        opts.push(("keepaspect", "yes"));
+        opts.push(("gpu-hwdec-interop", "auto"));
         opts.push(("hwdec", "videotoolbox"));
     }
 

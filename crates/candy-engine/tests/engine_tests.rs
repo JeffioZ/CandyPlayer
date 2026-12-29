@@ -450,3 +450,69 @@ fn smart_policy_sdr_gamma_fix_uses_pq_only_for_sdr_on_hdr_display() {
     );
     assert!(hdr_passthrough.should_dim_hdr_ui);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_live_libmpv_opengl_render_context_smoke() {
+    if std::env::var_os("CANDY_MPV_DLL").is_none() {
+        return;
+    }
+
+    let tmp_dir = std::env::temp_dir().join("candyplayer_macos_gl_smoke");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    // Keep vo=libmpv (default on macOS) and force ao=null for headless CI runners without audio hardware.
+    let conf_path = tmp_dir.join("engine.conf");
+    fs::write(&conf_path, "ao=null\n").unwrap();
+
+    // Passing `Some(0)` exercises the full CGL pixel format + CGLContext + mpv_render_context_create
+    // OpenGL pipeline without requiring a live NSView window on headless runners.
+    let engine = MpvPlaybackEngine::try_new(Some(0), Some(&conf_path))
+        .expect("macOS live libmpv + OpenGL render context must initialize cleanly");
+    assert!(engine.is_live_mpv());
+    assert!(engine.backend_name().contains("CAOpenGLLayer"));
+
+    // Synthesize a valid 1-second 64x64 24fps YUV4MPEG2 (.y4m) video in pure Rust (zero ffmpeg dependency)
+    let sample_y4m = tmp_dir.join("smoke.y4m");
+    let mut y4m = Vec::with_capacity(64 + 24 * (6 + 64 * 64 * 3 / 2));
+    y4m.extend_from_slice(b"YUV4MPEG2 W64 H64 F24:1 Ip A1:1 C420\n");
+    let y_plane = vec![128u8; 64 * 64];
+    let uv_plane = vec![128u8; 32 * 32 * 2];
+    for _ in 0..24 {
+        y4m.extend_from_slice(b"FRAME\n");
+        y4m.extend_from_slice(&y_plane);
+        y4m.extend_from_slice(&uv_plane);
+    }
+    fs::write(&sample_y4m, &y4m).unwrap();
+
+    engine.load_media(&sample_y4m, 0.0).unwrap();
+
+    let mut dims = (0u32, 0u32);
+    let mut load_error = None;
+    for _ in 0..40 {
+        thread::sleep(Duration::from_millis(50));
+        let tel = engine.poll_telemetry();
+        if tel.load_error.is_some() {
+            load_error = tel.load_error;
+            break;
+        }
+        if tel.video_width > 0 && tel.video_height > 0 {
+            dims = (tel.video_width, tel.video_height);
+            break;
+        }
+    }
+    assert!(
+        load_error.is_none(),
+        "libmpv reported load error during macOS OpenGL smoke test: {load_error:?}"
+    );
+    assert_eq!(
+        dims,
+        (64, 64),
+        "expected libmpv vo=libmpv to decode 64x64 video stream on macOS, got {dims:?}"
+    );
+
+    engine.stop().unwrap();
+    drop(engine);
+    let _ = fs::remove_dir_all(tmp_dir);
+}

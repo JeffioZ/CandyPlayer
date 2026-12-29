@@ -3,9 +3,11 @@
 use crate::backend::{EngineTelemetry, MockPlaybackEngine, PlaybackEngine, RemoteStreamOptions};
 use crate::bluray::resolve_media_open_target;
 use crate::mpv::event_pump::drain_events_and_read_telemetry;
-use crate::mpv::ffi::{
-    MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MpvApi, mpv_handle, to_cstring,
-};
+use crate::mpv::ffi::{MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MpvApi, mpv_handle, to_cstring};
+#[cfg(not(target_os = "macos"))]
+use crate::mpv::ffi::MPV_FORMAT_INT64;
+#[cfg(target_os = "macos")]
+use crate::mpv::macos_gl::MacosGlRenderHost;
 use crate::mpv::render::{base_gpu_next_init_options, load_geek_engine_conf};
 use crate::smart_policy::EnginePolicyPlan;
 use anyhow::{Context, Result};
@@ -23,6 +25,10 @@ unsafe impl Sync for RawHandlePtr {}
 
 pub struct MpvPlaybackEngine {
     api: MpvApi,
+    #[cfg(target_os = "macos")]
+    macos_gl: Mutex<Option<MacosGlRenderHost>>,
+    #[cfg(target_os = "macos")]
+    use_libmpv_vo: bool,
     handle: Mutex<RawHandlePtr>,
 }
 
@@ -56,8 +62,15 @@ impl MpvPlaybackEngine {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        let mut use_libmpv_vo = true;
+
         if let Some(conf_path) = engine_conf_path {
             for (k, v) in load_geek_engine_conf(conf_path) {
+                #[cfg(target_os = "macos")]
+                if k.eq_ignore_ascii_case("vo") {
+                    use_libmpv_vo = v.eq_ignore_ascii_case("libmpv");
+                }
                 if let (Ok(ck), Ok(cv)) = (to_cstring(&k), to_cstring(&v)) {
                     unsafe {
                         let _ = (api.set_option_string)(guard.raw, ck.as_ptr(), cv.as_ptr());
@@ -66,6 +79,7 @@ impl MpvPlaybackEngine {
             }
         }
 
+        #[cfg(not(target_os = "macos"))]
         if let Some(mut wid) = raw_wid {
             let ck = to_cstring("wid")?;
             let rc = unsafe {
@@ -88,12 +102,24 @@ impl MpvPlaybackEngine {
 
         let rc = unsafe { (api.initialize)(guard.raw) };
         api.check_err(rc, "mpv_initialize")?;
+
+        #[cfg(target_os = "macos")]
+        let macos_gl = if use_libmpv_vo && raw_wid.is_some() {
+            Some(unsafe { MacosGlRenderHost::create(&api, guard.raw, raw_wid)? })
+        } else {
+            None
+        };
+
         let owned_raw = guard.raw;
         guard.raw = ptr::null_mut();
         drop(guard);
 
         Ok(Self {
             api,
+            #[cfg(target_os = "macos")]
+            macos_gl: Mutex::new(macos_gl),
+            #[cfg(target_os = "macos")]
+            use_libmpv_vo,
             handle: Mutex::new(RawHandlePtr(owned_raw)),
         })
     }
@@ -114,6 +140,11 @@ impl MpvPlaybackEngine {
 
 impl Drop for MpvPlaybackEngine {
     fn drop(&mut self) {
+        // Per libmpv/render.h, mpv_render_context_free() MUST finish before mpv_terminate_destroy().
+        #[cfg(target_os = "macos")]
+        {
+            self.macos_gl.lock().take();
+        }
         let guard = self.handle.lock();
         if !guard.0.is_null() {
             unsafe { (self.api.terminate_destroy)(guard.0) };
@@ -123,25 +154,55 @@ impl Drop for MpvPlaybackEngine {
 
 impl PlaybackEngine for MpvPlaybackEngine {
     fn backend_name(&self) -> &'static str {
-        "libmpv (vo=gpu-next / libplacebo)"
+        #[cfg(target_os = "macos")]
+        {
+            "libmpv (OpenGL CAOpenGLLayer / VideoToolbox)"
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            "libmpv (vo=gpu-next / libplacebo)"
+        }
     }
 
     fn is_live_mpv(&self) -> bool {
         true
     }
 
-    fn attach_window_handle(&self, mut raw_wid: i64) -> Result<()> {
-        let ck = to_cstring("wid")?;
-        let guard = self.handle.lock();
-        let rc = unsafe {
-            (self.api.set_property)(
-                guard.0,
-                ck.as_ptr(),
-                MPV_FORMAT_INT64,
-                (&mut raw_wid as *mut i64).cast::<c_void>(),
-            )
-        };
-        self.api.check_err(rc, "set_property(wid)")
+    fn attach_window_handle(&self, raw_wid: i64) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            if !self.use_libmpv_vo {
+                return Ok(());
+            }
+            let mut gl_slot = self.macos_gl.lock();
+            if let Some(gl) = gl_slot.as_ref() {
+                gl.attach_view(raw_wid);
+                return Ok(());
+            }
+            let handle_guard = self.handle.lock();
+            if !handle_guard.0.is_null() {
+                let gl = unsafe {
+                    MacosGlRenderHost::create(&self.api, handle_guard.0, Some(raw_wid))?
+                };
+                *gl_slot = Some(gl);
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut wid = raw_wid;
+            let ck = to_cstring("wid")?;
+            let guard = self.handle.lock();
+            let rc = unsafe {
+                (self.api.set_property)(
+                    guard.0,
+                    ck.as_ptr(),
+                    MPV_FORMAT_INT64,
+                    (&mut wid as *mut i64).cast::<c_void>(),
+                )
+            };
+            self.api.check_err(rc, "set_property(wid)")
+        }
     }
 
     fn load_media(&self, path: &Path, start_sec: f64) -> Result<()> {
@@ -368,11 +429,13 @@ pub fn create_best_engine(
 ) -> Arc<dyn PlaybackEngine> {
     match MpvPlaybackEngine::try_new(raw_wid, engine_conf_path) {
         Ok(engine) => {
-            tracing::info!("Initialized live libmpv (vo=gpu-next) engine");
+            tracing::info!("Initialized live {} engine", engine.backend_name());
             Arc::new(engine)
         }
         Err(err) => {
-            tracing::warn!("libmpv-2 not available ({err}); running with MockPlaybackEngine");
+            tracing::warn!("libmpv-2 not available ({err:#}); running with MockPlaybackEngine");
+            #[cfg(target_os = "macos")]
+            eprintln!("[CandyPlayer] libmpv initialization failed: {err:#}");
             let mock = MockPlaybackEngine::new();
             if let Some(wid) = raw_wid {
                 let _ = mock.attach_window_handle(wid);
