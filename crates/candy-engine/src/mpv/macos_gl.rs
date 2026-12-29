@@ -40,7 +40,14 @@ unsafe impl Send for MacosGlRenderHost {}
 unsafe impl Sync for MacosGlRenderHost {}
 
 impl MacosGlRenderHost {
-    pub fn create(api: &MpvApi, handle: *mut mpv_handle, ns_view_raw: Option<i64>) -> Result<Self> {
+    /// # Safety
+    /// `handle` must be a valid initialized `mpv_handle` owned by the caller, and `ns_view_raw`
+    /// (when non-zero) must be a valid AppKit `NSView*` pointer.
+    pub(crate) unsafe fn create(
+        api: &MpvApi,
+        handle: *mut mpv_handle,
+        ns_view_raw: Option<i64>,
+    ) -> Result<Self> {
         let render_api = CandyMpvRenderApi {
             create: api.render_context_create,
             set_update_callback: api.render_context_set_update_callback,

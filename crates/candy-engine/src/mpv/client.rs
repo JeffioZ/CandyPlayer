@@ -105,7 +105,7 @@ impl MpvPlaybackEngine {
 
         #[cfg(target_os = "macos")]
         let macos_gl = if use_libmpv_vo && raw_wid.is_some() {
-            Some(MacosGlRenderHost::create(&api, guard.raw, raw_wid)?)
+            Some(unsafe { MacosGlRenderHost::create(&api, guard.raw, raw_wid)? })
         } else {
             None
         };
@@ -181,7 +181,9 @@ impl PlaybackEngine for MpvPlaybackEngine {
             }
             let handle_guard = self.handle.lock();
             if !handle_guard.0.is_null() {
-                let gl = MacosGlRenderHost::create(&self.api, handle_guard.0, Some(raw_wid))?;
+                let gl = unsafe {
+                    MacosGlRenderHost::create(&self.api, handle_guard.0, Some(raw_wid))?
+                };
                 *gl_slot = Some(gl);
             }
             Ok(())
