@@ -393,6 +393,13 @@ pub fn render_titlebar(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &gpui::MouseDownEvent, win, cx| {
+                cx.stop_propagation();
+                if this.ctrl.context_menu_pos.take().is_some()
+                    || this.ctrl.close_active_popover()
+                {
+                    cx.notify();
+                    return;
+                }
                 if ev.click_count == 2 {
                     this.ctrl.pending_window_drag = None;
                     this.maximize_host(win);
@@ -430,6 +437,8 @@ pub fn render_titlebar(
         .flex()
         .items_center()
         .justify_between()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
             this.ctrl.titlebar_hovered = *hovered;
             if *hovered {
