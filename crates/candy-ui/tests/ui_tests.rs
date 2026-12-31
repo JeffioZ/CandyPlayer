@@ -738,6 +738,23 @@ fn regression_overhaul_ui_edge_cases() {
         candy_ui::components::tooltip::TooltipHorizontalAnchor::Left(180.0 - tip_w * 0.5)
     );
 
+    // 11. Mini Mode virtualized playlist renders O(1) rows even on 5,000-track libraries
+    //     with exact pixel-preserving top/bottom spacers.
+    use candy_ui::audio_view::mini_bar::{
+        MINI_ROW_STRIDE_PX, MINI_WINDOW_W, compute_mini_virtual_window,
+        desired_mini_window_logical_size,
+    };
+    assert_eq!(desired_mini_window_logical_size(false, false), (MINI_WINDOW_W, 58.0));
+    assert_eq!(desired_mini_window_logical_size(true, true), (MINI_WINDOW_W, 286.0));
+    assert_eq!(compute_mini_virtual_window(0, 0.0, 126.0), (0, 0, 0.0, 0.0));
+    let (s, e, top, bot) = compute_mini_virtual_window(5000, 2800.0, 126.0);
+    assert!(e - s <= 14, "virtualized mini playlist must render O(1) rows, got {}", e - s);
+    let total_h = top + ((e - s) as f32) * MINI_ROW_STRIDE_PX + bot;
+    assert!(
+        (total_h - 5000.0 * MINI_ROW_STRIDE_PX).abs() < 0.1,
+        "virtualized spacers must preserve exact scroll height"
+    );
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

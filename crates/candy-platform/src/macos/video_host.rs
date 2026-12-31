@@ -502,20 +502,41 @@ impl VideoHost for MacVideoHost {
             if mini_active {
                 self.set_video_layer_active(false);
                 let cur_frame: CGRect = msg_send![ui_win, frame];
-                let mut saved = self.saved_main_frame.lock();
-                if saved.is_none() {
-                    *saved = Some(cur_frame);
-                }
-                let screen_ptr: *mut AnyObject = msg_send![ui_win, screen];
-                let vis = if let Some(screen) = as_obj(screen_ptr) {
-                    msg_send![screen, visibleFrame]
-                } else {
-                    cur_frame
+                let entering = {
+                    let mut saved = self.saved_main_frame.lock();
+                    if saved.is_none() {
+                        *saved = Some(cur_frame);
+                        true
+                    } else {
+                        false
+                    }
                 };
-                let target = compute_centered_appkit_frame(cur_frame, vis, 364.0, 286.0);
-                let _: () = msg_send![ui_win, setFrame: target, display: Bool::YES, animate: Bool::NO];
+                if entering {
+                    let screen_ptr: *mut AnyObject = msg_send![ui_win, screen];
+                    let vis = if let Some(screen) = as_obj(screen_ptr) {
+                        msg_send![screen, visibleFrame]
+                    } else {
+                        cur_frame
+                    };
+                    let target = compute_centered_appkit_frame(cur_frame, vis, 364.0, 286.0);
+                    let _: () =
+                        msg_send![ui_win, setFrame: target, display: Bool::YES, animate: Bool::NO];
+                }
             } else if let Some(prev) = self.saved_main_frame.lock().take() {
-                let _: () = msg_send![ui_win, setFrame: prev, display: Bool::YES, animate: Bool::NO];
+                let screen_ptr: *mut AnyObject = msg_send![ui_win, screen];
+                let target = if let Some(screen) = as_obj(screen_ptr) {
+                    let vis: CGRect = msg_send![screen, visibleFrame];
+                    compute_centered_appkit_frame(
+                        prev,
+                        vis,
+                        prev.size.width.min(vis.size.width),
+                        prev.size.height.min(vis.size.height),
+                    )
+                } else {
+                    prev
+                };
+                let _: () =
+                    msg_send![ui_win, setFrame: target, display: Bool::YES, animate: Bool::NO];
                 if self.video_active.load(Ordering::Acquire) {
                     self.sync_underlay_geometry();
                 }

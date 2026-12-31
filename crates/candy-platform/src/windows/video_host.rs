@@ -80,6 +80,7 @@ static SAVED_MAIN_T: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_R: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_B: AtomicI32 = AtomicI32::new(0);
 static SAVED_MAIN_STYLE: AtomicU32 = AtomicU32::new(0);
+static SAVED_MAIN_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 static LAST_MOVING_X: AtomicI32 = AtomicI32::new(i32::MIN);
 static LAST_MOVING_Y: AtomicI32 = AtomicI32::new(i32::MIN);
 
@@ -268,11 +269,30 @@ impl DualLayerHdrHost {
                 let vis_insets = mini_visible_insets_px(scale, lyrics_open, playlist_open);
 
                 if !was_mini {
-                    if IsZoomed(ui).as_bool() {
+                    let was_work_max = WORK_MAXIMIZED.swap(false, Ordering::AcqRel);
+                    let was_os_zoom = IsZoomed(ui).as_bool();
+                    SAVED_MAIN_MAXIMIZED.store(was_work_max || was_os_zoom, Ordering::Release);
+                    if was_os_zoom {
                         let _ = ShowWindow(ui, SW_RESTORE);
                     }
                     let mut wr = RECT::default();
-                    if GetWindowRect(ui, &mut wr).is_ok() && (wr.right - wr.left) > 300 {
+                    if was_work_max {
+                        let sl = SAVED_MAX_L.load(Ordering::Relaxed);
+                        let st = SAVED_MAX_T.load(Ordering::Relaxed);
+                        let sr = SAVED_MAX_R.load(Ordering::Relaxed);
+                        let sb = SAVED_MAX_B.load(Ordering::Relaxed);
+                        if sr - sl >= 480 && sb - st >= 270 {
+                            SAVED_MAIN_L.store(sl, Ordering::Relaxed);
+                            SAVED_MAIN_T.store(st, Ordering::Relaxed);
+                            SAVED_MAIN_R.store(sr, Ordering::Relaxed);
+                            SAVED_MAIN_B.store(sb, Ordering::Relaxed);
+                        } else if GetWindowRect(ui, &mut wr).is_ok() && (wr.right - wr.left) > 300 {
+                            SAVED_MAIN_L.store(wr.left, Ordering::Relaxed);
+                            SAVED_MAIN_T.store(wr.top, Ordering::Relaxed);
+                            SAVED_MAIN_R.store(wr.right, Ordering::Relaxed);
+                            SAVED_MAIN_B.store(wr.bottom, Ordering::Relaxed);
+                        }
+                    } else if GetWindowRect(ui, &mut wr).is_ok() && (wr.right - wr.left) > 300 {
                         SAVED_MAIN_L.store(wr.left, Ordering::Relaxed);
                         SAVED_MAIN_T.store(wr.top, Ordering::Relaxed);
                         SAVED_MAIN_R.store(wr.right, Ordering::Relaxed);
@@ -339,8 +359,8 @@ impl DualLayerHdrHost {
                 } else {
                     let mut wr = RECT::default();
                     if GetWindowRect(ui, &mut wr).is_ok() {
-                        // When expanding lyrics or playlist dock while snapped near a screen edge,
-                        // smoothly nudge the window back into the monitor work area so the dock never opens off-screen.
+                        // When expanding lyrics/playlist near a screen edge OR after dragging across
+                        // different-DPI monitors, sync outer dimensions and keep active docks on-screen.
                         let (il, it, ir, ib) = vis_insets;
                         let vis_cx = ((wr.left + il) + (wr.right - ir)) / 2;
                         let vis_cy = ((wr.top + it) + (wr.bottom - ib)) / 2;
@@ -356,14 +376,16 @@ impl DualLayerHdrHost {
                             vis_insets,
                             0,
                         );
-                        if clamped_l != wr.left || clamped_t != wr.top {
+                        let size_changed =
+                            (wr.right - wr.left) != total_w || (wr.bottom - wr.top) != total_h;
+                        if clamped_l != wr.left || clamped_t != wr.top || size_changed {
                             window_anim::schedule_outer_rect_resize(
                                 self.ui_hwnd,
                                 clamped_l,
                                 clamped_t,
                                 total_w,
                                 total_h,
-                                140,
+                                if size_changed { 0 } else { 140 },
                             );
                         }
                     }
@@ -423,10 +445,30 @@ impl DualLayerHdrHost {
                 let t = SAVED_MAIN_T.load(Ordering::Relaxed);
                 let r = SAVED_MAIN_R.load(Ordering::Relaxed);
                 let b = SAVED_MAIN_B.load(Ordering::Relaxed);
+                let restore_max = SAVED_MAIN_MAXIMIZED.swap(false, Ordering::AcqRel);
                 if r - l >= 480 && b - t >= 270 {
-                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, l, t, r - l, b - t, 0);
+                    // Always clamp against the live nearest monitor work area so unplugging a secondary
+                    // monitor while in Mini Mode never restores the main window off-screen.
+                    let work = query_work_area_at((l + r) / 2, (t + b) / 2);
+                    let w = (r - l).min(work.width()).max(480);
+                    let h = (b - t).min(work.height()).max(270);
+                    let (cl, ct) = clamp_outer_origin_for_visible_insets(
+                        RectPx {
+                            left: l,
+                            top: t,
+                            right: l + w,
+                            bottom: t + h,
+                        },
+                        work,
+                        (0, 0, 0, 0),
+                        0,
+                    );
+                    window_anim::schedule_outer_rect_resize(self.ui_hwnd, cl, ct, w, h, 0);
                 } else {
                     self.resize_client_centered(1152, 648, false);
+                }
+                if restore_max {
+                    self.toggle_maximize();
                 }
             }
         }
