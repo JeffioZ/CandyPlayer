@@ -488,6 +488,14 @@ fn regression_overhaul_core_edge_cases() {
     .unwrap();
     let entries = import_playlist_file(&xspf).unwrap();
     assert_eq!(entries.len(), 1);
+    #[cfg(windows)]
+    assert!(
+        entries[0].path_or_url.ends_with(":/media/Tom & Jerry.mkv")
+            || entries[0].path_or_url == "/media/Tom & Jerry.mkv",
+        "unexpected decoded XSPF path on Windows: {}",
+        entries[0].path_or_url
+    );
+    #[cfg(not(windows))]
     assert_eq!(entries[0].path_or_url, "/media/Tom & Jerry.mkv");
     assert_eq!(entries[0].title.as_deref(), Some("Tom & Jerry"));
 
