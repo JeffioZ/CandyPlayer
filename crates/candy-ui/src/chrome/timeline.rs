@@ -26,7 +26,7 @@ fn compute_rail_ratio(
     let win_w = f32::from(win.viewport_size().width).max(320.0);
     let capsule_w = (win_w - 36.0).min(800.0);
     let capsule_left = (win_w - capsule_w) * 0.5;
-    let right_reserved = if win_w >= 640.0 { 88.0 } else { 14.0 };
+    let right_reserved = if win_w >= 420.0 { 88.0 } else { 14.0 };
     let rail_left = capsule_left + 82.0;
     let rail_w = (capsule_w - 82.0 - right_reserved).max(80.0);
     crate::components::slider::clamp_unit_f32((mouse_x - rail_left) / rail_w)
@@ -390,7 +390,7 @@ pub fn render_timeline_row(
         )
         .child(rail);
 
-    if win_width >= 640.0 {
+    if win_width >= 420.0 {
         let mut dur_el = div()
             .id("timeline-duration-toggle")
             .w(px(64.0))

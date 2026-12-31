@@ -607,6 +607,46 @@ fn regression_overhaul_ui_edge_cases() {
     assert_eq!(auto_batches[0].items.len(), 2);
     assert!(ctrl.queued_folder_imports.is_empty());
 
+    // 7. Pure-Audio stage layout stays strictly inside [top_inset, win_h - bottom_inset] safe area
+    //    across all window sizes from 480x270 mini corner window up to 4K, with or without lyrics.
+    for (w, h) in [
+        (480.0_f32, 270.0_f32),
+        (520.0, 292.0),
+        (600.0, 340.0),
+        (640.0, 360.0),
+        (730.0, 410.0),
+        (960.0, 540.0),
+        (1280.0, 720.0),
+        (2560.0, 1440.0),
+    ] {
+        for has_lyrics in [false, true] {
+            for audio_only in [false, true] {
+                let lay = candy_ui::audio_view::album_stage::compute_audio_stage_layout(
+                    w, h, has_lyrics, audio_only,
+                );
+                assert!(
+                    lay.top_inset >= 44.0,
+                    "top_inset must clear 40px titlebar at {w}x{h}"
+                );
+                assert!(
+                    lay.bottom_inset >= 90.0,
+                    "bottom_inset must clear 84px floating control capsule at {w}x{h}"
+                );
+                assert!(
+                    lay.est_content_h <= lay.safe_h + 0.5,
+                    "audio stage content ({}) must fit inside safe_h ({}) at {w}x{h} (lyrics={has_lyrics}, audio_only={audio_only})",
+                    lay.est_content_h,
+                    lay.safe_h
+                );
+            }
+        }
+    }
+    let compact = candy_ui::audio_view::album_stage::compute_audio_stage_layout(520.0, 292.0, false, false);
+    assert!(compact.compact_horizontal, "short window without lyrics should use compact horizontal Hero layout");
+    let desktop = candy_ui::audio_view::album_stage::compute_audio_stage_layout(1280.0, 720.0, false, false);
+    assert!(!desktop.compact_horizontal, "desktop window should preserve centered vertical Hero layout");
+    assert!(desktop.cover_px >= 240.0);
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
