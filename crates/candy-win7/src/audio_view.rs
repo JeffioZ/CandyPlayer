@@ -488,7 +488,11 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                         ui.allocate_exact_size(Vec2::splat(34.0), Sense::click_and_drag());
                     if thumb_resp.double_clicked() {
                         do_restore = true;
-                    } else if thumb_resp.drag_started_by(egui::PointerButton::Primary) {
+                    } else if crate::components::widgets::should_start_window_drag(
+                        ctx,
+                        &thumb_resp,
+                        false,
+                    ) {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
                     if let Some(tex) = &state.cover_tex {
@@ -541,7 +545,11 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                         ui.allocate_exact_size(Vec2::new(title_w, 34.0), Sense::click_and_drag());
                     if title_resp.double_clicked() {
                         do_restore = true;
-                    } else if title_resp.drag_started_by(egui::PointerButton::Primary) {
+                    } else if crate::components::widgets::should_start_window_drag(
+                        ctx,
+                        &title_resp,
+                        false,
+                    ) {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
                     ui.painter().with_clip_rect(title_rect).text(

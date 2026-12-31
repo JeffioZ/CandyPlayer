@@ -346,7 +346,15 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     && !is_audio
                                     && state.telemetry.sub_tracks.len() >= 2
                                 {
-                                    Some(state.telemetry.sub_tracks.len().to_string())
+                                    match state.telemetry.active_sub_id {
+                                        Some(sid) => state
+                                            .telemetry
+                                            .sub_tracks
+                                            .iter()
+                                            .find(|t| t.id == sid)
+                                            .map(|t| t.short_tag.clone()),
+                                        None => Some(state.i18n.tr("opt_off").to_string()),
+                                    }
                                 } else {
                                     None
                                 };
@@ -376,7 +384,13 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     && is_wide
                                     && state.telemetry.audio_tracks.len() >= 2
                                 {
-                                    Some(state.telemetry.audio_tracks.len().to_string())
+                                    state
+                                        .telemetry
+                                        .audio_tracks
+                                        .iter()
+                                        .find(|t| Some(t.id) == state.telemetry.active_audio_id)
+                                        .or_else(|| state.telemetry.audio_tracks.first())
+                                        .map(|t| t.short_tag.clone())
                                 } else {
                                     None
                                 };

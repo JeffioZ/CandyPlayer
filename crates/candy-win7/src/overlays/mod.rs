@@ -14,8 +14,8 @@ pub mod settings_modal;
 
 use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect};
 use crate::components::widgets::{
-    ButtonTone, menu_item_row, menu_item_row_ex, menu_separator, modal_footer_bar, pill_group,
-    primary_button, secondary_button, show_modal_dialog,
+    ButtonTone, menu_item_row, menu_item_row_ex, menu_separator, modal_footer_bar, primary_button,
+    secondary_button, show_modal_dialog,
 };
 use crate::state::{
     ActivePopover, ContextMenuKind, PlayerState, PlaylistSource, StageMode, ToastKind,
@@ -1236,16 +1236,21 @@ fn render_context_menu(
                                         close_menu = true;
                                     }
                                     menu_separator(ui, tokens);
-                                    // GPUI inline Window Size preset chip row (`0.5x | 1.0x | 1.5x | 2.0x`)
+                                    // GPUI inline Window Size preset chip row (`0.5x | 1.0x | 1.5x | 2.0x`), disabled on Empty/Mini
+                                    let scale_disabled = is_empty || state.mini_mode;
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(ui.available_width(), 30.0),
                                         Layout::right_to_left(Align::Center),
                                         |ui| {
                                             let presets = ["0.5x", "1.0x", "1.5x", "2.0x"];
-                                            if let Some(p) = pill_group(
+                                            let active_preset = (!scale_disabled)
+                                                .then_some(state.ui.window_scale_preset)
+                                                .flatten();
+                                            if let Some(p) = crate::components::widgets::pill_group_ex(
                                                 ui,
                                                 &presets,
-                                                state.ui.window_scale_preset,
+                                                active_preset,
+                                                scale_disabled,
                                                 tokens,
                                             ) {
                                                 state.apply_window_scale_preset(ctx, p);
@@ -1258,7 +1263,11 @@ fn render_context_menu(
                                                     ui.label(
                                                         egui::RichText::new(&win_size_lbl)
                                                             .size(FONT_XS)
-                                                            .color(tokens.fg_muted),
+                                                            .color(if scale_disabled {
+                                                                tokens.fg_muted.gamma_multiply(0.35)
+                                                            } else {
+                                                                tokens.fg_muted
+                                                            }),
                                                     );
                                                 },
                                             );

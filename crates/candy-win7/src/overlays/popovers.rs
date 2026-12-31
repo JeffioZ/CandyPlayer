@@ -956,6 +956,21 @@ fn render_subtitle_popover(
             state.open_external_subtitle_dialog(ctx);
         }
     } else {
+        let active_sub_kind = state
+            .telemetry
+            .active_sub_id
+            .and_then(|sid| {
+                state
+                    .telemetry
+                    .sub_tracks
+                    .iter()
+                    .find(|t| t.id == sid)
+                    .and_then(|t| t.sub_kind)
+            })
+            .unwrap_or(candy_core::state::SubtitleTrackKind::SrtOrVtt);
+        let caps = candy_core::subtitle::font_stack::capabilities_for_track(active_sub_kind);
+        let can_style = caps.can_edit_font_and_color;
+
         ScrollArea::vertical()
             .id_salt("sub_tune_scroll")
             .min_scrolled_height(body_h)
@@ -964,6 +979,23 @@ fn render_subtitle_popover(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
+
+                if let Some(notice) = caps.notice_zh {
+                    Frame::new()
+                        .fill(tokens.accent_hdr_bg)
+                        .stroke(Stroke::new(1.0, tokens.accent_hdr_border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(notice)
+                                    .size(FONT_XS)
+                                    .color(tokens.fg_secondary),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
 
                 let lbl_font = state.i18n.tr("sub_font").to_string();
                 let f_auto = state.i18n.tr("sub_font_auto").to_string();
@@ -975,8 +1007,8 @@ fn render_subtitle_popover(
                     .iter()
                     .position(|k| *k == state.settings.av.subtitle_font_preset.as_str())
                     .unwrap_or(0);
-                popover_divider_row(ui, &lbl_font, false, tokens, |ui| {
-                    if let Some(i) = pill_group(
+                popover_divider_row_ex(ui, &lbl_font, !can_style, false, tokens, |ui| {
+                    if let Some(i) = pill_group_ex(
                         ui,
                         &[
                             f_auto.as_str(),
@@ -986,6 +1018,7 @@ fn render_subtitle_popover(
                             f_mono.as_str(),
                         ],
                         Some(font_idx),
+                        !can_style,
                         tokens,
                     ) {
                         state.settings.av.subtitle_font_preset = SUB_FONT_KEYS[i].to_string();
@@ -994,17 +1027,31 @@ fn render_subtitle_popover(
                 });
 
                 let lbl_sz = state.i18n.tr("sub_size").to_string();
-                popover_divider_row(ui, &lbl_sz, false, tokens, |ui| {
+                popover_divider_row_ex(ui, &lbl_sz, !can_style, false, tokens, |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let sz_px = (state.sub_scale * 20.0).round() as i32;
                     ui.label(
                         egui::RichText::new(format!("{sz_px}px"))
                             .size(FONT_XS)
                             .monospace()
-                            .color(tokens.fg_secondary),
+                            .color(if can_style {
+                                tokens.fg_secondary
+                            } else {
+                                tokens.fg_secondary.gamma_multiply(0.42)
+                            }),
                     );
                     let mut sz = (state.sub_scale * 20.0) as f32;
-                    if clickable_slider_bar(ui, &mut sz, 14.0, 32.0, 1.0, false, 150.0, tokens) {
+                    if crate::components::widgets::clickable_slider_bar_ex(
+                        ui,
+                        &mut sz,
+                        14.0,
+                        32.0,
+                        1.0,
+                        false,
+                        !can_style,
+                        150.0,
+                        tokens,
+                    ) {
                         state.sub_scale = f64::from(sz) / 20.0;
                         let mpv_sz = (f64::from(sz) * 1.9).round();
                         let _ = state
@@ -1015,7 +1062,7 @@ fn render_subtitle_popover(
                 });
 
                 let lbl_col = state.i18n.tr("sub_color").to_string();
-                popover_divider_row(ui, &lbl_col, false, tokens, |ui| {
+                popover_divider_row_ex(ui, &lbl_col, !can_style, false, tokens, |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let swatches: &[(&str, Color32)] = &[
                         ("#FFFFFF", Color32::WHITE),
@@ -1024,22 +1071,28 @@ fn render_subtitle_popover(
                         ("#A8F0C6", Color32::from_rgb(0xA8, 0xF0, 0xC6)),
                         ("#FFB4C8", Color32::from_rgb(0xFF, 0xB4, 0xC8)),
                     ];
+                    let alpha = if can_style { 1.0 } else { 0.38 };
                     for &(hex, col) in swatches.iter().rev() {
                         let active = state
                             .settings
                             .av
                             .subtitle_color_hex
                             .eq_ignore_ascii_case(hex);
-                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                        ui.painter().circle_filled(r.center(), 8.0, col);
+                        let sense = if can_style { Sense::click() } else { Sense::hover() };
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), sense);
+                        ui.painter()
+                            .circle_filled(r.center(), 8.0, col.gamma_multiply(alpha));
                         if active {
-                            ui.painter()
-                                .circle_stroke(r.center(), 9.5, Stroke::new(1.5, tokens.accent_primary));
+                            ui.painter().circle_stroke(
+                                r.center(),
+                                9.5,
+                                Stroke::new(1.5, tokens.accent_primary.gamma_multiply(alpha)),
+                            );
                         }
-                        if resp.hovered() {
+                        if can_style && resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        if resp.clicked() {
+                        if can_style && resp.clicked() {
                             state.settings.av.subtitle_color_hex = hex.to_string();
                             let _ = state.engine.set_property_str("sub-color", hex);
                             state.save_settings();
@@ -1048,9 +1101,14 @@ fn render_subtitle_popover(
                 });
 
                 let lbl_out = state.i18n.tr("sub_outline").to_string();
-                popover_divider_row(ui, &lbl_out, false, tokens, |ui| {
-                    if toggle_switch_ex(ui, &mut state.settings.av.subtitle_stroke, false, tokens)
-                        .clicked()
+                popover_divider_row_ex(ui, &lbl_out, !can_style, false, tokens, |ui| {
+                    if toggle_switch_ex(
+                        ui,
+                        &mut state.settings.av.subtitle_stroke,
+                        !can_style,
+                        tokens,
+                    )
+                    .clicked()
                     {
                         let _ = state.engine.set_property_str(
                             "sub-border-size",
@@ -1061,11 +1119,12 @@ fn render_subtitle_popover(
                 });
 
                 let lbl_ass = state.i18n.tr("sub_override_ass").to_string();
-                popover_divider_row(ui, &lbl_ass, false, tokens, |ui| {
+                let ass_disabled = !caps.can_toggle_ass_override;
+                popover_divider_row_ex(ui, &lbl_ass, ass_disabled, false, tokens, |ui| {
                     if toggle_switch_ex(
                         ui,
                         &mut state.settings.av.ass_override_default,
-                        false,
+                        ass_disabled,
                         tokens,
                     )
                     .clicked()

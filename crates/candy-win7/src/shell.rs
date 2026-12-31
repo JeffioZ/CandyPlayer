@@ -505,6 +505,12 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
                         host.toggle_maximize();
                     }
                 }
+                #[cfg(target_family = "windows")]
+                ViewportCommand::StartDrag if rt.hdr_host.is_some() => {
+                    if let Some(host) = &rt.hdr_host {
+                        host.begin_synchronized_drag();
+                    }
+                }
                 other => forward_cmds.push(other.clone()),
             }
         }

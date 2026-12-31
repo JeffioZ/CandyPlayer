@@ -565,19 +565,80 @@ impl CandyWin7App {
             });
         }
 
-        let sense = ui.interact(rect, Id::unique("candy_video_canvas_click"), Sense::click());
+        let sense = ui.interact(
+            rect,
+            Id::unique("candy_video_canvas_click"),
+            Sense::click_and_drag(),
+        );
+        let left_act = if self.state.settings.playback.click_canvas_to_pause {
+            candy_core::config::settings::MouseClickAction::TogglePlayPause
+        } else {
+            self.state.settings.playback.mouse_left_click
+        };
         if sense.secondary_clicked()
             && let Some(pos) = sense.interact_pointer_pos()
         {
             self.state.ui.context_menu = Some(crate::state::ContextMenuKind::Canvas { pos });
+        } else if sense.middle_clicked() {
+            let act = self.state.settings.playback.mouse_middle_click;
+            self.execute_mouse_action(act, ui.ctx());
         } else if sense.double_clicked() {
-            self.state.toggle_fullscreen(ui.ctx());
+            let act = self.state.settings.playback.mouse_left_double_click;
+            self.execute_mouse_action(act, ui.ctx());
+        } else if left_act == candy_core::config::settings::MouseClickAction::DragWindow
+            && crate::components::widgets::should_start_window_drag(
+                ui.ctx(),
+                &sense,
+                self.state.is_fullscreen,
+            )
+        {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         } else if sense.clicked() {
-            if self.state.active_popover.is_some() {
+            if self.state.active_popover.is_some() || self.state.ui.context_menu.is_some() {
                 self.state.active_popover = None;
-            } else {
-                self.state.toggle_play_pause();
+                self.state.ui.context_menu = None;
+            } else if left_act != candy_core::config::settings::MouseClickAction::DragWindow {
+                self.execute_mouse_action(left_act, ui.ctx());
             }
+        }
+        if sense.hovered()
+            && self.state.active_popover.is_none()
+            && self.state.ui.context_menu.is_none()
+            && !self.any_modal_open()
+        {
+            let sy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            if sy.abs() > 1.0 {
+                match self.state.settings.playback.mouse_wheel {
+                    candy_core::config::settings::MouseWheelAction::Volume => {
+                        let delta = if sy > 0.0 { 5i32 } else { -5i32 };
+                        let next = (i32::from(self.state.volume) + delta).clamp(0, 500) as u16;
+                        self.state.set_volume(next);
+                    }
+                    candy_core::config::settings::MouseWheelAction::Seek => {
+                        let step = if sy > 0.0 {
+                            f64::from(self.state.settings.playback.seek_forward_secs)
+                        } else {
+                            -f64::from(self.state.settings.playback.seek_backward_secs)
+                        };
+                        self.state.seek_relative(step);
+                    }
+                    candy_core::config::settings::MouseWheelAction::None => {}
+                }
+            }
+        }
+    }
+
+    fn execute_mouse_action(
+        &mut self,
+        act: candy_core::config::settings::MouseClickAction,
+        ctx: &egui::Context,
+    ) {
+        use candy_core::config::settings::MouseClickAction;
+        match act {
+            MouseClickAction::TogglePlayPause => self.state.toggle_play_pause(),
+            MouseClickAction::ToggleFullscreen => self.state.toggle_fullscreen(ctx),
+            MouseClickAction::ToggleMute => self.state.toggle_mute(),
+            MouseClickAction::DragWindow | MouseClickAction::None => {}
         }
     }
 
@@ -619,9 +680,11 @@ impl CandyWin7App {
                     } else if bg_sense.double_clicked() && !self.state.is_fullscreen {
                         self.state.is_maximized = !self.state.is_maximized;
                         ctx.send_viewport_cmd(ViewportCommand::Maximized(self.state.is_maximized));
-                    } else if bg_sense.drag_started_by(egui::PointerButton::Primary)
-                        && !self.state.is_fullscreen
-                    {
+                    } else if crate::components::widgets::should_start_window_drag(
+                        &ctx,
+                        &bg_sense,
+                        self.state.is_fullscreen,
+                    ) {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     } else if bg_sense.clicked() {
                         self.state.active_popover = None;
@@ -641,9 +704,11 @@ impl CandyWin7App {
                             Some(crate::state::ContextMenuKind::Canvas { pos });
                     } else if bg_sense.double_clicked() {
                         self.state.toggle_fullscreen(&ctx);
-                    } else if bg_sense.drag_started_by(egui::PointerButton::Primary)
-                        && !self.state.is_fullscreen
-                    {
+                    } else if crate::components::widgets::should_start_window_drag(
+                        &ctx,
+                        &bg_sense,
+                        self.state.is_fullscreen,
+                    ) {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     } else if bg_sense.clicked()
                         && (self.state.active_popover.is_some()

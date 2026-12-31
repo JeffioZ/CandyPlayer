@@ -705,9 +705,31 @@ pub fn clickable_slider_bar(
     width: f32,
     tokens: &ThemeTokens,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(48.0), 20.0), Sense::click_and_drag());
+    clickable_slider_bar_ex(ui, value, min, max, step, amber, false, width, tokens)
+}
+
+/// Slider bar with optional `disabled` state matching GPUI `clickable_slider_bar_disabled`.
+#[allow(clippy::too_many_arguments)]
+pub fn clickable_slider_bar_ex(
+    ui: &mut Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    amber: bool,
+    disabled: bool,
+    width: f32,
+    tokens: &ThemeTokens,
+) -> bool {
+    let sense = if disabled {
+        Sense::hover()
+    } else {
+        Sense::click_and_drag()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(48.0), 20.0), sense);
     let mut changed = false;
-    if (resp.clicked() || resp.dragged())
+    if !disabled
+        && (resp.clicked() || resp.dragged())
         && let Some(pos) = resp.interact_pointer_pos()
     {
         let usable = (rect.width() - 12.0).max(1.0);
@@ -723,32 +745,73 @@ pub fn clickable_slider_bar(
         }
     }
 
+    let alpha = if disabled { 0.38 } else { 1.0 };
     let frac = ((*value - min) / (max - min).max(1e-5)).clamp(0.0, 1.0);
     let track_rect = Rect::from_min_max(
         Pos2::new(rect.left() + 6.0, rect.center().y - 2.0),
         Pos2::new(rect.right() - 6.0, rect.center().y + 2.0),
     );
-    ui.painter()
-        .rect_filled(track_rect, CornerRadius::same(RADIUS_PILL), tokens.slider_track);
+    ui.painter().rect_filled(
+        track_rect,
+        CornerRadius::same(RADIUS_PILL),
+        tokens.slider_track.gamma_multiply(alpha),
+    );
 
     let thumb_x = track_rect.left() + track_rect.width() * frac;
     let fill_color = if amber {
         tokens.accent_hdr
     } else {
         tokens.accent_primary
-    };
+    }
+    .gamma_multiply(alpha);
     let fill_rect = Rect::from_min_max(track_rect.min, Pos2::new(thumb_x, track_rect.max.y));
     ui.painter()
         .rect_filled(fill_rect, CornerRadius::same(RADIUS_PILL), fill_color);
 
     let thumb_center = Pos2::new(thumb_x, rect.center().y);
     ui.painter().circle_filled(thumb_center, 6.0, fill_color);
-    ui.painter()
-        .circle_stroke(thumb_center, 6.0, Stroke::new(1.0, tokens.border_osd));
-    if resp.hovered() || resp.dragged() {
+    ui.painter().circle_stroke(
+        thumb_center,
+        6.0,
+        Stroke::new(1.0, tokens.border_osd.gamma_multiply(alpha)),
+    );
+    if !disabled && (resp.hovered() || resp.dragged()) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     changed
+}
+
+/// GPUI 1:1 `4px` drag-threshold guard so native OS `StartDrag` never swallows single-click or double-click.
+pub fn should_start_window_drag(
+    ctx: &egui::Context,
+    resp: &egui::Response,
+    is_fullscreen: bool,
+) -> bool {
+    if is_fullscreen {
+        return false;
+    }
+    let latch_id = Id::unique(("candy_win_drag_latch", resp.id));
+    let primary_down = ctx.input(|i| i.pointer.primary_down());
+    if !primary_down {
+        ctx.data_mut(|d| d.insert_temp(latch_id, false));
+        return false;
+    }
+    let already_sent = ctx.data(|d| d.get_temp::<bool>(latch_id).unwrap_or(false));
+    if already_sent || !resp.dragged_by(egui::PointerButton::Primary) {
+        return false;
+    }
+    let moved_enough = ctx.input(|i| {
+        i.pointer
+            .press_origin()
+            .zip(i.pointer.interact_pos())
+            .is_some_and(|(o, p)| o.distance(p) >= 4.0)
+    });
+    if moved_enough {
+        ctx.data_mut(|d| d.insert_temp(latch_id, true));
+        true
+    } else {
+        false
+    }
 }
 
 /// Exact GPUI `tune_slider_row_with_reset` (`h: 24, gap: 10`: `w: 68` clipped label + flex slider + clickable `44×20` borderless amber reset readout).

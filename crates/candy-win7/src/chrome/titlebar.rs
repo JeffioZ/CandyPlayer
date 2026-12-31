@@ -91,16 +91,18 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 tokens.fg_primary,
                             );
                         }
-                        if drag_resp.clicked() {
-                            state.active_popover = None;
-                            state.ui.context_menu = None;
-                        } else if drag_resp.double_clicked() && !state.is_fullscreen {
+                        if drag_resp.double_clicked() && !state.is_fullscreen {
                             state.is_maximized = !state.is_maximized;
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(state.is_maximized));
-                        } else if drag_resp.drag_started_by(egui::PointerButton::Primary)
-                            && !state.is_fullscreen
-                        {
+                        } else if crate::components::widgets::should_start_window_drag(
+                            ctx,
+                            &drag_resp,
+                            state.is_fullscreen,
+                        ) {
                             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        } else if drag_resp.clicked() {
+                            state.active_popover = None;
+                            state.ui.context_menu = None;
                         }
 
                         // Right cluster (right-to-left)
