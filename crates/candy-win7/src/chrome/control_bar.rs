@@ -136,7 +136,11 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 is_empty,
                             );
                             if stop_r.hovered() {
-                                hover_tip = Some((stop_r.rect, state.i18n.tr("stop").to_string(), None));
+                                hover_tip = Some((
+                                    stop_r.rect,
+                                    state.i18n.tr("ctx_stop_playback").to_string(),
+                                    None,
+                                ));
                             }
                             if stop_r.clicked() {
                                 state.stop_playback();
@@ -208,7 +212,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 } else {
                                     state.i18n.tr("fullscreen")
                                 };
-                                hover_tip = Some((fs_r.rect, lbl.to_string(), Some("F11")));
+                                hover_tip = Some((fs_r.rect, lbl.to_string(), Some("Enter")));
                             }
                             if fs_r.clicked() {
                                 state.toggle_fullscreen(ctx);
@@ -226,7 +230,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 false,
                             );
                             if pl_r.hovered() {
-                                hover_tip = Some((pl_r.rect, state.i18n.tr("playlist").to_string(), Some("P")));
+                                hover_tip = Some((pl_r.rect, state.i18n.tr("playlist").to_string(), Some("L")));
                             }
                             if pl_r.clicked() {
                                 state.show_playlist = !state.show_playlist;
@@ -279,7 +283,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     false,
                                 );
                                 if sub_r.hovered() {
-                                    hover_tip = Some((sub_r.rect, sub_tip.to_string(), None));
+                                    hover_tip = Some((sub_r.rect, sub_tip.to_string(), Some("Alt+H")));
                                 }
                                 if sub_r.clicked() {
                                     if is_audio {
@@ -301,7 +305,11 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     false,
                                 );
                                 if aud_r.hovered() {
-                                    hover_tip = Some((aud_r.rect, state.i18n.tr("audio_tracks").to_string(), None));
+                                    hover_tip = Some((
+                                        aud_r.rect,
+                                        state.i18n.tr("audio_tracks").to_string(),
+                                        Some("Alt+A"),
+                                    ));
                                 }
                                 if aud_r.clicked() {
                                     state.toggle_popover(ActivePopover::Audio);
@@ -320,7 +328,11 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                         false,
                                     );
                                     if vid_r.hovered() {
-                                        hover_tip = Some((vid_r.rect, state.i18n.tr("video_tune").to_string(), None));
+                                        hover_tip = Some((
+                                            vid_r.rect,
+                                            state.i18n.tr("video_tune").to_string(),
+                                            Some("Q"),
+                                        ));
                                     }
                                     if vid_r.clicked() {
                                         state.toggle_popover(ActivePopover::Video);
@@ -364,7 +376,11 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 .interact(Sense::click());
                             if speed_resp.hovered() {
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                hover_tip = Some((speed_resp.rect, state.i18n.tr("tip_speed").to_string(), Some("[ / ]")));
+                                hover_tip = Some((
+                                    speed_resp.rect,
+                                    state.i18n.tr("tip_speed").to_string(),
+                                    Some("C / X"),
+                                ));
                             }
                             if speed_resp.clicked() {
                                 state.toggle_popover(ActivePopover::Speed);

@@ -387,37 +387,59 @@ pub fn kbd_badge(ui: &mut Ui, shortcut: &str, tokens: &ThemeTokens) {
 /// Exact GPUI rounded toggle switch (`38×22`, `1px border_glass` when off, `16×16` circular knob)
 /// with smooth `145ms ease_out_cubic` knob slide & track color blend (0 FPS at rest).
 pub fn toggle_switch(ui: &mut Ui, checked: &mut bool, tokens: &ThemeTokens) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
-    if resp.clicked() {
+    toggle_switch_ex(ui, checked, false, tokens)
+}
+
+/// Toggle switch with explicit `disabled` state matching GPUI `toggle_switch(..., disabled, ...)`.
+pub fn toggle_switch_ex(
+    ui: &mut Ui,
+    checked: &mut bool,
+    disabled: bool,
+    tokens: &ThemeTokens,
+) -> Response {
+    let sense = if disabled {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), sense);
+    if !disabled && resp.clicked() {
         *checked = !*checked;
     }
+    let effective_checked = *checked && !disabled;
     let t = ui.ctx().animate_bool_with_time_and_easing(
         resp.id,
-        *checked,
+        effective_checked,
         crate::components::motion::motion_secs(145.0),
         crate::components::motion::ease_out_cubic,
     );
-    let off_bg = if resp.hovered() {
+    let alpha_scale = if disabled { 0.48 } else { 1.0 };
+    let off_bg = if !disabled && resp.hovered() {
         tokens.switch_track_hover
     } else {
         tokens.switch_track
     };
-    let bg = crate::components::motion::lerp_color(off_bg, tokens.accent_primary, t);
+    let bg = crate::components::motion::lerp_color(off_bg, tokens.accent_primary, t)
+        .gamma_multiply(alpha_scale);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_PILL), bg);
     if t < 0.99 {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_PILL),
-            Stroke::new(1.0, tokens.border_glass.gamma_multiply(1.0 - t)),
+            Stroke::new(
+                1.0,
+                tokens.border_glass.gamma_multiply((1.0 - t) * alpha_scale),
+            ),
             egui::StrokeKind::Inside,
         );
     }
     let knob_x = (rect.left() + 11.0) + ((rect.right() - 11.0) - (rect.left() + 11.0)) * t;
-    let knob_color = crate::components::motion::lerp_color(tokens.fg_primary, tokens.fg_inverse, t);
+    let knob_color = crate::components::motion::lerp_color(tokens.fg_primary, tokens.fg_inverse, t)
+        .gamma_multiply(alpha_scale);
     ui.painter()
         .circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, knob_color);
-    if resp.hovered() {
+    if !disabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp

@@ -94,7 +94,7 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                             let close_r =
                                 window_caption_button(ui, &mut state.icons, IconKind::Close, true, &tokens);
                             if close_r.hovered() {
-                                hover_tip = Some((close_r.rect, state.i18n.tr("close").to_string(), None));
+                                hover_tip = Some((close_r.rect, "关闭".to_string(), Some("Alt+F4")));
                             }
                             if close_r.clicked() {
                                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -110,7 +110,7 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                             if max_r.hovered() {
                                 hover_tip = Some((
                                     max_r.rect,
-                                    if state.is_maximized { "还原" } else { "最大化" }.to_string(),
+                                    if state.is_maximized { "还原窗口" } else { "最大化" }.to_string(),
                                     None,
                                 ));
                             }
@@ -147,7 +147,11 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 false,
                             );
                             if set_r.hovered() {
-                                hover_tip = Some((set_r.rect, state.i18n.tr("settings").to_string(), None));
+                                hover_tip = Some((
+                                    set_r.rect,
+                                    state.i18n.tr("settings_title").to_string(),
+                                    Some("Ctrl+,"),
+                                ));
                             }
                             if set_r.clicked() {
                                 state.show_settings = !state.show_settings;
@@ -171,7 +175,7 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 } else {
                                     state.i18n.tr("pin_window")
                                 };
-                                hover_tip = Some((pin_r.rect, lbl.to_string(), None));
+                                hover_tip = Some((pin_r.rect, lbl.to_string(), Some("Ctrl+T")));
                             }
                             if pin_r.clicked() {
                                 state.toggle_pin(ctx);

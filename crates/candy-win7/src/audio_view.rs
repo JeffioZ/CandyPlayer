@@ -399,15 +399,23 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                         },
                     );
 
+                    let mut mini_tip: Option<(Rect, &'static str, Option<&'static str>)> = None;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if window_caption_button(ui, &mut state.icons, IconKind::Close, true, &tokens)
-                            .on_hover_text("关闭")
-                            .clicked()
-                        {
+                        let close_r = window_caption_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::Close,
+                            true,
+                            &tokens,
+                        );
+                        if close_r.hovered() {
+                            mini_tip = Some((close_r.rect, "关闭", Some("Alt+F4")));
+                        }
+                        if close_r.clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
-                        if icon_button(
+                        let exp_r = icon_button(
                             ui,
                             &mut state.icons,
                             IconKind::ExpandWindow,
@@ -416,13 +424,14 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                             &tokens,
                             false,
                             false,
-                        )
-                        .on_hover_text("还原主窗口 (Ctrl+M)")
-                        .clicked()
-                        {
+                        );
+                        if exp_r.hovered() {
+                            mini_tip = Some((exp_r.rect, "还原主窗口", Some("Ctrl+M")));
+                        }
+                        if exp_r.clicked() {
                             state.toggle_mini_mode(ctx);
                         }
-                        if icon_button(
+                        let pl_r = icon_button(
                             ui,
                             &mut state.icons,
                             IconKind::Playlist,
@@ -431,15 +440,19 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                             &tokens,
                             state.mini_show_playlist,
                             false,
-                        )
-                        .on_hover_text("展开 / 收起播放列表")
-                        .clicked()
-                        {
+                        );
+                        if pl_r.hovered() {
+                            mini_tip = Some((pl_r.rect, "展开 / 收起播放列表", None));
+                        }
+                        if pl_r.clicked() {
                             state.mini_show_playlist = !state.mini_show_playlist;
                             let h = if state.mini_show_playlist { 318.0 } else { 96.0 };
                             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(364.0, h)));
                         }
                     });
+                    if let Some((anchor, lbl, sc)) = mini_tip {
+                        crate::components::widgets::show_tooltip_pill(ctx, anchor, lbl, sc, &tokens);
+                    }
                 });
 
                 ui.add_space(2.0);
@@ -500,16 +513,23 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                                 format_timecode(dur, false)
                             )
                         };
-                        let clk = ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(clock_text)
-                                        .font(FontId::monospace(FONT_XS))
-                                        .color(tokens.fg_secondary),
-                                )
-                                .sense(Sense::click()),
+                        let clk = ui.add(
+                            egui::Label::new(
+                                RichText::new(clock_text)
+                                    .font(FontId::monospace(FONT_XS))
+                                    .color(tokens.fg_secondary),
                             )
-                            .on_hover_text("点击切换剩余时间显示");
+                            .sense(Sense::click()),
+                        );
+                        if clk.hovered() {
+                            crate::components::widgets::show_tooltip_pill(
+                                ctx,
+                                clk.rect,
+                                "点击切换剩余时间显示",
+                                None,
+                                &tokens,
+                            );
+                        }
                         if clk.clicked() {
                             state.mini_show_clock = !state.mini_show_clock;
                         }

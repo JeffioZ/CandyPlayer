@@ -258,8 +258,14 @@ pub struct OverlayUiState {
     pub hold_speed_active: Option<f64>,
     pub error_card: Option<(String, String, Option<String>)>,
     pub recording_hotkey_id: Option<String>,
+    pub hotkey_conflict_notice: Option<String>,
     pub factory_reset_confirm_until: Option<Instant>,
     pub assoc_expanded: [bool; 5],
+    pub after_play_action: candy_core::state::AfterPlayAction,
+    pub update_stage: candy_network::updater::UpdateStage,
+    pub update_check_rx: Option<std::sync::mpsc::Receiver<candy_network::updater::UpdateStage>>,
+    pub cached_gpu_count: Option<usize>,
+    pub cached_cache_bytes: Option<u64>,
     pub cached_clock_hhmm: String,
     pub last_clock_poll: Instant,
     pub last_lyric_active_idx: Option<usize>,
@@ -312,8 +318,16 @@ impl Default for OverlayUiState {
             hold_speed_active: None,
             error_card: None,
             recording_hotkey_id: None,
+            hotkey_conflict_notice: None,
             factory_reset_confirm_until: None,
             assoc_expanded: [true, false, false, false, false],
+            after_play_action: candy_core::state::AfterPlayAction::None,
+            update_stage: candy_network::updater::UpdateStage::Idle {
+                current_version: env!("CARGO_PKG_VERSION").to_string(),
+            },
+            update_check_rx: None,
+            cached_gpu_count: None,
+            cached_cache_bytes: None,
             cached_clock_hhmm: String::new(),
             last_clock_poll: Instant::now(),
             last_lyric_active_idx: None,
@@ -925,24 +939,6 @@ impl PlayerState {
         self.play_index(ctx, next);
     }
 
-    pub fn cycle_loop_mode(&mut self) {
-        self.loop_mode = match self.loop_mode {
-            LoopMode::LoopPlaylist => LoopMode::LoopSingle,
-            LoopMode::LoopSingle => LoopMode::Shuffle,
-            LoopMode::Shuffle => LoopMode::Sequential,
-            LoopMode::Sequential => LoopMode::PauseAfterCurrent,
-            LoopMode::PauseAfterCurrent => LoopMode::LoopPlaylist,
-        };
-        let label = match self.loop_mode {
-            LoopMode::LoopPlaylist => "列表循环",
-            LoopMode::LoopSingle => "单曲循环",
-            LoopMode::Shuffle => "随机播放",
-            LoopMode::Sequential => "顺序播放",
-            LoopMode::PauseAfterCurrent => "播完当前停止",
-        };
-        self.show_toast(format!("循环模式：{label}"));
-    }
-
     pub fn stop_playback(&mut self) {
         self.persist_current_position();
         let _ = self.engine.stop();
@@ -1297,7 +1293,101 @@ impl PlayerState {
         self.open_files_dialog(ctx);
     }
 
+    pub fn screenshot_dir_path(&self) -> PathBuf {
+        if let Some(custom) = &self.settings.playback.screenshot_dir
+            && !custom.as_os_str().is_empty()
+        {
+            return custom.clone();
+        }
+        self.data_dir.join("screenshots")
+    }
+
+    pub fn resolved_screenshot_dir(&self) -> PathBuf {
+        let dir = self.screenshot_dir_path();
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    pub fn pick_screenshot_dir(&mut self) {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_title("选择截图与 GIF 保存目录 — CandyPlayer")
+            .pick_folder()
+        {
+            self.settings.playback.screenshot_dir = Some(folder);
+            self.save_settings();
+            self.show_toast("已更新截图保存目录");
+        }
+    }
+
+    pub fn refresh_advanced_caches(&mut self) {
+        if self.ui.cached_gpu_count.is_none() {
+            let gpus = self.platform.enumerate_gpus();
+            self.ui.cached_gpu_count = Some(gpus.len().max(1));
+        }
+        let cache_dir = self.data_dir.join("cache");
+        self.ui.cached_cache_bytes = Some(dir_total_bytes(&cache_dir));
+    }
+
+    pub fn clear_local_cache(&mut self) {
+        let cache_dir = self.data_dir.join("cache");
+        if cache_dir.exists() {
+            let _ = std::fs::remove_dir_all(&cache_dir);
+            let _ = std::fs::create_dir_all(&cache_dir);
+        }
+        self.ui.cached_cache_bytes = Some(0);
+        self.show_toast("已清理本地缩略图与元数据缓存");
+    }
+
+    pub fn start_update_check(&mut self, ctx: &egui::Context) {
+        if matches!(
+            self.ui.update_stage,
+            candy_network::updater::UpdateStage::Checking { .. }
+        ) {
+            return;
+        }
+        let cur = env!("CARGO_PKG_VERSION").to_string();
+        self.ui.update_stage = candy_network::updater::UpdateStage::Checking {
+            current_version: cur.clone(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.ui.update_check_rx = Some(rx);
+        let ctx_clone = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("candy-update-check".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let res = candy_network::updater::check_updates_blocking(&cur);
+                let elapsed = started.elapsed();
+                let min_dur = std::time::Duration::from_millis(420);
+                if elapsed < min_dur {
+                    std::thread::sleep(min_dur - elapsed);
+                }
+                let _ = tx.send(res);
+                ctx_clone.request_repaint();
+            });
+    }
+
+    pub fn poll_update_check(&mut self) {
+        if let Some(rx) = &self.ui.update_check_rx {
+            match rx.try_recv() {
+                Ok(stage) => {
+                    self.ui.update_stage = stage;
+                    self.ui.update_check_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.ui.update_stage =
+                        candy_network::updater::UpdateStage::VerificationFailed {
+                            reason: "aborted".to_string(),
+                        };
+                    self.ui.update_check_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
     pub fn tick_playback(&mut self, ctx: &egui::Context, d3d11_hud_hidden: bool) {
+        self.poll_update_check();
         let now = Instant::now();
         let dt = (now - self.last_frame_instant).as_secs_f64().min(0.25);
         self.last_frame_instant = now;
@@ -1530,6 +1620,42 @@ pub fn entry_from_local_path(path: &Path, group: Option<&str>) -> Option<Playlis
         is_audio,
         badge: ext,
     })
+}
+
+fn dir_total_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            total = total.saturating_add(dir_total_bytes(&path));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// Exact GPUI `middle_elide_path`: keeps head + tail of long filesystem paths cleanly inside hints.
+pub fn middle_elide_path(path: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max_chars || max_chars < 8 {
+        return path.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let head = keep / 2;
+    let tail = keep - head;
+    let mut out = String::with_capacity(path.len());
+    for &c in &chars[..head] {
+        out.push(c);
+    }
+    out.push('…');
+    for &c in &chars[chars.len() - tail..] {
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]

@@ -35,12 +35,91 @@ impl I18nDict {
     }
 
     /// Format a localized template containing `{name}` placeholders.
-    #[allow(dead_code)]
     pub fn tr_fmt(&self, key: &str, args: &[(&str, &str)]) -> String {
         let mut out = self.tr(key).to_string();
         for (k, v) in args {
             out = out.replace(&format!("{{{k}}}"), v);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn extract_i18n_keys(src: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        for needle in ["i18n.tr(\"", "i18n.tr_fmt(\""] {
+            let mut rest = src;
+            while let Some(pos) = rest.find(needle) {
+                rest = &rest[pos + needle.len()..];
+                if let Some(end) = rest.find('"') {
+                    keys.push(rest[..end].to_string());
+                    rest = &rest[end + 1..];
+                }
+            }
+        }
+        keys
+    }
+
+    #[test]
+    fn every_used_i18n_key_exists_in_all_four_dictionaries() {
+        let dicts = [
+            ("zh-CN", I18nDict::load(UiLanguage::ZhCn)),
+            ("zh-TW", I18nDict::load(UiLanguage::ZhTw)),
+            ("en", I18nDict::load(UiLanguage::En)),
+            ("ja", I18nDict::load(UiLanguage::Ja)),
+        ];
+        for (name, dict) in &dicts {
+            assert!(
+                !dict.entries.is_empty(),
+                "i18n dictionary {name} failed to parse or is empty"
+            );
+        }
+
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        assert!(!files.is_empty());
+
+        let mut missing = Vec::new();
+        let mut checked = 0usize;
+        for file in files {
+            if file.ends_with("theme/loader.rs") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&file).expect("read source file");
+            for key in extract_i18n_keys(&content) {
+                checked += 1;
+                for (lang, dict) in &dicts {
+                    if !dict.entries.contains_key(&key) {
+                        missing.push(format!("{lang}: missing key `{key}` in {}", file.display()));
+                    }
+                }
+            }
+        }
+
+        assert!(checked > 20, "expected to scan >20 i18n keys, got {checked}");
+        assert!(
+            missing.is_empty(),
+            "Found missing i18n keys that would fall back to raw English keys:\n{}",
+            missing.join("\n")
+        );
     }
 }

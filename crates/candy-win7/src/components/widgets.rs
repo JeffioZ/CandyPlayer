@@ -942,20 +942,25 @@ pub fn settings_group(
     add_rows: impl FnOnce(&mut Ui),
 ) {
     ui.add_space(12.0);
-    ui.label(
-        egui::RichText::new(heading)
-            .size(FONT_XS)
-            .strong()
-            .color(tokens.fg_muted),
-    );
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(heading)
+                .size(FONT_XS)
+                .strong()
+                .color(tokens.fg_muted),
+        );
+    });
     ui.add_space(6.0);
+    let card_w = ui.available_width().max(120.0);
     Frame::new()
         .fill(tokens.pill_track)
         .stroke(Stroke::new(1.0, tokens.border_subtle))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_min_width(card_w);
+            ui.set_max_width(card_w);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             add_rows(ui);
         });
@@ -970,36 +975,132 @@ pub fn settings_row(
     tokens: &ThemeTokens,
     add_right: impl FnOnce(&mut Ui),
 ) {
-    let w = ui.available_width();
-    let row_h = if hint.is_some() { 54.0 } else { 42.0 };
-    let resp = Frame::new()
-        .inner_margin(Margin::symmetric(16, 7))
-        .show(ui, |ui| {
-            ui.set_width((w - 32.0).max(0.0));
-            ui.set_min_height(row_h - 14.0);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(label)
-                            .size(FONT_MD)
-                            .color(tokens.fg_primary),
-                    );
-                    if let Some(h) = hint {
-                        ui.label(
-                            egui::RichText::new(h)
-                                .size(FONT_XS)
-                                .color(tokens.fg_muted),
-                        );
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), add_right);
-            });
-        })
-        .response;
+    settings_row_ex(ui, label, label, hint, false, is_last, tokens, add_right);
+}
+
+/// Collision-free GPUI settings row supporting `dim_label_only` and multi-line wrapped hints.
+///
+/// Lays out `add_right` flush-right FIRST inside `Layout::right_to_left(Align::Center)`, then
+/// paints the wrapped left `label` + optional `hint` vertically centered in the exact remaining
+/// width `[left, right - right_w - 14px]` so controls are NEVER pushed off-screen or overlapped.
+#[allow(clippy::too_many_arguments)]
+pub fn settings_row_ex(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    hint: Option<&str>,
+    dim_label_only: bool,
+    is_last: bool,
+    tokens: &ThemeTokens,
+    add_right: impl FnOnce(&mut Ui),
+) {
+    let total_w = ui.available_width().max(200.0);
+    let inner_w = (total_w - 32.0).max(168.0);
+    let pad_y = if hint.is_some() { 8.0 } else { 7.0 };
+    let min_outer_h = if hint.is_some() { 54.0 } else { 42.0 };
+
+    let rw_id = ui.make_persistent_id(format!("candy_set_rw_{id_salt}"));
+    let est_right_w = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(rw_id))
+        .unwrap_or(140.0)
+        .clamp(38.0, (inner_w - 108.0).max(38.0));
+    let est_left_w = (inner_w - est_right_w - 14.0).max(100.0);
+
+    let label_color = if dim_label_only {
+        tokens.fg_muted
+    } else {
+        tokens.fg_primary
+    };
+    let label_galley = ui.painter().layout(
+        label.to_owned(),
+        FontId::proportional(FONT_MD),
+        label_color,
+        est_left_w,
+    );
+    let hint_galley = hint.map(|h| {
+        ui.painter().layout(
+            h.to_owned(),
+            FontId::proportional(FONT_XS),
+            tokens.fg_muted,
+            est_left_w,
+        )
+    });
+    let text_h = label_galley.size().y
+        + hint_galley
+            .as_ref()
+            .map_or(0.0, |g| 2.5 + g.size().y);
+    let inner_h = text_h.max(30.0).max(min_outer_h - pad_y * 2.0);
+    let outer_h = (inner_h + pad_y * 2.0).ceil();
+
+    let (outer_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, outer_h), Sense::hover());
+    let inner_rect = Rect::from_min_max(
+        Pos2::new(outer_rect.left() + 16.0, outer_rect.top() + pad_y),
+        Pos2::new(outer_rect.right() - 16.0, outer_rect.bottom() - pad_y),
+    );
+
+    // 1. Render right-side control(s) flush-right first so their exact width is known immediately.
+    let right_scope = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(Layout::right_to_left(Align::Center)),
+        add_right,
+    );
+    let actual_right_w = right_scope.response.rect.width().max(0.0);
+
+    if (actual_right_w - est_right_w).abs() > 1.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(rw_id, actual_right_w));
+        ui.ctx().request_repaint();
+    }
+
+    // 2. Paint left label + optional hint strictly inside the remaining left column.
+    let actual_left_w = (inner_w - actual_right_w - 14.0).max(60.0);
+    let (final_label, final_hint) = if (actual_left_w - est_left_w).abs() > 2.0 {
+        (
+            ui.painter().layout(
+                label.to_owned(),
+                FontId::proportional(FONT_MD),
+                label_color,
+                actual_left_w,
+            ),
+            hint.map(|h| {
+                ui.painter().layout(
+                    h.to_owned(),
+                    FontId::proportional(FONT_XS),
+                    tokens.fg_muted,
+                    actual_left_w,
+                )
+            }),
+        )
+    } else {
+        (label_galley, hint_galley)
+    };
+
+    let final_text_h = final_label.size().y
+        + final_hint
+            .as_ref()
+            .map_or(0.0, |g| 2.5 + g.size().y);
+    let text_top = (outer_rect.center().y - final_text_h * 0.5).round();
+    let clip_rect = Rect::from_min_max(
+        Pos2::new(inner_rect.left(), outer_rect.top()),
+        Pos2::new(inner_rect.left() + actual_left_w, outer_rect.bottom()),
+    );
+    let painter = ui.painter().with_clip_rect(clip_rect);
+    let label_h = final_label.size().y;
+    painter.galley(Pos2::new(inner_rect.left(), text_top), final_label, label_color);
+    if let Some(hg) = final_hint {
+        painter.galley(
+            Pos2::new(inner_rect.left(), text_top + label_h + 2.5),
+            hg,
+            tokens.fg_muted,
+        );
+    }
+
+    // 3. Full-width GPUI row divider (`1px tokens.border_subtle`), omitted on last row.
     if !is_last {
-        let y = resp.rect.bottom();
+        let y = outer_rect.bottom() - 0.5;
         ui.painter().line_segment(
-            [Pos2::new(resp.rect.left() + 16.0, y), Pos2::new(resp.rect.right() - 16.0, y)],
+            [Pos2::new(outer_rect.left(), y), Pos2::new(outer_rect.right(), y)],
             Stroke::new(1.0, tokens.border_subtle),
         );
     }

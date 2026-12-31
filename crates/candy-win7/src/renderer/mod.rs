@@ -17,6 +17,7 @@ pub enum RendererKind {
 }
 
 impl RendererKind {
+    #[allow(dead_code)]
     pub fn display_name(self) -> &'static str {
         match self {
             Self::D3d11Dcomp => "D3D11 + DirectComposition (Win10/11 10-bit HDR 直通)",

@@ -238,7 +238,7 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let lbl_folder = state.i18n.tr("open_folder").to_string();
                         let lbl_url = state.i18n.tr("open_url_nas").to_string();
-                        let lbl_disc = state.i18n.tr("open_disc_bd").to_string();
+                        let lbl_disc = state.i18n.tr("open_disc").to_string();
                         if crate::components::widgets::menu_item_row(
                             ui,
                             &mut state.icons,

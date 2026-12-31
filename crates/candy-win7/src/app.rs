@@ -373,8 +373,17 @@ impl CandyWin7App {
             return;
         }
 
+        let alt = ctx.input(|i| i.modifiers.alt);
         if ctx.input(|i| i.key_pressed(Key::Z)) && ctrl {
             self.state.undo_playlist_delete(ctx);
+        }
+        if ctx.input(|i| i.key_pressed(Key::Comma)) && ctrl {
+            self.state.show_settings = !self.state.show_settings;
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::T)) && ctrl {
+            self.state.toggle_pin(ctx);
+            return;
         }
         if ctx.input(|i| i.key_pressed(Key::Space)) {
             if self.state.current_index.is_none() {
@@ -403,13 +412,19 @@ impl CandyWin7App {
         if ctx.input(|i| i.key_pressed(Key::PageDown)) {
             self.state.step_playlist(ctx, 1);
         }
-        if ctx.input(|i| i.key_pressed(Key::OpenBracket)) {
-            self.state.set_speed(self.state.speed - 0.25);
+        if ctx.input(|i| i.key_pressed(Key::OpenBracket))
+            || (!ctrl && !alt && ctx.input(|i| i.key_pressed(Key::X)))
+        {
+            self.state.set_speed(self.state.speed - 0.1);
         }
-        if ctx.input(|i| i.key_pressed(Key::CloseBracket)) {
-            self.state.set_speed(self.state.speed + 0.25);
+        if ctx.input(|i| i.key_pressed(Key::CloseBracket))
+            || (!ctrl && !alt && ctx.input(|i| i.key_pressed(Key::C)))
+        {
+            self.state.set_speed(self.state.speed + 0.1);
         }
-        if ctx.input(|i| i.key_pressed(Key::Backspace)) {
+        if ctx.input(|i| i.key_pressed(Key::Backspace))
+            || (!ctrl && !alt && ctx.input(|i| i.key_pressed(Key::Z)))
+        {
             self.state.set_speed(1.0);
         }
         if ctx.input(|i| i.key_pressed(Key::O)) && ctrl {
@@ -425,7 +440,7 @@ impl CandyWin7App {
         if ctx.input(|i| i.key_pressed(Key::G)) && ctrl {
             self.state.show_goto_time = true;
         }
-        if ctx.input(|i| i.key_pressed(Key::S)) && !ctrl {
+        if ctx.input(|i| i.key_pressed(Key::S)) && !ctrl && !alt {
             self.state.take_screenshot();
         }
         if ctx.input(|i| i.key_pressed(Key::M)) {
@@ -435,13 +450,23 @@ impl CandyWin7App {
                 self.state.toggle_mute();
             }
         }
-        if ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::F11)) {
+        if ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::F11)) && !ctrl && !alt {
             self.state.toggle_fullscreen(ctx);
         }
-        if ctx.input(|i| i.key_pressed(Key::L)) && !ctrl {
-            self.state.cycle_loop_mode();
+        if ctx.input(|i| i.key_pressed(Key::Q)) && !ctrl && !alt {
+            self.state.toggle_popover(crate::state::ActivePopover::Video);
         }
-        if ctx.input(|i| i.key_pressed(Key::P)) {
+        if ctx.input(|i| i.key_pressed(Key::A)) && alt {
+            self.state.toggle_popover(crate::state::ActivePopover::Audio);
+        }
+        if ctx.input(|i| i.key_pressed(Key::H)) && alt {
+            if self.state.is_audio_stage() {
+                self.state.toggle_popover(crate::state::ActivePopover::Lyrics);
+            } else {
+                self.state.toggle_popover(crate::state::ActivePopover::Subtitle);
+            }
+        }
+        if ctx.input(|i| i.key_pressed(Key::L) || i.key_pressed(Key::P)) && !ctrl && !alt {
             self.state.show_playlist = !self.state.show_playlist;
         }
         if ctx.input(|i| i.key_pressed(Key::Tab)) {
