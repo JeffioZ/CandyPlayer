@@ -250,13 +250,13 @@ jobs:
           cat > RELEASE_NOTES.md <<EOF
           ## CandyPlayer ${TAG}
 
-          CandyPlayer 首个跨平台正式版，基于 **Rust + GPUI 0.3 + libmpv** 构建，原生支持 **Windows (x86_64)** 与 **macOS (Apple Silicon arm64 / Intel x86_64)**。
+          CandyPlayer 跨平台原生媒体播放器，基于 **Rust + GPUI 0.3 + libmpv** 构建，原生支持 **Windows 10 (1903+) / 11 (x86_64)** 与 **macOS 13+ (Apple Silicon arm64 / Intel x86_64)**。
 
           ### 下载说明（单层直链，解压即用）
 
           | 平台 | 架构 | 文件 | 视频后端与硬解 |
           | :--- | :--- | :--- | :--- |
-          | **Windows 10 / 11** | x86_64 | \`CandyPlayer-${TAG}-windows-x86_64.zip\` | \`vo=gpu-next\`（D3D11 Flip + \`d3d11va\` / 10-bit HDR 直通） |
+          | **Windows 10 (1903+) / 11** | x86_64 | \`CandyPlayer-${TAG}-windows-x86_64.zip\` | \`vo=gpu-next\`（D3D11 Flip + \`d3d11va\` / 10-bit HDR 直通） |
           | **macOS 13+** | Apple Silicon (M1–M4) | \`CandyPlayer-${TAG}-macos-arm64.zip\` | \`vo=libmpv\`（\`CAOpenGLLayer\` + \`VideoToolbox\` 硬解） |
           | **macOS 13+** | Intel (x86_64) | \`CandyPlayer-${TAG}-macos-x86_64.zip\` | \`vo=libmpv\`（\`CAOpenGLLayer\` + \`VideoToolbox\` 硬解） |
 
@@ -269,9 +269,10 @@ jobs:
           > **Windows 便携模式**：如需便携存储，在 \`CandyPlayer.exe\` 同级目录新建一个空的 \`data\` 文件夹，所有配置、媒体库与缓存将全部保存在该目录中。
 
           ### 主要特性
-          - **Windows 双层零拷贝 10-bit HDR 合成**：支持 HDR10 / Dolby Vision 直通、SDR \`bt.2446a\` 动态色调映射、Windows HDR 桌面 SDR Gamma 2.2 PQ 防发灰修正与 140 nits 字幕抑光。
+          - **Windows 双层零拷贝 10-bit HDR 合成**：支持 HDR10 / Dolby Vision 直通、SDR \`bt.2446a\` 动态色调映射、Windows HDR 桌面 SDR Gamma 2.2 PQ 防发灰修正、140 nits 字幕抑光与多屏/热拔插窗口自愈记忆。
           - **macOS 原生双窗口渲染**：启用 CoreText（\`font-kit\`）原生中英日字体渲染与 \`vo=libmpv\` + \`CAOpenGLLayer\` + \`VideoToolbox\` 硬解管线，完整适配 Retina 分辨率与无边框窗口。
-          - **音频与字幕引擎**：原生 \`libswresample\` 中置人声 \`+2.5 dB\` 补偿、HDMI AVR 独占源码直通、500% 音量增益、多编码字幕自动修复、双字幕与多格式歌词解析。
+          - **极致性能与低功耗**：SQLite v3 FTS5 映射表与增量撤回、内存 LRU 缓存索引、差量遥测轮询、沉浸播放隐藏控制栏渲染短路与有界 GPU 缩略图回收。
+          - **音频、字幕与网络协议**：原生 \`libswresample\` 中置人声 \`+2.5 dB\` 补偿、HDMI AVR 独占源码直通、500% 音量增益、多编码字幕自动修复、双字幕、多格式歌词解析，以及 WebDAV / SMB / NFS / DLNA 局域网直连。
           - **Mineral Cobalt Cinema 界面**：无边框画布、贴边磁吸、进度条缩略图预览、故事板拼接、GIF 截取、迷你音频模式、四语界面与 \`PotPlayer\` / \`IINA\` / \`VLC\` 快捷键预设。
 
           ### SHA-256 校验
@@ -280,11 +281,18 @@ jobs:
           \`\`\`
           EOF
 
+          PRERELEASE_FLAG=()
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "CandyPlayer ${TAG}" --notes-file RELEASE_NOTES.md
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "CandyPlayer ${TAG}" --notes-file RELEASE_NOTES.md "${PRERELEASE_FLAG[@]}"
             gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" CandyPlayer-*.zip SHA256SUMS.txt --clobber
           else
             gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" CandyPlayer-*.zip SHA256SUMS.txt \
+              --target "${GITHUB_SHA}" \
               --title "CandyPlayer ${TAG}" \
-              --notes-file RELEASE_NOTES.md
+              --notes-file RELEASE_NOTES.md \
+              "${PRERELEASE_FLAG[@]}"
           fi

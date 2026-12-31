@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "candy-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chardetng",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "candy-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "candy-core",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "candy-network"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "candy-core",
@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "candy-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "objc2 0.6.5",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "candy-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",

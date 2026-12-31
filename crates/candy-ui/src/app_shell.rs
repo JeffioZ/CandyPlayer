@@ -286,6 +286,20 @@ impl PlayerShell {
                         && !this.ctrl.open_child_windows.contains(&kind)
                     {
                         this.ctrl.pending_folder_import = None;
+                        let (prompt_opened, auto_batches) =
+                            this.ctrl.advance_queued_folder_import();
+                        for batch in auto_batches {
+                            this.ingest_grouped_media_async(
+                                batch.items,
+                                batch.play_first,
+                                batch.hud_message,
+                                false,
+                                cx,
+                            );
+                        }
+                        if prompt_opened {
+                            cx.notify();
+                        }
                     }
                     if this.ctrl.open_child_windows.contains(&kind) {
                         this.sync_child_windows(cx);
@@ -801,6 +815,43 @@ impl PlayerShell {
         }
     }
 
+    /// Probe audio metadata off the UI thread, append to playlist, optionally start playback, and show HUD.
+    fn ingest_grouped_media_async(
+        &mut self,
+        items: Vec<(PathBuf, String)>,
+        play_first: bool,
+        hud_message: String,
+        always_show_hud: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let first_path = play_first
+            .then(|| items.first().map(|(p, _)| p.clone()))
+            .flatten();
+        cx.spawn(async move |weak, cx| {
+            let built = cx
+                .background_executor()
+                .spawn(async move { AppController::build_playlist_items_from_grouped(&items) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.ctrl.append_built_playlist_items(built);
+                let started = if let Some(first) = first_path {
+                    this.ctrl.start_single_media(first);
+                    true
+                } else {
+                    false
+                };
+                if always_show_hud || !started {
+                    this.ctrl.show_hud(hud_message, None, false);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Confirm folder import asynchronously: starts the smooth 140ms modal fade-out immediately
     /// (with dialog content intact) while probing audio metadata off the UI thread.
     pub fn confirm_folder_import_async(
@@ -812,27 +863,109 @@ impl PlayerShell {
             return;
         };
         cx.notify();
-        if items.is_empty() {
+        let total = items.len();
+        self.ingest_grouped_media_async(
+            items,
+            play_first,
+            format!("已导入 {total} 个媒体文件"),
+            true,
+            cx,
+        );
+    }
+
+    /// Scan one or more directories off the UI thread, then open/queue prompts or ingest media asynchronously.
+    pub fn enqueue_directories_async(
+        &mut self,
+        dirs: Vec<PathBuf>,
+        play_first: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if dirs.is_empty() {
             return;
         }
-        let total = items.len();
-        let first_path = play_first.then(|| items.first().map(|(p, _)| p.clone())).flatten();
         cx.spawn(async move |weak, cx| {
-            let built = cx
+            let scans: Vec<candy_core::playlist::FolderMediaScan> = cx
                 .background_executor()
-                .spawn(async move { AppController::build_playlist_items_from_grouped(&items) })
+                .spawn(async move {
+                    dirs.into_iter()
+                        .map(|d| candy_core::playlist::scan_folder_media(&d))
+                        .collect()
+                })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.ctrl.append_built_playlist_items(built);
-                if let Some(first) = first_path {
-                    this.ctrl.start_single_media(first);
+                let mut played_first = !play_first;
+                for scan in scans {
+                    let has_media =
+                        !scan.direct_files.is_empty() || !scan.subdir_files.is_empty();
+                    let want_play = !played_first;
+                    match this.ctrl.resolve_folder_scan(scan, want_play) {
+                        crate::controller_ops::FolderScanAction::Ingest(batch) => {
+                            this.ingest_grouped_media_async(
+                                batch.items,
+                                batch.play_first,
+                                batch.hud_message,
+                                false,
+                                cx,
+                            );
+                        }
+                        crate::controller_ops::FolderScanAction::Handled => {}
+                    }
+                    if has_media {
+                        played_first = true;
+                    }
                 }
-                this.ctrl
-                    .show_hud(format!("已导入 {total} 个媒体文件"), None, false);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub fn enqueue_directory_async(
+        &mut self,
+        dir: PathBuf,
+        play_first: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.enqueue_directories_async(vec![dir], play_first, cx);
+    }
+
+    /// Non-blocking OS drag-and-drop handler: handles direct files immediately and scans any
+    /// dropped folders off the UI thread (sequentially queueing prompts when multiple folders drop).
+    pub fn handle_dropped_paths_async(
+        &mut self,
+        paths: &[PathBuf],
+        play_now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        for p in paths {
+            if p.is_dir() {
+                dirs.push(p.clone());
+            } else {
+                files.push(p.clone());
+            }
+        }
+        let mut played_first = false;
+        if !files.is_empty() {
+            if play_now {
+                self.ctrl.open_path(files[0].clone(), true);
+                played_first = true;
+                if files.len() > 1 {
+                    self.ctrl.enqueue_paths(&files[1..], "");
+                }
+            } else {
+                self.ctrl.enqueue_paths(&files, "");
+                self.ctrl
+                    .show_hud(format!("已加入队列 ({} 项)", files.len()), None, false);
+            }
+        }
+        if !dirs.is_empty() {
+            self.enqueue_directories_async(dirs, play_now && !played_first, cx);
+        }
     }
 
     /// Shared mouse-wheel handler for both Video and Audio stages.
@@ -1485,8 +1618,7 @@ impl Render for PlayerShell {
                 }
                 let width = f32::from(win.viewport_size().width).max(320.0);
                 let play_now = this.ctrl.last_pointer_pos.0 <= width * 0.70;
-                this.ctrl
-                    .handle_dropped_or_opened_paths(dropped.paths(), play_now);
+                this.handle_dropped_paths_async(dropped.paths(), play_now, cx);
                 cx.notify();
             }));
 

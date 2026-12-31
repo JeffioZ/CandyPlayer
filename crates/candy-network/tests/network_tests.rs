@@ -349,5 +349,91 @@ fn regression_overhaul_network_edge_cases() {
     assert_eq!(parsed.port, 8443);
     assert_eq!(parsed.path, "/stream?id=1&lang=zh");
     assert!(parse_http_url("http://example.com:99999/bad").is_err());
+
+    // 6. Cross-origin HTTP redirect must NOT forward Authorization header to foreign origin
+    let foreign = TcpListener::bind("127.0.0.1:0").unwrap();
+    let foreign_port = foreign.local_addr().unwrap().port();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+
+    let foreign_saw_auth = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag_clone = Arc::clone(&foreign_saw_auth);
+    let foreign_srv = thread::spawn(move || {
+        if let Ok((mut stream, _)) = foreign.accept() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.to_ascii_lowercase().contains("authorization:") {
+                flag_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            let body = r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"></D:multistatus>"#;
+            let resp = format!(
+                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.read(&mut buf);
+        }
+    });
+    let origin_srv = thread::spawn(move || {
+        if let Ok((mut stream, _)) = origin.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{foreign_port}/moved/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.read(&mut buf);
+        }
+    });
+    let creds = Arc::new(InMemoryCredentialStore::default());
+    creds
+        .store_credential(
+            &format!("candyplayer:webdav:http:127.0.0.1:{origin_port}"),
+            "alice",
+            "topsecret",
+        )
+        .unwrap();
+    let dav = WebDavProvider::new(Some(creds));
+    let _ = dav.list_dir(&format!("webdav://127.0.0.1:{origin_port}/start/"));
+    origin_srv.join().unwrap();
+    foreign_srv.join().unwrap();
+    assert!(
+        !foreign_saw_auth.load(std::sync::atomic::Ordering::SeqCst),
+        "Authorization header must be stripped on cross-origin redirect"
+    );
+
+    // 7. IPv6 loopback literal (`[::1]`) resolves cleanly through http_request
+    if let Ok(v6_listener) = TcpListener::bind("[::1]:0") {
+        let v6_port = v6_listener.local_addr().unwrap().port();
+        let v6_srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = v6_listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"></D:multistatus>"#;
+                let resp = format!(
+                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.read(&mut buf);
+            }
+        });
+        let v6_dav = WebDavProvider::new(None);
+        let entries = v6_dav
+            .list_dir(&format!("webdav://[::1]:{v6_port}/media/"))
+            .expect("IPv6 WebDAV PROPFIND must succeed");
+        assert!(entries.is_empty());
+        v6_srv.join().unwrap();
+    }
 }
+
 

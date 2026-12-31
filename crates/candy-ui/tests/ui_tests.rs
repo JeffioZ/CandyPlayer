@@ -560,6 +560,53 @@ fn regression_overhaul_ui_edge_cases() {
         "duplicate confirm click during close fade must be ignored"
     );
 
+    // 6. Multi-folder drops under Ask queue sequentially instead of overwriting, and remember_choice
+    //    auto-resolves remaining queued folders without re-prompting.
+    ctrl.pending_folder_import = None;
+    ctrl.queued_folder_imports.clear();
+    ctrl.settings.playback.folder_drop_behavior =
+        candy_core::config::settings::FolderDropBehavior::Ask;
+    let mk_scan = |root: &str, direct: &str, sub: &str| candy_core::playlist::FolderMediaScan {
+        root_dir: std::path::PathBuf::from(root),
+        direct_files: vec![(std::path::PathBuf::from(direct), String::new())],
+        subdir_files: vec![(std::path::PathBuf::from(sub), "Sub".into())],
+        subdir_count: 1,
+    };
+    ctrl.resolve_folder_scan(mk_scan("C:/F1", "C:/F1/a.mkv", "C:/F1/Sub/b.mkv"), true);
+    ctrl.resolve_folder_scan(mk_scan("C:/F2", "C:/F2/c.mkv", "C:/F2/Sub/d.mkv"), false);
+    ctrl.resolve_folder_scan(mk_scan("C:/F3", "C:/F3/e.mkv", "C:/F3/Sub/f.mkv"), false);
+    assert_eq!(
+        ctrl.pending_folder_import
+            .as_ref()
+            .map(|p| p.scan.root_dir.clone()),
+        Some(std::path::PathBuf::from("C:/F1")),
+        "first folder must remain active, never overwritten by later folders"
+    );
+    assert_eq!(ctrl.queued_folder_imports.len(), 2);
+
+    // Confirm F1 without remembering -> close fade completes -> F2 opens next prompt
+    assert!(ctrl.take_folder_import_job(true).is_some());
+    ctrl.pending_folder_import = None;
+    let (opened_f2, auto_batches) = ctrl.advance_queued_folder_import();
+    assert!(opened_f2);
+    assert!(auto_batches.is_empty());
+    assert_eq!(
+        ctrl.pending_folder_import
+            .as_ref()
+            .map(|p| p.scan.root_dir.clone()),
+        Some(std::path::PathBuf::from("C:/F2"))
+    );
+
+    // Confirm F2 WITH remember_choice = true -> close fade completes -> F3 auto-ingests without prompt
+    ctrl.pending_folder_import.as_mut().unwrap().remember_choice = true;
+    assert!(ctrl.take_folder_import_job(true).is_some());
+    ctrl.pending_folder_import = None;
+    let (opened_f3, auto_batches) = ctrl.advance_queued_folder_import();
+    assert!(!opened_f3);
+    assert_eq!(auto_batches.len(), 1);
+    assert_eq!(auto_batches[0].items.len(), 2);
+    assert!(ctrl.queued_folder_imports.is_empty());
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
