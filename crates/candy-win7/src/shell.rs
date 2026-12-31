@@ -676,13 +676,13 @@ fn compute_safe_initial_geometry(settings: &Settings) -> InitialGeometry {
                 };
             }
         }
-        return InitialGeometry {
+        InitialGeometry {
             logical_w: w,
             logical_h: h,
             physical_size: None,
             physical_pos: None,
             start_maximized: max_flag,
-        };
+        }
     }
 
     #[cfg(not(target_family = "windows"))]

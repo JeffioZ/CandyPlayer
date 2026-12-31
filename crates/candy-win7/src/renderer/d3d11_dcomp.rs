@@ -259,13 +259,11 @@ impl D3d11Pipeline {
     fn update_sub_texture(
         &mut self,
         id: TextureId,
-        x: u32,
-        y: u32,
-        w: u32,
-        h: u32,
+        rect: [u32; 4],
         bytes: &[u8],
         options: TextureOptions,
     ) {
+        let [x, y, w, h] = rect;
         if let Some(existing) = self.textures.get_mut(&id)
             && (x + w) <= existing.width
             && (y + h) <= existing.height
@@ -436,7 +434,7 @@ impl D3d11DcompRenderer {
                 }
                 shadow.options = delta.options;
                 if let Some(pipeline) = &mut self.pipeline {
-                    pipeline.update_sub_texture(id, x, y, w, h, bytes, delta.options);
+                    pipeline.update_sub_texture(id, [x, y, w, h], bytes, delta.options);
                 }
             }
             return Ok(());
