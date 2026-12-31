@@ -81,10 +81,11 @@ def read_cstr(data: bytes, offset: int) -> str:
 
 def rva_to_offset(rva: int, sections: list[tuple[int, int, int, int]]) -> int | None:
     for vaddr, vsize, raw_ptr, raw_size in sections:
-        span = max(vsize, raw_size)
-        if vaddr <= rva < vaddr + span:
-            off = raw_ptr + (rva - vaddr)
-            return off
+        if vaddr <= rva < vaddr + max(vsize, raw_size):
+            rel = rva - vaddr
+            if rel >= raw_size:
+                return None
+            return raw_ptr + rel
     return None
 
 
@@ -167,7 +168,7 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
                             if hint_off is not None and hint_off + 2 < len(data):
                                 funcs.append(read_cstr(data, hint_off + 2))
                         thunk_off += 8
-                imports[dll_name] = funcs
+                imports.setdefault(dll_name.lower(), []).extend(funcs)
                 desc_off += 20
 
     print(f"=== PE Win7 Compatibility Audit: {path.name} ===")

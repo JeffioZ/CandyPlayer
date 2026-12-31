@@ -297,6 +297,13 @@ fn render_tab_general(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Theme
                     _ => PinMode::Always,
                 };
                 state.pin_mode = state.settings.general.pin_mode;
+                let on_top = matches!(state.pin_mode, PinMode::Always)
+                    || (matches!(state.pin_mode, PinMode::WhilePlaying) && state.is_playing());
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(if on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                }));
                 state.save_settings();
             }
         });
@@ -944,6 +951,9 @@ fn render_tab_advanced(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             .ui
             .factory_reset_confirm_until
             .is_some_and(|t| Instant::now() < t);
+        if confirm {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
         settings_row(
             ui,
             "恢复出厂设置",

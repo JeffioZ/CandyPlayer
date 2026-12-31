@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of, transmute};
 use std::ptr;
+use std::sync::OnceLock;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
@@ -31,17 +32,17 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_BLEND_INV_DEST_ALPHA,
     D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BOX, D3D11_BUFFER_DESC,
     D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-    D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
-    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC,
-    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
-    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
-    D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV, D3D11_TEXTURE_ADDRESS_CLAMP,
-    D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState,
-    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader,
-    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_INPUT_ELEMENT_DESC,
+    D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEX2D_SRV, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR,
+    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device,
+    ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader,
 };
 use windows::Win32::Graphics::DirectComposition::{
     IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -67,6 +68,8 @@ type FnDCompositionCreateDevice = unsafe extern "system" fn(
     dcomp_device: *mut *mut c_void,
 ) -> HRESULT;
 
+static DCOMP_CREATE_FN: OnceLock<Option<FnDCompositionCreateDevice>> = OnceLock::new();
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ScreenUniform {
@@ -80,6 +83,15 @@ struct ManagedTexture {
     width: u32,
     height: u32,
     options: TextureOptions,
+}
+
+/// CPU-side shadow copy of every live `egui` texture (including the font atlas `Managed(0)`),
+/// allowing lossless GPU re-upload after `DXGI_ERROR_DEVICE_REMOVED` / `DEVICE_RESET`.
+struct TextureShadow {
+    width: u32,
+    height: u32,
+    options: TextureOptions,
+    rgba: Vec<u8>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,20 +119,20 @@ pub fn is_dcomp_available() -> bool {
 }
 
 fn load_dcomp_create_fn() -> Option<FnDCompositionCreateDevice> {
-    unsafe {
+    *DCOMP_CREATE_FN.get_or_init(|| unsafe {
         let hmod = LoadLibraryW(w!("dcomp.dll")).ok()?;
         let proc = GetProcAddress(hmod, s!("DCompositionCreateDevice"))?;
         Some(transmute::<
             unsafe extern "system" fn() -> isize,
             FnDCompositionCreateDevice,
         >(proc))
-    }
+    })
 }
 
-pub struct D3d11DcompRenderer {
-    hwnd: HWND,
-    width: u32,
-    height: u32,
+/// Owned D3D11 + DirectComposition GPU pipeline state.
+/// Wrapped in `Option<D3d11Pipeline>` on `D3d11DcompRenderer` so device-lost recovery drops the
+/// previous `IDCompositionTarget` cleanly BEFORE calling `CreateTargetForHwnd` on the same HWND.
+struct D3d11Pipeline {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     swap_chain: IDXGISwapChain1,
@@ -140,115 +152,9 @@ pub struct D3d11DcompRenderer {
     ib_capacity: usize,
     samplers: HashMap<SamplerKey, ID3D11SamplerState>,
     textures: HashMap<TextureId, ManagedTexture>,
-    adapter_name: String,
-    vendor_name: String,
-    feature_level_label: String,
-    needs_texture_reload: bool,
 }
 
-impl D3d11DcompRenderer {
-    pub fn new(hwnd_raw: isize, width: u32, height: u32) -> Result<Self> {
-        let hwnd = HWND(hwnd_raw as *mut c_void);
-        let w = width.max(1);
-        let h = height.max(1);
-        let (
-            device,
-            context,
-            swap_chain,
-            rtv,
-            dcomp_device,
-            dcomp_target,
-            dcomp_visual,
-            vs,
-            ps,
-            input_layout,
-            blend_state,
-            rasterizer_state,
-            uniform_buf,
-            adapter_name,
-            vendor_name,
-            feature_level_label,
-        ) = create_d3d11_dcomp_resources(hwnd, w, h)?;
-
-        Ok(Self {
-            hwnd,
-            width: w,
-            height: h,
-            device,
-            context,
-            swap_chain,
-            rtv: Some(rtv),
-            dcomp_device,
-            _dcomp_target: dcomp_target,
-            _dcomp_visual: dcomp_visual,
-            vs,
-            ps,
-            input_layout,
-            blend_state,
-            rasterizer_state,
-            uniform_buf,
-            vb: None,
-            vb_capacity: 0,
-            ib: None,
-            ib_capacity: 0,
-            samplers: HashMap::new(),
-            textures: HashMap::new(),
-            adapter_name,
-            vendor_name,
-            feature_level_label,
-            needs_texture_reload: false,
-        })
-    }
-
-    fn recover_device_lost(&mut self) -> Result<()> {
-        tracing::warn!("D3D11 device lost — rebuilding D3D11 + DirectComposition pipeline");
-        self.rtv = None;
-        self.vb = None;
-        self.vb_capacity = 0;
-        self.ib = None;
-        self.ib_capacity = 0;
-        self.samplers.clear();
-        self.textures.clear();
-
-        let (
-            device,
-            context,
-            swap_chain,
-            rtv,
-            dcomp_device,
-            dcomp_target,
-            dcomp_visual,
-            vs,
-            ps,
-            input_layout,
-            blend_state,
-            rasterizer_state,
-            uniform_buf,
-            adapter_name,
-            vendor_name,
-            feature_level_label,
-        ) = create_d3d11_dcomp_resources(self.hwnd, self.width.max(1), self.height.max(1))?;
-
-        self.device = device;
-        self.context = context;
-        self.swap_chain = swap_chain;
-        self.rtv = Some(rtv);
-        self.dcomp_device = dcomp_device;
-        self._dcomp_target = dcomp_target;
-        self._dcomp_visual = dcomp_visual;
-        self.vs = vs;
-        self.ps = ps;
-        self.input_layout = input_layout;
-        self.blend_state = blend_state;
-        self.rasterizer_state = rasterizer_state;
-        self.uniform_buf = uniform_buf;
-        self.adapter_name = adapter_name;
-        self.vendor_name = vendor_name;
-        self.feature_level_label = feature_level_label;
-        self.needs_texture_reload = true;
-        Ok(())
-    }
-
+impl D3d11Pipeline {
     fn sampler_for(&mut self, opts: TextureOptions) -> Result<ID3D11SamplerState> {
         let key = SamplerKey::from_options(opts);
         if let Some(s) = self.samplers.get(&key) {
@@ -283,56 +189,14 @@ impl D3d11DcompRenderer {
         Ok(sampler)
     }
 
-    fn apply_texture_delta(
+    fn upload_full_texture(
         &mut self,
         id: TextureId,
-        delta: &egui::epaint::ImageDelta,
+        w: u32,
+        h: u32,
+        bytes: &[u8],
+        options: TextureOptions,
     ) -> Result<()> {
-        let (w, h, bytes): (u32, u32, &[u8]) = match &delta.image {
-            ImageData::Color(image) => {
-                let [iw, ih] = image.resolution();
-                let pixels = image.pixels();
-                // SAFETY: `Color32` is `#[repr(C)]` `[u8; 4]` (sRGBA premultiplied).
-                let raw = unsafe {
-                    std::slice::from_raw_parts(
-                        pixels.as_ptr().cast::<u8>(),
-                        std::mem::size_of_val(pixels),
-                    )
-                };
-                (iw as u32, ih as u32, raw)
-            }
-        };
-        if w == 0 || h == 0 {
-            return Ok(());
-        }
-
-        if let Some([x, y]) = delta.pos
-            && let Some(existing) = self.textures.get_mut(&id)
-            && (x as u32 + w) <= existing.width
-            && (y as u32 + h) <= existing.height
-        {
-            let dst_box = D3D11_BOX {
-                left: x as u32,
-                top: y as u32,
-                front: 0,
-                right: x as u32 + w,
-                bottom: y as u32 + h,
-                back: 1,
-            };
-            unsafe {
-                self.context.UpdateSubresource(
-                    &existing.texture,
-                    0,
-                    Some(&dst_box),
-                    bytes.as_ptr().cast(),
-                    w * 4,
-                    0,
-                );
-            }
-            existing.options = delta.options;
-            return Ok(());
-        }
-
         let tex_desc = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
@@ -386,10 +250,46 @@ impl D3d11DcompRenderer {
                 srv,
                 width: w,
                 height: h,
-                options: delta.options,
+                options,
             },
         );
         Ok(())
+    }
+
+    fn update_sub_texture(
+        &mut self,
+        id: TextureId,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        bytes: &[u8],
+        options: TextureOptions,
+    ) {
+        if let Some(existing) = self.textures.get_mut(&id)
+            && (x + w) <= existing.width
+            && (y + h) <= existing.height
+        {
+            let dst_box = D3D11_BOX {
+                left: x,
+                top: y,
+                front: 0,
+                right: x + w,
+                bottom: y + h,
+                back: 1,
+            };
+            unsafe {
+                self.context.UpdateSubresource(
+                    &existing.texture,
+                    0,
+                    Some(&dst_box),
+                    bytes.as_ptr().cast(),
+                    w * 4,
+                    0,
+                );
+            }
+            existing.options = options;
+        }
     }
 
     fn ensure_vertex_buffer(&mut self, needed: usize) -> Result<ID3D11Buffer> {
@@ -433,6 +333,137 @@ impl D3d11DcompRenderer {
     }
 }
 
+pub struct D3d11DcompRenderer {
+    hwnd: HWND,
+    width: u32,
+    height: u32,
+    pipeline: Option<D3d11Pipeline>,
+    texture_shadows: HashMap<TextureId, TextureShadow>,
+    adapter_name: String,
+    vendor_name: String,
+    feature_level_label: String,
+    needs_texture_reload: bool,
+}
+
+impl D3d11DcompRenderer {
+    pub fn new(hwnd_raw: isize, width: u32, height: u32) -> Result<Self> {
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        let w = width.max(1);
+        let h = height.max(1);
+        let (pipeline, adapter_name, vendor_name, feature_level_label) =
+            create_d3d11_dcomp_pipeline(hwnd, w, h)?;
+
+        Ok(Self {
+            hwnd,
+            width: w,
+            height: h,
+            pipeline: Some(pipeline),
+            texture_shadows: HashMap::new(),
+            adapter_name,
+            vendor_name,
+            feature_level_label,
+            needs_texture_reload: false,
+        })
+    }
+
+    fn recover_device_lost(&mut self) -> Result<()> {
+        tracing::warn!("D3D11 device lost — releasing old DComp target and rebuilding pipeline");
+        // Drop old `IDCompositionTarget` & D3D11 device FIRST; DirectComposition rejects
+        // `CreateTargetForHwnd` with `E_ACCESSDENIED` if an existing target is still bound.
+        self.pipeline = None;
+
+        let (mut pipeline, adapter_name, vendor_name, feature_level_label) =
+            create_d3d11_dcomp_pipeline(self.hwnd, self.width.max(1), self.height.max(1))?;
+
+        // Re-upload all live CPU shadow textures (including egui's Managed(0) font atlas).
+        for (&id, shadow) in &self.texture_shadows {
+            pipeline.upload_full_texture(
+                id,
+                shadow.width,
+                shadow.height,
+                &shadow.rgba,
+                shadow.options,
+            )?;
+        }
+
+        self.pipeline = Some(pipeline);
+        self.adapter_name = adapter_name;
+        self.vendor_name = vendor_name;
+        self.feature_level_label = feature_level_label;
+        self.needs_texture_reload = true;
+        Ok(())
+    }
+
+    fn apply_texture_delta(
+        &mut self,
+        id: TextureId,
+        delta: &egui::epaint::ImageDelta,
+    ) -> Result<()> {
+        let (w, h, bytes): (u32, u32, &[u8]) = match &delta.image {
+            ImageData::Color(image) => {
+                let [iw, ih] = image.resolution();
+                let pixels = image.pixels();
+                // SAFETY: `Color32` is `#[repr(C)]` `[u8; 4]` (sRGBA premultiplied).
+                let raw = unsafe {
+                    std::slice::from_raw_parts(
+                        pixels.as_ptr().cast::<u8>(),
+                        std::mem::size_of_val(pixels),
+                    )
+                };
+                (iw as u32, ih as u32, raw)
+            }
+        };
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+
+        if let Some([x, y]) = delta.pos {
+            let x = x as u32;
+            let y = y as u32;
+            // Always update CPU shadow copy; ignore orphaned partial deltas so we never clobber
+            // a full atlas with a tiny glyph patch.
+            if let Some(shadow) = self.texture_shadows.get_mut(&id)
+                && (x + w) <= shadow.width
+                && (y + h) <= shadow.height
+            {
+                let row_bytes = (w as usize) * 4;
+                let dst_stride = (shadow.width as usize) * 4;
+                for row in 0..(h as usize) {
+                    let src_off = row * row_bytes;
+                    let dst_off = ((y as usize) + row) * dst_stride + (x as usize) * 4;
+                    shadow.rgba[dst_off..dst_off + row_bytes]
+                        .copy_from_slice(&bytes[src_off..src_off + row_bytes]);
+                }
+                shadow.options = delta.options;
+                if let Some(pipeline) = &mut self.pipeline {
+                    pipeline.update_sub_texture(id, x, y, w, h, bytes, delta.options);
+                }
+            }
+            return Ok(());
+        }
+
+        self.texture_shadows.insert(
+            id,
+            TextureShadow {
+                width: w,
+                height: h,
+                options: delta.options,
+                rgba: bytes.to_vec(),
+            },
+        );
+        if let Some(pipeline) = &mut self.pipeline {
+            pipeline.upload_full_texture(id, w, h, bytes, delta.options)?;
+        }
+        Ok(())
+    }
+
+    fn device_was_removed(&self) -> bool {
+        self.pipeline
+            .as_ref()
+            .is_some_and(|p| unsafe { p.device.GetDeviceRemovedReason() }.is_err())
+    }
+}
+
 impl UiRenderer for D3d11DcompRenderer {
     fn kind(&self) -> RendererKind {
         RendererKind::D3d11Dcomp
@@ -461,12 +492,15 @@ impl UiRenderer for D3d11DcompRenderer {
         }
         self.width = w;
         self.height = h;
+        let Some(pipeline) = &mut self.pipeline else {
+            return;
+        };
         unsafe {
-            self.context.OMSetRenderTargets(None, None);
+            pipeline.context.OMSetRenderTargets(None, None);
         }
-        self.rtv = None;
+        pipeline.rtv = None;
         if let Err(err) = unsafe {
-            self.swap_chain.ResizeBuffers(
+            pipeline.swap_chain.ResizeBuffers(
                 2,
                 w,
                 h,
@@ -478,10 +512,10 @@ impl UiRenderer for D3d11DcompRenderer {
             let _ = self.recover_device_lost();
             return;
         }
-        if let Ok(rtv) = create_backbuffer_rtv(&self.device, &self.swap_chain) {
-            self.rtv = Some(rtv);
+        if let Ok(rtv) = create_backbuffer_rtv(&pipeline.device, &pipeline.swap_chain) {
+            pipeline.rtv = Some(rtv);
         }
-        let _ = unsafe { self.dcomp_device.Commit() };
+        let _ = unsafe { pipeline.dcomp_device.Commit() };
     }
 
     fn paint(
@@ -491,220 +525,288 @@ impl UiRenderer for D3d11DcompRenderer {
         clipped_primitives: &[ClippedPrimitive],
         textures_delta: &mut egui::TexturesDelta,
     ) -> Result<()> {
+        // Always drain `textures_delta.set` and `textures_delta.free` on every path so
+        // `epaint::TexturesDelta::drop` never panics and CPU shadows stay exact across device loss.
+        let mut delta_err: Option<anyhow::Error> = None;
         for (id, deltas) in textures_delta.set.drain() {
             for delta in deltas {
-                self.apply_texture_delta(id, &delta)?;
-            }
-        }
-
-        let Some(rtv) = self.rtv.clone() else {
-            return Ok(());
-        };
-        let ppp = pixels_per_point.max(0.5);
-        let w_px = self.width.max(1);
-        let h_px = self.height.max(1);
-
-        // Update screen-size constant buffer in logical points.
-        let uniform = ScreenUniform {
-            screen_size_points: [w_px as f32 / ppp, h_px as f32 / ppp],
-            _pad: [0.0; 2],
-        };
-        unsafe {
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            if self
-                .context
-                .Map(&self.uniform_buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
-                .is_ok()
-            {
-                ptr::copy_nonoverlapping(
-                    (&uniform as *const ScreenUniform).cast::<u8>(),
-                    mapped.pData.cast::<u8>(),
-                    size_of::<ScreenUniform>(),
-                );
-                self.context.Unmap(&self.uniform_buf, 0);
-            }
-        }
-
-        // Batch all mesh vertices & indices into single dynamic uploads per frame (zero per-mesh Map overhead!).
-        let mut total_verts = 0usize;
-        let mut total_indices = 0usize;
-        for cp in clipped_primitives {
-            if let Primitive::Mesh(mesh) = &cp.primitive {
-                total_verts += mesh.vertices.len();
-                total_indices += mesh.indices.len();
-            }
-        }
-
-        // Premultiply clear color for `DXGI_ALPHA_MODE_PREMULTIPLIED`!
-        let clear_premul = [
-            clear_rgba[0] * clear_rgba[3],
-            clear_rgba[1] * clear_rgba[3],
-            clear_rgba[2] * clear_rgba[3],
-            clear_rgba[3],
-        ];
-
-        unsafe {
-            self.context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
-            self.context.ClearRenderTargetView(&rtv, &clear_premul);
-
-            let vp = D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: w_px as f32,
-                Height: h_px as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            };
-            self.context.RSSetViewports(Some(&[vp]));
-            self.context.RSSetState(&self.rasterizer_state);
-            self.context
-                .OMSetBlendState(&self.blend_state, Some(&[0.0; 4]), u32::MAX);
-            self.context
-                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.context.IASetInputLayout(&self.input_layout);
-            self.context.VSSetShader(&self.vs, None);
-            self.context
-                .VSSetConstantBuffers(0, Some(&[Some(self.uniform_buf.clone())]));
-            self.context.PSSetShader(&self.ps, None);
-        }
-
-        if total_verts > 0 && total_indices > 0 {
-            let vb = self.ensure_vertex_buffer(total_verts)?;
-            let ib = self.ensure_index_buffer(total_indices)?;
-
-            unsafe {
-                let mut v_map = D3D11_MAPPED_SUBRESOURCE::default();
-                let mut i_map = D3D11_MAPPED_SUBRESOURCE::default();
-                self.context
-                    .Map(&vb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut v_map))
-                    .context("Map VB")?;
-                self.context
-                    .Map(&ib, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut i_map))
-                    .context("Map IB")?;
-
-                let v_dst = v_map.pData.cast::<Vertex>();
-                let i_dst = i_map.pData.cast::<u32>();
-                let mut v_off = 0usize;
-                let mut i_off = 0usize;
-
-                for cp in clipped_primitives {
-                    if let Primitive::Mesh(mesh) = &cp.primitive {
-                        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
-                            continue;
-                        }
-                        ptr::copy_nonoverlapping(
-                            mesh.vertices.as_ptr(),
-                            v_dst.add(v_off),
-                            mesh.vertices.len(),
-                        );
-                        ptr::copy_nonoverlapping(
-                            mesh.indices.as_ptr(),
-                            i_dst.add(i_off),
-                            mesh.indices.len(),
-                        );
-                        v_off += mesh.vertices.len();
-                        i_off += mesh.indices.len();
-                    }
-                }
-                self.context.Unmap(&vb, 0);
-                self.context.Unmap(&ib, 0);
-
-                let stride = size_of::<Vertex>() as u32;
-                let offset = 0u32;
-                self.context
-                    .IASetVertexBuffers(0, 1, Some(&Some(vb)), Some(&stride), Some(&offset));
-                self.context
-                    .IASetIndexBuffer(&ib, DXGI_FORMAT_R32_UINT, 0);
-            }
-
-            let mut v_base = 0i32;
-            let mut i_start = 0u32;
-            for cp in clipped_primitives {
-                let Primitive::Mesh(mesh) = &cp.primitive else {
-                    continue;
-                };
-                if mesh.vertices.is_empty() || mesh.indices.is_empty() {
-                    continue;
-                }
-                let clip_l = (cp.clip_rect.min.x * ppp).round().clamp(0.0, w_px as f32) as i32;
-                let clip_t = (cp.clip_rect.min.y * ppp).round().clamp(0.0, h_px as f32) as i32;
-                let clip_r = (cp.clip_rect.max.x * ppp).round().clamp(0.0, w_px as f32) as i32;
-                let clip_b = (cp.clip_rect.max.y * ppp).round().clamp(0.0, h_px as f32) as i32;
-
-                if clip_r > clip_l
-                    && clip_b > clip_t
-                    && let Some((srv, opts)) = self
-                        .textures
-                        .get(&mesh.texture_id)
-                        .map(|t| (t.srv.clone(), t.options))
+                if let Err(err) = self.apply_texture_delta(id, &delta)
+                    && delta_err.is_none()
                 {
-                    let sampler = self.sampler_for(opts)?;
-                    let scissor = RECT {
-                        left: clip_l,
-                        top: clip_t,
-                        right: clip_r,
-                        bottom: clip_b,
-                    };
-                    unsafe {
-                        self.context.RSSetScissorRects(Some(&[scissor]));
-                        self.context.PSSetShaderResources(0, Some(&[Some(srv)]));
-                        self.context.PSSetSamplers(0, Some(&[Some(sampler)]));
-                        self.context.DrawIndexed(
-                            mesh.indices.len() as u32,
-                            i_start,
-                            v_base,
-                        );
-                    }
+                    delta_err = Some(err);
                 }
-                v_base += mesh.vertices.len() as i32;
-                i_start += mesh.indices.len() as u32;
+            }
+        }
+        let freed_ids: Vec<TextureId> = textures_delta.free.drain().collect();
+
+        if self.pipeline.is_none() {
+            let _ = self.recover_device_lost();
+        }
+
+        let mut render_res: Result<()> = if let Some(err) = delta_err {
+            Err(err)
+        } else if let Some(pipeline) = &mut self.pipeline {
+            paint_with_pipeline(
+                pipeline,
+                self.width.max(1),
+                self.height.max(1),
+                clear_rgba,
+                pixels_per_point,
+                clipped_primitives,
+            )
+        } else {
+            Ok(())
+        };
+
+        let mut need_recover = false;
+        if let Err(ref err) = render_res {
+            if self.device_was_removed()
+                || err
+                    .downcast_ref::<windows::core::Error>()
+                    .is_some_and(|e| {
+                        e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET
+                    })
+            {
+                need_recover = true;
+            }
+        } else if let Some(pipeline) = &self.pipeline {
+            let present_hr = unsafe {
+                pipeline
+                    .swap_chain
+                    .Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
+            };
+            if present_hr == DXGI_ERROR_DEVICE_REMOVED || present_hr == DXGI_ERROR_DEVICE_RESET {
+                need_recover = true;
+            } else if present_hr.is_err() {
+                tracing::debug!("DXGI Present returned {:?}", present_hr);
             }
         }
 
-        let present_hr = unsafe {
-            self.swap_chain
-                .Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
-        };
-        if present_hr == DXGI_ERROR_DEVICE_REMOVED || present_hr == DXGI_ERROR_DEVICE_RESET {
-            self.recover_device_lost()?;
-        } else if present_hr.is_err() {
-            tracing::debug!("DXGI Present returned {:?}", present_hr);
+        // Remove freed textures from both CPU shadows and live GPU pipeline before optional recovery
+        // so recovery never re-uploads freed textures.
+        for id in freed_ids {
+            self.texture_shadows.remove(&id);
+            if let Some(pipeline) = &mut self.pipeline {
+                pipeline.textures.remove(&id);
+            }
         }
 
-        for id in textures_delta.free.drain() {
-            self.textures.remove(&id);
+        if need_recover {
+            render_res = self.recover_device_lost();
         }
-        Ok(())
+
+        render_res
     }
 
     fn take_needs_texture_reload(&mut self) -> bool {
         std::mem::take(&mut self.needs_texture_reload)
     }
+
+    fn destroy(&mut self) {
+        self.pipeline = None;
+        self.texture_shadows.clear();
+    }
 }
 
-#[allow(clippy::type_complexity)]
-fn create_d3d11_dcomp_resources(
+fn paint_with_pipeline(
+    pipeline: &mut D3d11Pipeline,
+    w_px: u32,
+    h_px: u32,
+    clear_rgba: [f32; 4],
+    pixels_per_point: f32,
+    clipped_primitives: &[ClippedPrimitive],
+) -> Result<()> {
+    let Some(rtv) = pipeline.rtv.clone() else {
+        return Ok(());
+    };
+    let ppp = pixels_per_point.max(0.5);
+
+    // Update screen-size constant buffer in logical points.
+    let uniform = ScreenUniform {
+        screen_size_points: [w_px as f32 / ppp, h_px as f32 / ppp],
+        _pad: [0.0; 2],
+    };
+    unsafe {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        if pipeline
+            .context
+            .Map(
+                &pipeline.uniform_buf,
+                0,
+                D3D11_MAP_WRITE_DISCARD,
+                0,
+                Some(&mut mapped),
+            )
+            .is_ok()
+        {
+            ptr::copy_nonoverlapping(
+                (&uniform as *const ScreenUniform).cast::<u8>(),
+                mapped.pData.cast::<u8>(),
+                size_of::<ScreenUniform>(),
+            );
+            pipeline.context.Unmap(&pipeline.uniform_buf, 0);
+        }
+    }
+
+    // Batch all mesh vertices & indices into single dynamic uploads per frame.
+    let mut total_verts = 0usize;
+    let mut total_indices = 0usize;
+    for cp in clipped_primitives {
+        if let Primitive::Mesh(mesh) = &cp.primitive {
+            total_verts += mesh.vertices.len();
+            total_indices += mesh.indices.len();
+        }
+    }
+
+    // Premultiply clear color for `DXGI_ALPHA_MODE_PREMULTIPLIED`!
+    let clear_premul = [
+        clear_rgba[0] * clear_rgba[3],
+        clear_rgba[1] * clear_rgba[3],
+        clear_rgba[2] * clear_rgba[3],
+        clear_rgba[3],
+    ];
+
+    unsafe {
+        pipeline
+            .context
+            .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+        pipeline.context.ClearRenderTargetView(&rtv, &clear_premul);
+
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: w_px as f32,
+            Height: h_px as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        pipeline.context.RSSetViewports(Some(&[vp]));
+        pipeline.context.RSSetState(&pipeline.rasterizer_state);
+        pipeline
+            .context
+            .OMSetBlendState(&pipeline.blend_state, Some(&[0.0; 4]), u32::MAX);
+        pipeline
+            .context
+            .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        pipeline.context.IASetInputLayout(&pipeline.input_layout);
+        pipeline.context.VSSetShader(&pipeline.vs, None);
+        pipeline
+            .context
+            .VSSetConstantBuffers(0, Some(&[Some(pipeline.uniform_buf.clone())]));
+        pipeline.context.PSSetShader(&pipeline.ps, None);
+    }
+
+    if total_verts > 0 && total_indices > 0 {
+        let vb = pipeline.ensure_vertex_buffer(total_verts)?;
+        let ib = pipeline.ensure_index_buffer(total_indices)?;
+
+        unsafe {
+            let mut v_map = D3D11_MAPPED_SUBRESOURCE::default();
+            let mut i_map = D3D11_MAPPED_SUBRESOURCE::default();
+            pipeline
+                .context
+                .Map(&vb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut v_map))
+                .context("Map VB")?;
+            if let Err(err) = pipeline
+                .context
+                .Map(&ib, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut i_map))
+            {
+                pipeline.context.Unmap(&vb, 0);
+                return Err(err).context("Map IB");
+            }
+
+            let v_dst = v_map.pData.cast::<Vertex>();
+            let i_dst = i_map.pData.cast::<u32>();
+            let mut v_off = 0usize;
+            let mut i_off = 0usize;
+
+            for cp in clipped_primitives {
+                if let Primitive::Mesh(mesh) = &cp.primitive {
+                    if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+                        continue;
+                    }
+                    ptr::copy_nonoverlapping(
+                        mesh.vertices.as_ptr(),
+                        v_dst.add(v_off),
+                        mesh.vertices.len(),
+                    );
+                    ptr::copy_nonoverlapping(
+                        mesh.indices.as_ptr(),
+                        i_dst.add(i_off),
+                        mesh.indices.len(),
+                    );
+                    v_off += mesh.vertices.len();
+                    i_off += mesh.indices.len();
+                }
+            }
+            pipeline.context.Unmap(&vb, 0);
+            pipeline.context.Unmap(&ib, 0);
+
+            let stride = size_of::<Vertex>() as u32;
+            let offset = 0u32;
+            pipeline
+                .context
+                .IASetVertexBuffers(0, 1, Some(&Some(vb)), Some(&stride), Some(&offset));
+            pipeline
+                .context
+                .IASetIndexBuffer(&ib, DXGI_FORMAT_R32_UINT, 0);
+        }
+
+        let mut v_base = 0i32;
+        let mut i_start = 0u32;
+        for cp in clipped_primitives {
+            let Primitive::Mesh(mesh) = &cp.primitive else {
+                continue;
+            };
+            if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+                continue;
+            }
+            let clip_l = (cp.clip_rect.min.x * ppp).round().clamp(0.0, w_px as f32) as i32;
+            let clip_t = (cp.clip_rect.min.y * ppp).round().clamp(0.0, h_px as f32) as i32;
+            let clip_r = (cp.clip_rect.max.x * ppp).round().clamp(0.0, w_px as f32) as i32;
+            let clip_b = (cp.clip_rect.max.y * ppp).round().clamp(0.0, h_px as f32) as i32;
+
+            if clip_r > clip_l
+                && clip_b > clip_t
+                && let Some((srv, opts)) = pipeline
+                    .textures
+                    .get(&mesh.texture_id)
+                    .map(|t| (t.srv.clone(), t.options))
+            {
+                let sampler = pipeline.sampler_for(opts)?;
+                let scissor = RECT {
+                    left: clip_l,
+                    top: clip_t,
+                    right: clip_r,
+                    bottom: clip_b,
+                };
+                unsafe {
+                    pipeline.context.RSSetScissorRects(Some(&[scissor]));
+                    pipeline
+                        .context
+                        .PSSetShaderResources(0, Some(&[Some(srv)]));
+                    pipeline
+                        .context
+                        .PSSetSamplers(0, Some(&[Some(sampler)]));
+                    pipeline.context.DrawIndexed(
+                        mesh.indices.len() as u32,
+                        i_start,
+                        v_base,
+                    );
+                }
+            }
+            v_base += mesh.vertices.len() as i32;
+            i_start += mesh.indices.len() as u32;
+        }
+    }
+    Ok(())
+}
+
+fn create_d3d11_dcomp_pipeline(
     hwnd: HWND,
     width: u32,
     height: u32,
-) -> Result<(
-    ID3D11Device,
-    ID3D11DeviceContext,
-    IDXGISwapChain1,
-    ID3D11RenderTargetView,
-    IDCompositionDevice,
-    IDCompositionTarget,
-    IDCompositionVisual,
-    ID3D11VertexShader,
-    ID3D11PixelShader,
-    ID3D11InputLayout,
-    ID3D11BlendState,
-    ID3D11RasterizerState,
-    ID3D11Buffer,
-    String,
-    String,
-    String,
-)> {
+) -> Result<(D3d11Pipeline, String, String, String)> {
     let dcomp_create = load_dcomp_create_fn()
         .context("dcomp.dll!DCompositionCreateDevice unavailable on this OS")?;
 
@@ -924,19 +1026,27 @@ fn create_d3d11_dcomp_resources(
     let uniform_buf = uniform_buf.context("null ConstantBuffer")?;
 
     Ok((
-        device,
-        context,
-        swap_chain,
-        rtv,
-        dcomp_device,
-        dcomp_target,
-        dcomp_visual,
-        vs,
-        ps,
-        input_layout,
-        blend_state,
-        rasterizer_state,
-        uniform_buf,
+        D3d11Pipeline {
+            device,
+            context,
+            swap_chain,
+            rtv: Some(rtv),
+            dcomp_device,
+            _dcomp_target: dcomp_target,
+            _dcomp_visual: dcomp_visual,
+            vs,
+            ps,
+            input_layout,
+            blend_state,
+            rasterizer_state,
+            uniform_buf,
+            vb: None,
+            vb_capacity: 0,
+            ib: None,
+            ib_capacity: 0,
+            samplers: HashMap::new(),
+            textures: HashMap::new(),
+        },
         adapter_name,
         vendor_name,
         feature_level_label,

@@ -90,7 +90,21 @@ jobs:
             }
           }
 
-          # 2. Fallback to zhongfly/mpv-winbuild x86_64 release
+          # 2. Prefer latest successful build-libmpv.yml workflow artifact if available
+          if (-not $dllPath) {
+            $runId = gh run list --repo "${{ github.repository }}" --workflow build-libmpv.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $runId) {
+              $artDir = Join-Path $mpvDir "workflow-artifact"
+              New-Item -ItemType Directory -Force -Path $artDir | Out-Null
+              gh run download $runId --repo "${{ github.repository }}" -n "libmpv-windows-x86-64" -D $artDir 2>$null
+              if ($LASTEXITCODE -eq 0) {
+                $candidate = Get-ChildItem -Path $artDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+                if ($candidate) { $dllPath = $candidate.FullName }
+              }
+            }
+          }
+
+          # 3. Fallback to zhongfly/mpv-winbuild x86_64 release
           if (-not $dllPath) {
             $dlDir = Join-Path $mpvDir "upstream"
             New-Item -ItemType Directory -Force -Path $dlDir | Out-Null

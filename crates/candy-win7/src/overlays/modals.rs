@@ -212,7 +212,9 @@ pub fn render_open_url_modal(
                                         .hint_text("https:// · rtsp:// · smb:// · webdav:// · nfs://")
                                         .desired_width((ui.available_width() - 46.0).max(120.0)),
                                 );
-                                if te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && valid {
+                                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                    action = Some(0);
+                                } else if te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && valid {
                                     action = Some(1);
                                 }
                                 if !state.open_url_input.is_empty()
@@ -319,7 +321,9 @@ pub fn render_goto_time_modal(
                                         .hint_text("HH:MM:SS 或 MM:SS 或秒数")
                                         .desired_width((ui.available_width() - 88.0).max(120.0)),
                                 );
-                                if te.lost_focus()
+                                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                    close = true;
+                                } else if te.lost_focus()
                                     && ui.input(|i| i.key_pressed(Key::Enter))
                                     && let Some(sec) = parsed
                                 {
@@ -398,14 +402,23 @@ pub fn render_quick_search_modal(
     stage_rect: Rect,
     tokens: &ThemeTokens,
 ) {
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        state.ui.show_quick_search = false;
+        return;
+    }
+
+    let t = crate::components::motion::animate_enter(ctx, "candy_qs_enter", 1, 165.0);
+    let drop_y = -crate::components::motion::travel_px(8.0) * (1.0 - t);
     let mut scrim_clicked = false;
     Area::new(Id::unique("candy_qs_scrim"))
         .fixed_pos(stage_rect.min)
-        .order(Order::Middle)
+        .order(Order::Foreground)
+        .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
             let (sr, resp) = ui.allocate_exact_size(stage_rect.size(), Sense::click());
-            ui.painter().rect_filled(sr, 0.0, tokens.l4_scrim);
+            ui.painter()
+                .rect_filled(sr, 0.0, tokens.l4_scrim.gamma_multiply(t));
             if resp.clicked() {
                 scrim_clicked = true;
             }
@@ -456,13 +469,17 @@ pub fn render_quick_search_modal(
         state.ui.quick_search_selected = 0;
     }
 
+    let mut kb_moved = false;
     if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !hits.is_empty() {
         state.ui.quick_search_selected = (state.ui.quick_search_selected + 1) % hits.len();
+        kb_moved = true;
     }
     if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !hits.is_empty() {
         state.ui.quick_search_selected =
             (state.ui.quick_search_selected + hits.len() - 1) % hits.len();
+        kb_moved = true;
     }
+    let pointer_moved = ctx.input(|i| i.pointer.delta().length_sq() > 0.5);
 
     let mut activate: Option<(Option<usize>, Option<PathBuf>)> = None;
     if ctx.input(|i| i.key_pressed(Key::Enter))
@@ -472,11 +489,16 @@ pub fn render_quick_search_modal(
     }
 
     Area::new(Id::unique("candy_qs_card"))
-        .fixed_pos(Pos2::new(stage_rect.center().x, stage_rect.top() + top_off))
+        .fixed_pos(Pos2::new(
+            stage_rect.center().x,
+            stage_rect.top() + top_off + drop_y,
+        ))
         .pivot(Align2::CENTER_TOP)
         .order(Order::Foreground)
+        .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             modal_card_frame(tokens).show(ui, |ui| {
                 ui.set_width(dialog_w);
                 ui.set_min_height(dialog_h);
@@ -573,7 +595,39 @@ pub fn render_quick_search_modal(
                                                 tokens.control_fill,
                                             );
                                         }
-                                        ui.painter().text(
+                                        let mut right_lim = r.right() - 10.0;
+                                        if !badge.is_empty() {
+                                            let short_badge =
+                                                badge.split_whitespace().next().unwrap_or(badge);
+                                            let g = ui.painter().layout_no_wrap(
+                                                short_badge.to_owned(),
+                                                FontId::monospace(FONT_XS),
+                                                tokens.fg_secondary,
+                                            );
+                                            let bw = (g.size().x + 14.0).clamp(38.0, 110.0).ceil();
+                                            let br = Rect::from_center_size(
+                                                Pos2::new(r.right() - 10.0 - bw * 0.5, r.center().y),
+                                                Vec2::new(bw, 21.0),
+                                            );
+                                            ui.painter().rect_filled(
+                                                br,
+                                                CornerRadius::same(5),
+                                                tokens.control_fill,
+                                            );
+                                            ui.painter().with_clip_rect(br).text(
+                                                br.center(),
+                                                Align2::CENTER_CENTER,
+                                                short_badge,
+                                                FontId::monospace(FONT_XS),
+                                                tokens.fg_secondary,
+                                            );
+                                            right_lim = br.left() - 8.0;
+                                        }
+                                        let text_clip = Rect::from_min_max(
+                                            Pos2::new(r.left() + 12.0, r.top()),
+                                            Pos2::new(right_lim.max(r.left() + 40.0), r.bottom()),
+                                        );
+                                        ui.painter().with_clip_rect(text_clip).text(
                                             Pos2::new(r.left() + 12.0, r.top() + 15.0),
                                             Align2::LEFT_CENTER,
                                             title,
@@ -584,34 +638,21 @@ pub fn render_quick_search_modal(
                                                 tokens.fg_primary
                                             },
                                         );
-                                        ui.painter().text(
+                                        ui.painter().with_clip_rect(text_clip).text(
                                             Pos2::new(r.left() + 12.0, r.bottom() - 12.0),
                                             Align2::LEFT_CENTER,
                                             sub,
                                             FontId::proportional(FONT_XS),
                                             tokens.fg_muted,
                                         );
-                                        if !badge.is_empty() {
-                                            let br = Rect::from_center_size(
-                                                Pos2::new(r.right() - 28.0, r.center().y),
-                                                Vec2::new(38.0, 21.0),
-                                            );
-                                            ui.painter().rect_filled(
-                                                br,
-                                                CornerRadius::same(5),
-                                                tokens.control_fill,
-                                            );
-                                            ui.painter().text(
-                                                br.center(),
-                                                Align2::CENTER_CENTER,
-                                                badge,
-                                                FontId::monospace(FONT_XS),
-                                                tokens.fg_secondary,
-                                            );
+                                        if sel && kb_moved {
+                                            resp.scroll_to_me(None);
                                         }
                                         if resp.hovered() {
                                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                            state.ui.quick_search_selected = i;
+                                            if pointer_moved {
+                                                state.ui.quick_search_selected = i;
+                                            }
                                         }
                                         if resp.clicked() {
                                             activate = Some((*pi, rp.clone()));

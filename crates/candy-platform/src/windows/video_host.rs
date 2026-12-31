@@ -43,18 +43,19 @@ use crate::windows::win_compat::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect,
-    GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowPlacement, GetWindowRect, GWL_STYLE,
-    HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed,
-    LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW,
-    RegisterClassW, SM_CMONITORS, SM_CXBORDER, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYBORDER,
-    SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
-    ShowWindow, WINDOWPLACEMENT, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_NCCALCSIZE,
-    WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC,
-    WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_DLGFRAME,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowPlacement, GetWindowRect, GWL_EXSTYLE,
+    GWL_STYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
+    IsWindowVisible, IsZoomed, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MINMAXINFO,
+    NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW, SM_CMONITORS, SM_CXBORDER, SM_CXPADDEDBORDER,
+    SM_CXSIZEFRAME, SM_CYBORDER, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW,
+    SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_ACTIVATE,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_MOVING, WM_NCCALCSIZE, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZING, WM_TIMER,
+    WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_DISABLED, WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -63,6 +64,7 @@ static MASTER_UI_HWND: AtomicIsize = AtomicIsize::new(0);
 static SLAVE_VIDEO_HWND: AtomicIsize = AtomicIsize::new(0);
 static ORIG_UI_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static VIDEO_LAYER_VISIBLE: AtomicBool = AtomicBool::new(false);
+static UI_HAS_NC_FRAME: AtomicBool = AtomicBool::new(true);
 static EDGE_SNAP_ENABLED: AtomicBool = AtomicBool::new(true);
 static AUDIO_MIN_SIZE_MODE: AtomicBool = AtomicBool::new(false);
 static MINI_LYRICS_OPEN: AtomicBool = AtomicBool::new(true);
@@ -88,6 +90,15 @@ static LAST_MOVING_Y: AtomicI32 = AtomicI32::new(i32::MIN);
 
 const WM_CANDY_TOGGLE_MAXIMIZE: u32 = 0x8000 + 0x43;
 
+#[inline]
+fn ui_frame_pad(dpi: u32) -> i32 {
+    if UI_HAS_NC_FRAME.load(Ordering::Relaxed) {
+        system_metrics_for_dpi(SM_CXSIZEFRAME, dpi) + system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi)
+    } else {
+        0
+    }
+}
+
 const CLASS_NAME_UTF16: &[u16] = &[
     b'C' as u16, b'a' as u16, b'n' as u16, b'd' as u16, b'y' as u16, b'V' as u16, b'i' as u16,
     b'd' as u16, b'e' as u16, b'o' as u16, b'H' as u16, b'o' as u16, b's' as u16, b't' as u16, 0,
@@ -100,8 +111,19 @@ pub struct DualLayerHdrHost {
 }
 
 impl DualLayerHdrHost {
-    /// Create the hidden, input-disabled 10-bit HDR video underlay and subclass `ui_hwnd` to keep it locked underneath.
+    /// Create the hidden, input-disabled 10-bit HDR video underlay and subclass `ui_hwnd` (GPUI default with NC resize frame).
     pub fn bind_overlay(ui_hwnd_raw: isize, edge_snap: bool) -> Result<Self> {
+        Self::bind_overlay_ex(ui_hwnd_raw, edge_snap, true)
+    }
+
+    /// Extended binder allowing borderless `winit` windows (`has_nc_resize_frame = false`) to avoid
+    /// GPUI-specific non-client `WM_NCCALCSIZE` / `frame_pad` compensations.
+    pub fn bind_overlay_ex(
+        ui_hwnd_raw: isize,
+        edge_snap: bool,
+        has_nc_resize_frame: bool,
+    ) -> Result<Self> {
+        UI_HAS_NC_FRAME.store(has_nc_resize_frame, Ordering::Relaxed);
         EDGE_SNAP_ENABLED.store(edge_snap, Ordering::Relaxed);
         VIDEO_LAYER_VISIBLE.store(false, Ordering::Relaxed);
         let ui_hwnd = HWND(ui_hwnd_raw as *mut c_void);
@@ -199,41 +221,46 @@ impl DualLayerHdrHost {
 
     /// Strip Win11 rounded corners and border stroke in fullscreen; restore subtle dark chrome when returning to windowed mode.
     pub fn set_fullscreen_chrome(&self, fullscreen: bool) {
-        FULLSCREEN_CHROME_ACTIVE.store(fullscreen, Ordering::Release);
+        if FULLSCREEN_CHROME_ACTIVE.swap(fullscreen, Ordering::AcqRel) == fullscreen {
+            return;
+        }
         let ui = HWND(self.ui_hwnd as *mut c_void);
         unsafe {
-            let corner: DWM_WINDOW_CORNER_PREFERENCE = if fullscreen {
+            let maximized = WORK_MAXIMIZED.load(Ordering::Acquire) || IsZoomed(ui).as_bool();
+            let corner: DWM_WINDOW_CORNER_PREFERENCE = if fullscreen || maximized {
                 DWMWCP_DONOTROUND
             } else {
                 DWMWCP_ROUND
             };
-            let _ = DwmSetWindowAttribute(
-                ui,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-            );
-            let vid_raw = SLAVE_VIDEO_HWND.load(Ordering::SeqCst);
-            if vid_raw != 0 {
-                let vh = HWND(vid_raw as *mut c_void);
+            if is_win11_or_later() {
                 let _ = DwmSetWindowAttribute(
-                    vh,
+                    ui,
                     DWMWA_WINDOW_CORNER_PREFERENCE,
                     (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
                     size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
                 );
+                let vid_raw = SLAVE_VIDEO_HWND.load(Ordering::SeqCst);
+                if vid_raw != 0 {
+                    let vh = HWND(vid_raw as *mut c_void);
+                    let _ = DwmSetWindowAttribute(
+                        vh,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                        size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                    );
+                }
+                let border_col = if fullscreen || AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
+                    COLORREF(DWMWA_COLOR_NONE)
+                } else {
+                    COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
+                };
+                let _ = DwmSetWindowAttribute(
+                    ui,
+                    DWMWA_BORDER_COLOR,
+                    (&border_col as *const COLORREF).cast(),
+                    size_of::<COLORREF>() as u32,
+                );
             }
-            let border_col = if fullscreen || AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
-                COLORREF(DWMWA_COLOR_NONE)
-            } else {
-                COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
-            };
-            let _ = DwmSetWindowAttribute(
-                ui,
-                DWMWA_BORDER_COLOR,
-                (&border_col as *const COLORREF).cast(),
-                size_of::<COLORREF>() as u32,
-            );
             let _ = SetWindowPos(
                 ui,
                 None,
@@ -617,8 +644,7 @@ impl DualLayerHdrHost {
             if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
                 return None;
             }
-            let frame_pad = system_metrics_for_dpi(SM_CXSIZEFRAME, dpi)
-                + system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
+            let frame_pad = ui_frame_pad(dpi);
 
             let (raw_l, raw_t, raw_r, raw_b) = if WORK_MAXIMIZED.load(Ordering::Acquire) {
                 let sl = SAVED_MAX_L.load(Ordering::Relaxed);
@@ -844,6 +870,23 @@ fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
             } else {
                 let _ = SetWindowRgn(video_hwnd, None, true);
             }
+        }
+
+        // If `ui_hwnd` was unpinned (`HWND_NOTOPMOST`) while `video_hwnd` still holds `WS_EX_TOPMOST`,
+        // Win32 `SetWindowPos(video, Some(ui), ...)` will NOT demote `video_hwnd` out of the topmost band,
+        // causing video to jump ABOVE the transparent UI! Explicitly demote `video_hwnd` first.
+        let ui_topmost = (GetWindowLongW(ui_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+        let vid_topmost = (GetWindowLongW(video_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+        if !ui_topmost && vid_topmost {
+            let _ = SetWindowPos(
+                video_hwnd,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
 
         // `Some(ui_hwnd)` places `video_hwnd` IMMEDIATELY BELOW `ui_hwnd` in Win32 Z-order!
@@ -1099,8 +1142,8 @@ unsafe extern "system" fn ui_master_subclass_proc(
     }
 
     // Eliminate GPUI's 1dp (2px @ 150% DPI) left/right/bottom non-client gap inside `DWMWA_EXTENDED_FRAME_BOUNDS`
-    // that leaked desktop white pixels on `WS_EX_NOREDIRECTIONBITMAP` windows (skipped in fullscreen/maximized).
-    if msg == WM_NCCALCSIZE && wparam.0 != 0 && lparam.0 != 0 {
+    // that leaked desktop white pixels on `WS_EX_NOREDIRECTIONBITMAP` windows (GPUI-only; skipped for `winit` borderless).
+    if msg == WM_NCCALCSIZE && wparam.0 != 0 && lparam.0 != 0 && UI_HAS_NC_FRAME.load(Ordering::Relaxed) {
         unsafe {
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             let has_thickframe = (style & WS_THICKFRAME.0) != 0;
@@ -1195,8 +1238,7 @@ fn handle_display_change_clamp(hwnd: HWND) {
             return;
         }
         let dpi = dpi_for_window(hwnd).max(96);
-        let frame_pad = system_metrics_for_dpi(SM_CXSIZEFRAME, dpi)
-            + system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
+        let frame_pad = ui_frame_pad(dpi);
 
         if WORK_MAXIMIZED.load(Ordering::Acquire) {
             let l = mi.rcWork.left - frame_pad;
@@ -1255,8 +1297,7 @@ fn handle_toggle_work_maximize(hwnd: HWND) {
         };
         let has_mi = GetMonitorInfoW(hmon, &mut mi).as_bool();
         let dpi = dpi_for_window(hwnd).max(96);
-        let frame_pad = system_metrics_for_dpi(SM_CXSIZEFRAME, dpi)
-            + system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
+        let frame_pad = ui_frame_pad(dpi);
 
         if WORK_MAXIMIZED.load(Ordering::Acquire) {
             WORK_MAXIMIZED.store(false, Ordering::Release);

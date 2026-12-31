@@ -27,27 +27,80 @@ use egui::{
 pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect: Rect) {
     let tokens = state.tokens();
 
-    // 1. Right floating Playlist Drawer (`340px`, `right: 16, top: 48, bottom: 90, r: 16`)
-    if state.show_playlist && !state.mini_mode {
-        playlist_drawer::render_playlist_drawer(state, ctx, stage_rect, &tokens);
+    // 1. Right floating Playlist Drawer (`340px`, `210ms` slide-in / `145ms` slide-out)
+    let drawer_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_playlist_drawer_presence",
+        state.show_playlist && !state.mini_mode,
+        210.0,
+        145.0,
+    );
+    if drawer_t > 0.005 {
+        playlist_drawer::render_playlist_drawer(state, ctx, stage_rect, &tokens, drawer_t);
     }
 
-    // 2. Bottom Control Bar Popovers (`compute_control_popover_left` + `Align2::LEFT_BOTTOM`)
-    if let Some(pop) = state.active_popover
-        && pop != ActivePopover::OpenSplitMenu
-        && !state.mini_mode
+    // 2. Bottom Control Bar Popovers — exact GPUI Iron Law #7:
+    //    first open rises 8px (175ms), sibling switch glides horizontally (170ms) with zero bounce,
+    //    close fades out cleanly (125ms).
+    let active_bottom_pop = state
+        .active_popover
+        .filter(|p| *p != ActivePopover::OpenSplitMenu && !state.mini_mode);
+    let pop_is_open = active_bottom_pop.is_some();
+    let pop_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_bottom_popover_presence",
+        pop_is_open,
+        175.0,
+        125.0,
+    );
+    let last_pop_id = Id::unique("candy_last_bottom_popover_kind");
+    let prev_pop: Option<ActivePopover> = ctx
+        .data(|d| d.get_temp::<Option<ActivePopover>>(last_pop_id))
+        .flatten();
+    let fresh_open = prev_pop.is_none() && active_bottom_pop.is_some();
+    let switched = matches!((prev_pop, active_bottom_pop), (Some(prev), Some(curr)) if prev != curr);
+    let display_pop = active_bottom_pop.or(prev_pop);
+    if let Some(curr) = active_bottom_pop {
+        ctx.data_mut(|d| d.insert_temp(last_pop_id, Some(curr)));
+    } else if pop_t <= 0.005 {
+        ctx.data_mut(|d| d.insert_temp(last_pop_id, None::<ActivePopover>));
+        crate::components::motion::reset_enter(ctx, "candy_popover_sibling_fade");
+    }
+    if pop_t > 0.005
+        && let Some(pop) = display_pop
     {
-        popovers::render_control_popover(state, ctx, stage_rect, pop, &tokens);
+        popovers::render_control_popover(
+            state,
+            ctx,
+            stage_rect,
+            pop,
+            &tokens,
+            popovers::PopoverMotion {
+                t: pop_t,
+                fresh_open,
+                switched,
+                is_open: pop_is_open,
+            },
+        );
     }
 
-    // 3. Top-Left Specs & Diagnostics Card (`left: 18, top: 56, w: 400`)
-    if state.show_specs_card && !state.mini_mode {
-        popovers::render_specs_card(state, ctx, stage_rect, &tokens);
+    // 3. Top-Left Specs & Diagnostics Card (`left: 18, top: 56, w: 400`, `180ms` drop-in / `130ms` out)
+    let specs_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_specs_card_presence",
+        state.show_specs_card && !state.mini_mode,
+        180.0,
+        130.0,
+    );
+    if specs_t > 0.005 {
+        popovers::render_specs_card(state, ctx, stage_rect, &tokens, specs_t);
     }
 
     // 4. Right-Click Context Menu (Canvas / Playlist Row / Timeline)
     if let Some(cm) = state.ui.context_menu.clone() {
         render_context_menu(state, ctx, stage_rect, cm, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_context_menu_enter");
     }
 
     // 5. Fullscreen Status Pill (Live Clock & Battery when fullscreen)
@@ -66,30 +119,46 @@ pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect:
         render_split_drop_zones(state, ctx, stage_rect, &tokens);
     }
 
-    // 8. L4 Scrim + L3 Centered Modals
+    // 8. L4 Scrim + L3 Centered Modals (reset enter animation cleanly on close)
     if state.show_settings {
         settings_modal::render_settings_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_settings_modal_enter");
     }
     if state.pending_folder_import.is_some() {
         modals::render_folder_import_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_folder_import_enter");
     }
     if state.show_open_url {
         modals::render_open_url_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_open_url_enter");
     }
     if state.show_goto_time {
         modals::render_goto_time_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_goto_time_enter");
     }
     if state.ui.show_quick_search {
         modals::render_quick_search_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_qs_enter");
     }
     if state.ui.show_contact_sheet {
         modals::render_contact_sheet_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_contact_sheet_enter");
     }
     if state.ui.show_gif_snap {
         modals::render_gif_snap_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_gif_snap_enter");
     }
     if state.ui.error_card.is_some() {
         render_error_recovery_card(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_error_recovery_enter");
     }
 
     // 9. Hold-Speed Top-Center Pill (`2.0x 长按加速中`)
@@ -98,30 +167,63 @@ pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect:
     }
 
     // 10. Top-Left Status Toast HUD (`left: 20, top: 48/18, h: 30, r: 9`, semantic icon + meter)
-    if let Some((msg, _)) = &state.toast_message.clone() {
-        render_status_toast_hud(state, ctx, stage_rect, msg, &tokens);
+    if let Some((msg, ts)) = state.toast_message.clone() {
+        render_status_toast_hud(state, ctx, stage_rect, &msg, ts, &tokens);
     }
 
-    // 11. Bottom-Left Playlist Undo Toast (`Ctrl+Z`, 4.5s)
-    if let Some((_, _, ts)) = &state.ui.undo_deleted_playlist {
-        if ts.elapsed().as_secs_f32() < 4.5 {
-            render_undo_toast(state, ctx, stage_rect, &tokens);
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    // 11. Bottom-Left Playlist Undo Toast (`Ctrl+Z`, 4.5s with smooth entrance & fade-out)
+    if let Some((_, _, _, ts)) = state.ui.undo_deleted_playlist {
+        let elapsed = ts.elapsed().as_secs_f32();
+        if elapsed < 4.5 {
+            render_undo_toast(state, ctx, stage_rect, elapsed, &tokens);
+            let next_ms = if elapsed < 0.2 || elapsed > 4.2 { 16 } else { 150 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(next_ms));
         } else {
             state.ui.undo_deleted_playlist = None;
         }
     }
 }
 
-/// Exact GPUI Top-Left Status Toast HUD (`left: 20, top: 48, h: 30, max_w: 360, px: 12, r: 9`).
+/// Exact GPUI Top-Left Status Toast HUD (`left: 20, top: 48, h: 30, max_w: 360, px: 12, r: 9`)
+/// with restrained `140ms` entrance and `240ms` fade-out before expiry.
 fn render_status_toast_hud(
     state: &mut PlayerState,
     ctx: &egui::Context,
     stage_rect: Rect,
     msg: &str,
+    updated_at: std::time::Instant,
     tokens: &ThemeTokens,
 ) {
-    let top_y = stage_rect.top() + 48.0;
+    use candy_core::state::OsdStyle;
+    let osd_style = state.settings.playback.osd_style;
+    if osd_style == OsdStyle::Off {
+        return;
+    }
+
+    let entered_at = state.ui.toast_entered_at.unwrap_or(updated_at);
+    let in_elapsed = entered_at.elapsed().as_secs_f32();
+    let out_elapsed = updated_at.elapsed().as_secs_f32();
+    let in_dur = crate::components::motion::motion_secs(140.0);
+    let out_dur = crate::components::motion::motion_secs(240.0);
+    let total = 2.6f32;
+    let t_in = crate::components::motion::ease_out_quint((in_elapsed / in_dur).clamp(0.0, 1.0));
+    let t_out = if out_elapsed > total - out_dur {
+        1.0 - crate::components::motion::ease_out_quint(
+            ((out_elapsed - (total - out_dur)) / out_dur).clamp(0.0, 1.0),
+        )
+    } else {
+        1.0
+    };
+    let alpha = (t_in * t_out).clamp(0.0, 1.0);
+    if in_elapsed < in_dur || out_elapsed >= total - out_dur - 0.02 {
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    } else {
+        let wait_ms = ((total - out_dur - out_elapsed).max(0.05) * 1000.0) as u64;
+        ctx.request_repaint_after(std::time::Duration::from_millis(wait_ms.min(250)));
+    }
+    let drop_y = -crate::components::motion::travel_px(5.0) * (1.0 - t_in);
+
+    let top_y = stage_rect.top() + 48.0 + drop_y;
     let (pos, pivot) = if state.show_specs_card {
         (Pos2::new(stage_rect.right() - 20.0, top_y), Align2::RIGHT_TOP)
     } else {
@@ -141,13 +243,16 @@ fn render_status_toast_hud(
         ToastKind::Info => (IconKind::Play, tokens.accent_primary),
     };
     let meter = state.ui.toast_meter;
+    let minimal = osd_style == OsdStyle::MinimalText;
 
     Area::new(Id::unique("candy_status_toast_hud"))
         .fixed_pos(pos)
         .pivot(pivot)
         .order(Order::Tooltip)
+        .fade_in(false)
         .interactable(false)
         .show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
             Frame::new()
                 .fill(tokens.l_osd_badge)
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
@@ -163,15 +268,19 @@ fn render_status_toast_hud(
                     ui.set_max_width(360.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon_in_rect(ui, &mut state.icons, icon_kind, ir, 14.0, icon_color);
+                        if !minimal {
+                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            paint_icon_in_rect(ui, &mut state.icons, icon_kind, ir, 14.0, icon_color);
+                        }
                         ui.label(
                             egui::RichText::new(msg)
                                 .size(13.0)
                                 .strong()
                                 .color(tokens.fg_primary),
                         );
-                        if let Some(frac) = meter {
+                        if !minimal
+                            && let Some(frac) = meter
+                        {
                             let (mr, _) = ui.allocate_exact_size(Vec2::new(54.0, 4.0), Sense::hover());
                             ui.painter().rect_filled(
                                 mr,
@@ -205,6 +314,7 @@ fn render_hold_speed_pill(
         .fixed_pos(Pos2::new(stage_rect.center().x, stage_rect.top() + 54.0))
         .pivot(Align2::CENTER_TOP)
         .order(Order::Tooltip)
+        .fade_in(false)
         .interactable(false)
         .show(ctx, |ui| {
             Frame::new()
@@ -242,6 +352,9 @@ fn render_format_certification_osd(
     stage_rect: Rect,
     tokens: &ThemeTokens,
 ) {
+    if state.settings.playback.osd_style == candy_core::state::OsdStyle::Off {
+        return;
+    }
     // Only show briefly when media carries HDR / Hi-Res / Dolby / DTS badge or during active HDR passthrough.
     let badge_upper = state.track_spec_badge.to_ascii_uppercase();
     let is_hires = badge_upper.contains("HI-RES")
@@ -251,6 +364,7 @@ fn render_format_certification_osd(
     let is_hdr = badge_upper.contains("HDR") || badge_upper.contains("DV");
     let is_dolby = badge_upper.contains("DOLBY") || badge_upper.contains("ATMOS");
     let is_dts = badge_upper.contains("DTS");
+    let idle_sec = state.hud_last_activity.elapsed().as_secs_f32();
 
     let (kind, title, sub) = if is_dolby {
         (IconKind::DolbyDoubleD, "Dolby Vision / Atmos", "硬件直通")
@@ -258,7 +372,9 @@ fn render_format_certification_osd(
         (IconKind::Hdr10Badge, "HDR10", "10-bit 广色域")
     } else if is_dts {
         (IconKind::DtsBadge, "DTS-HD MA", "多声道源码")
-    } else if is_hires && state.stage_mode == StageMode::Audio && state.hud_last_activity.elapsed().as_secs_f32() < 3.5 {
+    } else if is_hires && state.stage_mode == StageMode::Audio && idle_sec < 3.5 {
+        let rem = (3.5 - idle_sec).max(0.05);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(rem));
         (IconKind::HiResWave, "Hi-Res Audio", "无损母带解析")
     } else {
         return;
@@ -268,10 +384,12 @@ fn render_format_certification_osd(
         return;
     }
 
+    let icon_w = (22.0 * kind.aspect_ratio()).ceil().max(24.0);
     Area::new(Id::unique("candy_format_cert_osd"))
         .fixed_pos(Pos2::new(stage_rect.right() - 22.0, stage_rect.top() + 54.0))
         .pivot(Align2::RIGHT_TOP)
-        .order(Order::Foreground)
+        .order(Order::Middle)
+        .fade_in(false)
         .interactable(false)
         .show(ctx, |ui| {
             Frame::new()
@@ -283,7 +401,7 @@ fn render_format_certification_osd(
                     ui.set_min_height(34.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                        let (ir, _) = ui.allocate_exact_size(Vec2::new(icon_w, 24.0), Sense::hover());
                         paint_icon_in_rect(ui, &mut state.icons, kind, ir, 22.0, tokens.accent_hdr);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
@@ -315,6 +433,7 @@ fn render_fullscreen_status_pill(
         state.ui.cached_clock_hhmm = state.platform.local_clock_hhmm();
         state.ui.last_clock_poll = std::time::Instant::now();
     }
+    ctx.request_repaint_after(std::time::Duration::from_secs(15));
     let bat = state.platform.read_battery_status();
     let label = if bat.has_battery {
         let chg = if bat.is_charging { "⚡" } else { "" };
@@ -326,7 +445,8 @@ fn render_fullscreen_status_pill(
     Area::new(Id::unique("candy_fullscreen_clock_pill"))
         .fixed_pos(Pos2::new(stage_rect.right() - 20.0, stage_rect.top() + 14.0))
         .pivot(Align2::RIGHT_TOP)
-        .order(Order::Foreground)
+        .order(Order::Middle)
+        .fade_in(false)
         .interactable(false)
         .show(ctx, |ui| {
             Frame::new()
@@ -362,6 +482,7 @@ fn render_split_drop_zones(
     Area::new(Id::unique("candy_split_drop_zones"))
         .fixed_pos(stage_rect.min)
         .order(Order::Tooltip)
+        .fade_in(false)
         .interactable(false)
         .show(ctx, |ui| {
             let mut paint_zone = |ui: &mut egui::Ui, r: Rect, active: bool, kind: IconKind, txt: &str| {
@@ -425,15 +546,33 @@ fn render_undo_toast(
     state: &mut PlayerState,
     ctx: &egui::Context,
     stage_rect: Rect,
+    elapsed: f32,
     tokens: &ThemeTokens,
 ) {
+    let in_dur = crate::components::motion::motion_secs(160.0);
+    let out_dur = crate::components::motion::motion_secs(260.0);
+    let t_in = crate::components::motion::ease_out_quint((elapsed / in_dur).clamp(0.0, 1.0));
+    let t_out = if elapsed > 4.5 - out_dur {
+        1.0 - crate::components::motion::ease_out_quint(
+            ((elapsed - (4.5 - out_dur)) / out_dur).clamp(0.0, 1.0),
+        )
+    } else {
+        1.0
+    };
+    let alpha = (t_in * t_out).clamp(0.0, 1.0);
+    let rise_y = crate::components::motion::travel_px(8.0) * (1.0 - t_in);
     let mut do_undo = false;
     Area::new(Id::unique("candy_playlist_undo_toast"))
-        .fixed_pos(Pos2::new(stage_rect.left() + 20.0, stage_rect.bottom() - 96.0))
+        .fixed_pos(Pos2::new(
+            stage_rect.left() + 20.0,
+            stage_rect.bottom() - 96.0 + rise_y,
+        ))
         .pivot(Align2::LEFT_BOTTOM)
-        .order(Order::Foreground)
-        .interactable(true)
+        .order(Order::Middle)
+        .fade_in(false)
+        .interactable(alpha > 0.35)
         .show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
             Frame::new()
                 .fill(tokens.l2_popover)
                 .stroke(Stroke::new(1.0, tokens.border_glass))
@@ -597,12 +736,22 @@ fn render_context_menu(
             .clamp(stage_rect.top() + 8.0, (stage_rect.bottom() - est_h - 8.0).max(stage_rect.top() + 8.0)),
     );
 
+    let t = crate::components::motion::animate_enter(
+        ctx,
+        "candy_context_menu_enter",
+        crate::components::motion::hash_key(&(raw_pos.x.to_bits(), raw_pos.y.to_bits())),
+        140.0,
+    );
+    let drop_y = -crate::components::motion::travel_px(5.0) * (1.0 - t);
+
     let mut close_menu = false;
     let resp = Area::new(Id::unique("candy_context_menu"))
-        .fixed_pos(pos)
+        .fixed_pos(Pos2::new(pos.x, pos.y + drop_y))
         .order(Order::Tooltip)
+        .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             Frame::new()
                 .fill(tokens.l3_modal)
                 .stroke(Stroke::new(1.0, tokens.border_modal))
@@ -740,10 +889,11 @@ fn render_context_menu(
                 });
         });
 
-    if close_menu
-        || (ctx.input(|i| i.pointer.any_pressed()) && !resp.response.hovered())
-        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-    {
+    let outside_click = ctx.input(|i| i.pointer.any_pressed())
+        && ctx
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| !resp.response.rect.contains(p));
+    if close_menu || outside_click || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.ui.context_menu = None;
     }
 }

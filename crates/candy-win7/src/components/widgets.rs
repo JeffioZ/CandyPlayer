@@ -141,7 +141,8 @@ pub fn modal_card_frame(tokens: &ThemeTokens) -> Frame {
         })
 }
 
-/// Paint a full-window L4 scrim (`#04060A8F`) + centered L3 modal card (`r = 16`).
+/// Paint a full-window L4 scrim (`#04060A8F`) + centered L3 modal card (`r = 16`)
+/// with restrained GPUI `180ms ease_out_quint` fade & `10px` gentle rise.
 /// Returns `true` if the user clicked the scrim outside the card to dismiss.
 pub fn show_modal_dialog<R>(
     ctx: &egui::Context,
@@ -152,14 +153,18 @@ pub fn show_modal_dialog<R>(
     tokens: &ThemeTokens,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> (bool, R) {
+    let t = crate::components::motion::animate_enter(ctx, &format!("{id}_enter"), 1, 180.0);
+    let rise_y = crate::components::motion::travel_px(10.0) * (1.0 - t);
     let mut scrim_clicked = false;
     Area::new(Id::unique(format!("{id}_scrim")))
         .fixed_pos(stage_rect.min)
-        .order(Order::Middle)
+        .order(Order::Foreground)
+        .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
             let (sr, resp) = ui.allocate_exact_size(stage_rect.size(), Sense::click());
-            ui.painter().rect_filled(sr, 0.0, tokens.l4_scrim);
+            ui.painter()
+                .rect_filled(sr, 0.0, tokens.l4_scrim.gamma_multiply(t));
             if resp.clicked() {
                 scrim_clicked = true;
             }
@@ -170,10 +175,12 @@ pub fn show_modal_dialog<R>(
     let mut inner_ret = None;
 
     Area::new(Id::unique(format!("{id}_card")))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, rise_y))
         .order(Order::Foreground)
+        .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             modal_card_frame(tokens).show(ui, |ui| {
                 ui.set_width(clamped_w);
                 ui.set_min_height(clamped_h);
@@ -495,7 +502,7 @@ pub fn pill_group(
         })
         .collect();
     let total_w = item_widths.iter().sum::<f32>() + 4.0 + (options.len().saturating_sub(1) as f32) * 2.0;
-    let (outer, _) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
+    let (outer, outer_resp) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
     ui.painter()
         .rect_filled(outer, CornerRadius::same(RADIUS_SM), tokens.pill_track);
     ui.painter().rect_stroke(
@@ -508,11 +515,7 @@ pub fn pill_group(
     let mut x = outer.left() + 2.0;
     for (idx, (&label, &w)) in options.iter().zip(item_widths.iter()).enumerate() {
         let item_rect = Rect::from_min_size(Pos2::new(x, outer.top() + 2.0), Vec2::new(w, 24.0));
-        let resp = ui.interact(
-            item_rect,
-            ui.make_persistent_id(format!("pill_{label}_{idx}")),
-            Sense::click(),
-        );
+        let resp = ui.interact(item_rect, outer_resp.id.with(idx), Sense::click());
         let is_active = active == Some(idx);
         if is_active {
             ui.painter()
@@ -1056,6 +1059,7 @@ pub fn dropdown_select(
         let popup_resp = Area::new(Id::unique(format!("dd_menu_{id}")))
             .fixed_pos(Pos2::new(rect.left(), rect.bottom() + 4.0))
             .order(Order::Tooltip)
+            .fade_in(false)
             .interactable(true)
             .show(ui.ctx(), |ui| {
                 Frame::new()
@@ -1119,8 +1123,9 @@ pub fn dropdown_select(
                     });
             });
         if ui.input(|i| i.pointer.any_pressed())
-            && !resp.hovered()
-            && !popup_resp.response.hovered()
+            && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+            && !rect.contains(p)
+            && !popup_resp.response.rect.contains(p)
         {
             is_open = false;
         }
@@ -1241,6 +1246,14 @@ pub fn show_tooltip_pill(
     shortcut: Option<&str>,
     tokens: &ThemeTokens,
 ) {
+    crate::components::motion::mark_tooltip_shown(ctx);
+    let t = crate::components::motion::animate_enter(
+        ctx,
+        "candy_tooltip_pill_enter",
+        crate::components::motion::hash_key(&(label, shortcut)),
+        115.0,
+    );
+    let travel = crate::components::motion::travel_px(4.0) * (1.0 - t);
     let vp = ctx.input(|i| i.viewport_rect());
     let flip_below = anchor_rect.top() < vp.top() + 58.0;
     let pivot = if flip_below {
@@ -1249,9 +1262,9 @@ pub fn show_tooltip_pill(
         Align2::CENTER_BOTTOM
     };
     let y = if flip_below {
-        anchor_rect.bottom() + 8.0
+        anchor_rect.bottom() + 8.0 - travel
     } else {
-        anchor_rect.top() - 8.0
+        anchor_rect.top() - 8.0 + travel
     };
     let x = anchor_rect.center().x.clamp(vp.left() + 72.0, vp.right() - 72.0);
 
@@ -1260,8 +1273,10 @@ pub fn show_tooltip_pill(
         .pivot(pivot)
         .constrain_to(vp.shrink(6.0))
         .order(Order::Tooltip)
+        .fade_in(false)
         .interactable(false)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             Frame::new()
                 .fill(tokens.l3_modal)
                 .stroke(Stroke::new(1.0, tokens.border_modal))

@@ -190,26 +190,38 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
     }
 
     // 4. Split dropdown menu — 1:1 GPUI (`w: 184px, p: 5px, r: 12px, bg: l3_modal, border_glass`)
-    if split_open {
+    //    with restrained 150ms open / 110ms close fade & 6px settle.
+    let split_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_open_split_dropdown_presence",
+        split_open,
+        150.0,
+        110.0,
+    );
+    if split_t > 0.005 {
         let menu_w = 184.0;
+        let travel = crate::components::motion::travel_px(6.0) * (1.0 - split_t);
         let (menu_pos, pivot) = if flip_dropdown_up {
             (
-                Pos2::new(pill_rect.center().x, pill_rect.top() - 8.0),
+                Pos2::new(pill_rect.center().x, pill_rect.top() - 8.0 + travel),
                 egui::Align2::CENTER_BOTTOM,
             )
         } else {
             (
-                Pos2::new(pill_rect.center().x, pill_rect.bottom() + 8.0),
+                Pos2::new(pill_rect.center().x, pill_rect.bottom() + 8.0 - travel),
                 egui::Align2::CENTER_TOP,
             )
         };
 
         let mut action: Option<u8> = None;
-        Area::new(Id::unique("candy_open_split_dropdown"))
-            .order(Order::Foreground)
+        let menu_resp = Area::new(Id::unique("candy_open_split_dropdown"))
+            .order(Order::Middle)
+            .fade_in(false)
             .fixed_pos(menu_pos)
             .pivot(pivot)
+            .interactable(split_open)
             .show(ctx, |ui| {
+                ui.multiply_opacity(split_t);
                 Frame::new()
                     .fill(tokens.l3_modal)
                     .stroke(Stroke::new(1.0, tokens.border_glass))
@@ -268,6 +280,16 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
                         }
                     });
             });
+
+        if split_open
+            && action.is_none()
+            && ctx.input(|i| i.pointer.any_pressed())
+            && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
+            && !menu_resp.response.rect.contains(p)
+            && !caret_rect.contains(p)
+        {
+            state.active_popover = None;
+        }
 
         match action {
             Some(1) => {

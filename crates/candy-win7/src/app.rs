@@ -239,9 +239,34 @@ impl CandyWin7App {
         }
     }
 
+    #[cfg(target_family = "windows")]
+    pub fn has_prev_next(&self) -> bool {
+        self.state.playlist.len() > 1
+    }
+
+    #[cfg(target_family = "windows")]
+    pub fn taskbar_prev(&mut self, ctx: &egui::Context) {
+        self.state.step_playlist(ctx, -1);
+    }
+
+    #[cfg(target_family = "windows")]
+    pub fn taskbar_toggle_play_pause(&mut self) {
+        self.state.toggle_play_pause();
+    }
+
+    #[cfg(target_family = "windows")]
+    pub fn taskbar_next(&mut self, ctx: &egui::Context) {
+        self.state.step_playlist(ctx, 1);
+    }
+
+    pub fn tick_while_minimized(&mut self, ctx: &egui::Context) {
+        self.state.tick_playback(ctx, true);
+    }
+
     /// Rebuild cached GPU textures after a D3D11 `DXGI_ERROR_DEVICE_REMOVED` recovery.
     pub fn invalidate_gpu_textures(&mut self, ctx: &egui::Context) {
         self.state.icons.clear();
+        self.state.cadence.invalidate_texture();
         let backdrop = upload_texture(
             ctx,
             "candy_backdrop_recovered",
@@ -251,6 +276,17 @@ impl CandyWin7App {
         self.state.prev_backdrop_tex = None;
         self.state.cover_tex = None;
         self.state.cover_hash = None;
+    }
+
+    fn any_modal_open(&self) -> bool {
+        self.state.show_settings
+            || self.state.show_open_url
+            || self.state.show_goto_time
+            || self.state.pending_folder_import.is_some()
+            || self.state.ui.show_quick_search
+            || self.state.ui.show_contact_sheet
+            || self.state.ui.show_gif_snap
+            || self.state.ui.error_card.is_some()
     }
 
     fn handle_shortcuts_and_drops(&mut self, ctx: &egui::Context) {
@@ -274,18 +310,69 @@ impl CandyWin7App {
             self.state.hud_last_activity = Instant::now();
         }
 
+        // While recording a custom hotkey in Settings, let the Settings modal consume ALL keys
+        // (including Escape to cancel recording) without firing global playback shortcuts.
+        if self.state.ui.recording_hotkey_id.is_some() {
+            return;
+        }
+
         if ctx.egui_wants_keyboard_input() {
             return;
         }
 
         let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
         let shift = ctx.input(|i| i.modifiers.shift);
+        let modal_open = self.any_modal_open();
 
         if ctx.input(|i| i.key_pressed(Key::K)) && ctrl {
             self.state.ui.show_quick_search = !self.state.ui.show_quick_search;
             self.state.ui.quick_search_query.clear();
             self.state.ui.quick_search_selected = 0;
+            return;
         }
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.state.ui.context_menu.is_some() {
+                self.state.ui.context_menu = None;
+            } else if self.state.ui.error_card.is_some() {
+                self.state.ui.error_card = None;
+            } else if self.state.pending_folder_import.is_some() {
+                self.state.pending_folder_import = None;
+            } else if self.state.ui.show_quick_search {
+                self.state.ui.show_quick_search = false;
+            } else if self.state.ui.show_contact_sheet {
+                self.state.ui.show_contact_sheet = false;
+            } else if self.state.ui.show_gif_snap {
+                self.state.ui.show_gif_snap = false;
+            } else if self.state.ui.playlist_loop_menu_open
+                || self.state.ui.playlist_sort_menu_open
+                || self.state.ui.playlist_more_menu_open
+            {
+                self.state.ui.playlist_loop_menu_open = false;
+                self.state.ui.playlist_sort_menu_open = false;
+                self.state.ui.playlist_more_menu_open = false;
+            } else if self.state.active_popover.is_some() {
+                self.state.active_popover = None;
+            } else if self.state.show_open_url {
+                self.state.show_open_url = false;
+            } else if self.state.show_goto_time {
+                self.state.show_goto_time = false;
+            } else if self.state.show_settings {
+                self.state.show_settings = false;
+            } else if self.state.show_specs_card {
+                self.state.show_specs_card = false;
+            } else if self.state.is_fullscreen {
+                self.state.toggle_fullscreen(ctx);
+            } else if self.state.show_playlist {
+                self.state.show_playlist = false;
+            }
+            return;
+        }
+
+        if modal_open {
+            return;
+        }
+
         if ctx.input(|i| i.key_pressed(Key::Z)) && ctrl {
             self.state.undo_playlist_delete(ctx);
         }
@@ -359,31 +446,6 @@ impl CandyWin7App {
         }
         if ctx.input(|i| i.key_pressed(Key::Tab)) {
             self.state.show_specs_card = !self.state.show_specs_card;
-        }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.state.ui.context_menu.is_some() {
-                self.state.ui.context_menu = None;
-            } else if self.state.ui.show_quick_search {
-                self.state.ui.show_quick_search = false;
-            } else if self.state.ui.show_contact_sheet {
-                self.state.ui.show_contact_sheet = false;
-            } else if self.state.ui.show_gif_snap {
-                self.state.ui.show_gif_snap = false;
-            } else if self.state.active_popover.is_some() {
-                self.state.active_popover = None;
-            } else if self.state.show_open_url {
-                self.state.show_open_url = false;
-            } else if self.state.show_goto_time {
-                self.state.show_goto_time = false;
-            } else if self.state.show_settings {
-                self.state.show_settings = false;
-            } else if self.state.show_specs_card {
-                self.state.show_specs_card = false;
-            } else if self.state.is_fullscreen {
-                self.state.toggle_fullscreen(ctx);
-            } else if self.state.show_playlist {
-                self.state.show_playlist = false;
-            }
         }
     }
 
@@ -493,13 +555,14 @@ impl CandyWin7App {
         let ctx = ui.ctx().clone();
         apply_candy_visuals(&ctx, &self.state.tokens());
         self.handle_shortcuts_and_drops(&ctx);
-        self.state.tick_playback(&ctx);
 
         let stage_bg = if self.is_active_d3d11_video() {
             Color32::TRANSPARENT
         } else {
             self.state.tokens().l0_stage
         };
+
+        let mut d3d11_hud_hidden = false;
 
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(stage_bg))
@@ -534,22 +597,53 @@ impl CandyWin7App {
                     self.render_video_stage(ui, rect);
                 }
 
-                let show_hud = self.state.stage_mode != StageMode::Video
+                let hovering_chrome = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
+                    p.y <= rect.top() + 56.0 || p.y >= rect.bottom() - 104.0
+                });
+                let hud_idle_elapsed = self.state.hud_last_activity.elapsed().as_secs_f32();
+                let hud_pinned_open = self.state.stage_mode != StageMode::Video
                     || self.state.audio_only_mode
+                    || self.state.settings.general.chrome_always_visible
                     || self.state.active_paused()
+                    || hovering_chrome
                     || self.state.show_playlist
                     || self.state.active_popover.is_some()
                     || self.state.show_specs_card
-                    || self.state.show_settings
-                    || self.state.hud_last_activity.elapsed().as_secs_f32() < HUD_IDLE_HIDE_SECS;
+                    || self.state.ui.context_menu.is_some()
+                    || self.any_modal_open();
+                let show_hud = hud_pinned_open || hud_idle_elapsed < HUD_IDLE_HIDE_SECS;
 
-                if show_hud {
-                    render_titlebar(&mut self.state, &ctx, rect);
-                    render_control_bar(&mut self.state, &ctx, rect);
+                if !hud_pinned_open && hud_idle_elapsed < HUD_IDLE_HIDE_SECS {
+                    let rem = (HUD_IDLE_HIDE_SECS - hud_idle_elapsed).max(0.05);
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f32(rem));
+                }
+
+                let hud_t = crate::components::motion::animate_presence(
+                    &ctx,
+                    "candy_hud_chrome_presence",
+                    show_hud,
+                    160.0,
+                    220.0,
+                );
+                if hud_t > 0.005 {
+                    render_titlebar(&mut self.state, &ctx, rect, hud_t);
+                    render_control_bar(&mut self.state, &ctx, rect, hud_t);
                 }
 
                 render_overlays(&mut self.state, &ctx, rect);
+
+                d3d11_hud_hidden = self.is_active_d3d11_video()
+                    && hud_t <= 0.005
+                    && !self.state.show_playlist
+                    && self.state.active_popover.is_none()
+                    && !self.state.show_specs_card
+                    && self.state.toast_message.is_none()
+                    && self.state.ui.context_menu.is_none()
+                    && !self.any_modal_open();
             });
+
+        self.state.tick_playback(&ctx, d3d11_hud_hidden);
+        crate::components::motion::reset_tooltip_if_unused(&ctx);
     }
 
     pub fn on_exit(&mut self) {

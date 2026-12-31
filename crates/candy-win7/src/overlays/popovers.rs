@@ -21,13 +21,28 @@ use egui::{
     Rect, ScrollArea, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
 };
 
+#[derive(Debug, Clone, Copy)]
+pub struct PopoverMotion {
+    pub t: f32,
+    pub fresh_open: bool,
+    pub switched: bool,
+    pub is_open: bool,
+}
+
 pub fn render_control_popover(
     state: &mut PlayerState,
     ctx: &egui::Context,
     stage_rect: Rect,
     pop: ActivePopover,
     tokens: &ThemeTokens,
+    motion: PopoverMotion,
 ) {
+    let PopoverMotion {
+        t: pop_t,
+        fresh_open,
+        switched,
+        is_open,
+    } = motion;
     let (w, offset_right) = match pop {
         ActivePopover::Speed => (312.0, 271.0),
         ActivePopover::Video => (376.0, 229.0),
@@ -38,16 +53,41 @@ pub fn render_control_popover(
         ActivePopover::OpenSplitMenu => return,
     };
 
-    let left_x = compute_control_popover_left(stage_rect, w, offset_right);
-    // Exact GPUI bottom anchor: `bottom: 100px` above the `78px` capsule (`bottom: 14` + `78` + `8` gap).
-    let anchor_pos = Pos2::new(left_x, stage_rect.bottom() - 100.0);
+    let target_left_x = compute_control_popover_left(stage_rect, w, offset_right);
+    let left_x = crate::components::motion::animate_popover_glide_x(
+        ctx,
+        fresh_open,
+        switched,
+        target_left_x,
+    );
+    let travel_y = if is_open {
+        crate::components::motion::travel_px(8.0) * (1.0 - pop_t)
+    } else {
+        crate::components::motion::travel_px(6.0) * (1.0 - pop_t)
+    };
+    let content_opacity = if !fresh_open && pop_t > 0.85 {
+        let sub_t = crate::components::motion::animate_enter(
+            ctx,
+            "candy_popover_sibling_fade",
+            crate::components::motion::hash_key(&format!("{pop:?}")),
+            110.0,
+        );
+        (0.84 + 0.16 * sub_t) * pop_t
+    } else {
+        pop_t
+    };
 
-    let area_resp = Area::new(Id::unique(format!("candy_popover_{pop:?}")))
+    // Exact GPUI bottom anchor: `bottom: 100px` above the `78px` capsule (`bottom: 14` + `78` + `8` gap).
+    let anchor_pos = Pos2::new(left_x, stage_rect.bottom() - 100.0 + travel_y);
+
+    let area_resp = Area::new(Id::unique("candy_bottom_control_popover"))
         .fixed_pos(anchor_pos)
         .pivot(Align2::LEFT_BOTTOM)
-        .order(Order::Foreground)
-        .interactable(true)
+        .order(Order::Middle)
+        .fade_in(false)
+        .interactable(is_open)
         .show(ctx, |ui| {
+            ui.multiply_opacity(content_opacity);
             popover_card_frame(tokens).show(ui, |ui| {
                 ui.set_width(w - 28.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -66,7 +106,8 @@ pub fn render_control_popover(
         });
 
     // Click outside popover (and outside bottom control bar) dismisses cleanly.
-    if ctx.input(|i| i.pointer.primary_pressed())
+    if is_open
+        && ctx.input(|i| i.pointer.primary_pressed())
         && let Some(ptr) = ctx.input(|i| i.pointer.interact_pos())
         && !area_resp.response.rect.contains(ptr)
         && ptr.y < stage_rect.bottom() - 92.0
@@ -233,11 +274,20 @@ fn render_video_popover(
                 popover_divider_row(ui, "填充模式", false, tokens, |ui| {
                     if let Some(idx) = pill_group(ui, &["完整", "裁剪", "拉伸"], Some(state.ui.video_fit_mode), tokens) {
                         state.ui.video_fit_mode = idx;
-                        let panscan = match idx {
-                            1 => "1.0",
-                            _ => "0.0",
-                        };
-                        let _ = state.engine.set_property_str("panscan", panscan);
+                        match idx {
+                            1 => {
+                                let _ = state.engine.set_property_str("keepaspect", "yes");
+                                let _ = state.engine.set_property_str("panscan", "1.0");
+                            }
+                            2 => {
+                                let _ = state.engine.set_property_str("panscan", "0.0");
+                                let _ = state.engine.set_property_str("keepaspect", "no");
+                            }
+                            _ => {
+                                let _ = state.engine.set_property_str("panscan", "0.0");
+                                let _ = state.engine.set_property_str("keepaspect", "yes");
+                            }
+                        }
                     }
                 });
 
@@ -363,6 +413,8 @@ fn render_video_popover(
         state.video_tune = VideoTuneState::default();
         state.ui.video_scene_mode = 0;
         state.ui.video_fit_mode = 0;
+        let _ = state.engine.set_property_str("panscan", "0.0");
+        let _ = state.engine.set_property_str("keepaspect", "yes");
         state.apply_video_tune();
     }
 }
@@ -683,6 +735,9 @@ fn render_subtitle_popover(
 
     let dirty = state.sub_delay_sec.abs() > 0.01
         || state.settings.av.subtitle_font_size_px != 20
+        || !state.settings.av.subtitle_color_hex.eq_ignore_ascii_case("#F8FAFC")
+        || !state.settings.av.subtitle_stroke
+        || state.settings.av.ass_override_default
         || state.ui.sub_pos_top;
     if popover_footer_bar(
         ui,
@@ -703,6 +758,9 @@ fn render_subtitle_popover(
         let _ = state.engine.set_property_str("sub-delay", "0");
         let _ = state.engine.set_property_str("sub-scale", "1.0");
         let _ = state.engine.set_property_str("sub-pos", "96");
+        let _ = state.engine.set_property_str("sub-color", "#F8FAFC");
+        let _ = state.engine.set_property_str("sub-border-size", "2.5");
+        let _ = state.engine.set_property_str("sub-ass-override", "no");
         state.save_settings();
     }
 }
@@ -780,7 +838,9 @@ fn render_lyrics_popover(
         state.open_external_lyrics_dialog(ctx);
     }
 
-    let dirty = state.ui.lyrics_offset_sec.abs() > 0.01 || state.settings.av.lyric_font_size_px != 22;
+    let dirty = state.ui.lyrics_offset_sec.abs() > 0.01
+        || state.settings.av.lyric_font_size_px != 22
+        || !state.settings.av.show_bilingual_lyric_translation;
     if popover_footer_bar(
         ui,
         &format!("字号 {}px · 偏移 {:+.1}s", state.settings.av.lyric_font_size_px, state.ui.lyrics_offset_sec),
@@ -910,11 +970,19 @@ fn render_tools_popover(
                 )
                 .clicked()
                 {
-                    state.ui.outro_skip_sec = if state.ui.outro_skip_sec.is_some() {
-                        None
+                    if state.ui.outro_skip_sec.is_some() {
+                        state.ui.outro_skip_sec = None;
                     } else {
-                        Some(state.active_position_sec())
-                    };
+                        let dur = state.active_duration_sec();
+                        let remaining = (dur - state.active_position_sec()).max(0.0);
+                        if dur > 1.0 && remaining > 1.0 {
+                            state.ui.outro_skip_sec = Some(remaining);
+                            state.show_toast(format!(
+                                "已设片尾跳过（剩余 {}）",
+                                format_timecode(remaining, false)
+                            ));
+                        }
+                    }
                 }
                 if secondary_button(
                     ui,
@@ -949,6 +1017,7 @@ fn render_tools_popover(
                             .color(tokens.fg_secondary),
                     );
                     if let Some(deadline) = state.ui.sleep_timer_deadline {
+                        ctx.request_repaint_after(std::time::Duration::from_secs(1));
                         let rem = deadline
                             .saturating_duration_since(std::time::Instant::now())
                             .as_secs();
@@ -1015,13 +1084,20 @@ pub fn render_specs_card(
     ctx: &egui::Context,
     stage_rect: Rect,
     tokens: &ThemeTokens,
+    specs_t: f32,
 ) {
     let w = 400.0f32.min((stage_rect.width() - 36.0).max(300.0));
+    let drop_y = -crate::components::motion::travel_px(6.0) * (1.0 - specs_t);
     Area::new(Id::unique("candy_specs_card"))
-        .fixed_pos(Pos2::new(stage_rect.left() + 18.0, stage_rect.top() + 56.0))
-        .order(Order::Foreground)
-        .interactable(true)
+        .fixed_pos(Pos2::new(
+            stage_rect.left() + 18.0,
+            stage_rect.top() + 56.0 + drop_y,
+        ))
+        .order(Order::Middle)
+        .fade_in(false)
+        .interactable(state.show_specs_card && specs_t > 0.35)
         .show(ctx, |ui| {
+            ui.multiply_opacity(specs_t);
             popover_card_frame(tokens).show(ui, |ui| {
                 ui.set_width(w - 28.0);
                 ui.spacing_mut().item_spacing.y = 8.0;

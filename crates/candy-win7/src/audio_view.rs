@@ -39,7 +39,7 @@ pub fn render_audio_stage(state: &mut PlayerState, ui: &mut Ui, rect: Rect) {
     paint_audio_backdrop(state, ui.painter(), rect);
     let tokens = state.tokens();
 
-    let right_pad = if state.show_playlist { 328.0 } else { 36.0 };
+    let right_pad = if state.show_playlist { 372.0 } else { 36.0 };
     let safe = Rect::from_min_max(
         Pos2::new(rect.left() + 36.0, rect.top() + 56.0),
         Pos2::new(rect.right() - right_pad, rect.bottom() - 104.0),
@@ -191,6 +191,7 @@ fn draw_lyrics_panel(
     tokens: &crate::theme::tokens::ThemeTokens,
 ) {
     let Some(doc) = state.lyrics.clone() else {
+        state.ui.last_lyric_active_idx = None;
         // Actionable empty lyrics state (1:1 with GPUI PR #11!)
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.centered_and_justified(|ui| {
@@ -227,7 +228,7 @@ fn draw_lyrics_panel(
         return;
     };
 
-    let pos_ms = (state.active_position_sec() * 1000.0).max(0.0) as u64;
+    let pos_ms = ((state.active_position_sec() + state.ui.lyrics_offset_sec) * 1000.0).max(0.0) as u64;
     let active_idx = if doc.is_timed {
         doc.lines
             .iter()
@@ -236,6 +237,12 @@ fn draw_lyrics_panel(
     } else {
         0
     };
+    let should_auto_scroll = doc.is_timed && state.ui.last_lyric_active_idx != Some(active_idx);
+    state.ui.last_lyric_active_idx = Some(active_idx);
+
+    let active_font_px = f32::from(state.settings.av.lyric_font_size_px).clamp(14.0, 34.0);
+    let inactive_font_px = (active_font_px * 0.78).clamp(12.0, 26.0);
+    let show_bilingual = state.settings.av.show_bilingual_lyric_translation;
 
     let mut seek_target: Option<f64> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -265,15 +272,21 @@ fn draw_lyrics_panel(
                             ui.vertical(|ui| {
                                 ui.label(
                                     RichText::new(&line.text)
-                                        .size(if is_active { 17.0 } else { 14.0 })
+                                        .size(if is_active { active_font_px } else { inactive_font_px })
                                         .strong()
                                         .color(text_color),
                                 );
-                                if let Some(trans) = &line.translation {
+                                if show_bilingual
+                                    && let Some(trans) = &line.translation
+                                {
                                     ui.add_space(2.0);
                                     ui.label(
                                         RichText::new(trans)
-                                            .size(if is_active { 12.5 } else { 11.5 })
+                                            .size(if is_active {
+                                                (active_font_px * 0.68).clamp(11.5, 20.0)
+                                            } else {
+                                                (inactive_font_px * 0.76).clamp(10.5, 17.0)
+                                            })
                                             .color(if is_active {
                                                 tokens.accent_primary_hover
                                             } else {
@@ -288,11 +301,11 @@ fn draw_lyrics_panel(
                     if resp.hovered() && doc.is_timed {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if is_active {
+                    if is_active && should_auto_scroll {
                         resp.scroll_to_me(Some(Align::Center));
                     }
                     if resp.clicked() && doc.is_timed {
-                        seek_target = Some(line.start_ms as f64 / 1000.0);
+                        seek_target = Some((line.start_ms as f64 / 1000.0 - state.ui.lyrics_offset_sec).max(0.0));
                     }
                     ui.add_space(4.0);
                 }
@@ -321,7 +334,7 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
         egui::StrokeKind::Inside,
     );
 
-    let inner = rect.shrink2(Vec2::new(10.0, 8.0));
+    let inner = rect.shrink2(Vec2::new(10.0, 6.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
         ui.horizontal(|ui| {
             // Draggable square cover thumbnail (`52×52`)
@@ -355,27 +368,36 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
 
             ui.add_space(6.0);
 
+            let right_col_w = (inner.width() - 52.0 - 6.0).max(120.0);
             ui.vertical(|ui| {
-                // Row 1: Draggable title + Mini window controls
+                // Row 1: Draggable title (strictly bounded) + Mini window controls
                 ui.horizontal(|ui| {
                     let title = if state.track_title.is_empty() {
                         "CandyPlayer"
                     } else {
                         &state.track_title
                     };
-                    let lbl = ui.add(
-                        egui::Label::new(
-                            RichText::new(title)
-                                .size(FONT_SM)
-                                .strong()
-                                .color(tokens.fg_primary),
-                        )
-                        .truncate()
-                        .sense(Sense::drag()),
+                    let max_title_w = (right_col_w - 94.0).max(48.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(max_title_w, 26.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(max_title_w);
+                            let lbl = ui.add(
+                                egui::Label::new(
+                                    RichText::new(title)
+                                        .size(FONT_SM)
+                                        .strong()
+                                        .color(tokens.fg_primary),
+                                )
+                                .truncate()
+                                .sense(Sense::drag()),
+                            );
+                            if lbl.drag_started_by(egui::PointerButton::Primary) {
+                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
+                        },
                     );
-                    if lbl.drag_started_by(egui::PointerButton::Primary) {
-                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
@@ -414,7 +436,7 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                         .clicked()
                         {
                             state.mini_show_playlist = !state.mini_show_playlist;
-                            let h = if state.mini_show_playlist { 318.0 } else { 88.0 };
+                            let h = if state.mini_show_playlist { 318.0 } else { 96.0 };
                             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(364.0, h)));
                         }
                     });

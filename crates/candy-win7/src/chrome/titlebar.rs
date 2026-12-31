@@ -12,53 +12,71 @@ use egui::{
     Sense, Stroke, Vec2, ViewportCommand,
 };
 
-pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect) {
+pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect, hud_t: f32) {
     let tokens = state.tokens();
     let is_empty = state.stage_mode == StageMode::Empty;
     let is_audio = state.is_audio_stage();
     let is_mini_width = rect.width() < 640.0;
-    let bar_rect = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 48.0));
-
-    // Subtle top cinema fade scrim when playing video, transparent calm top on empty/audio stage
-    if state.stage_mode == StageMode::Video && !state.audio_only_mode {
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            Order::Middle,
-            Id::unique("candy_titlebar_scrim"),
-        ));
-        painter.rect_filled(
-            bar_rect,
-            0.0,
-            Color32::from_rgba_unmultiplied(0x09, 0x0B, 0x0F, 0xB8),
-        );
-    }
+    let slide_y = -crate::components::motion::travel_px(4.0) * (1.0 - hud_t);
+    let bar_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() + slide_y),
+        Pos2::new(rect.right(), rect.top() + 48.0 + slide_y),
+    );
 
     let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
 
+    // Reserve exact width for right-hand cluster so long filenames always truncate cleanly.
+    let specs_w = if !is_empty && !is_mini_width { 132.0 } else { 0.0 };
+    let mini_btn_w = if is_audio { 34.0 } else { 0.0 };
+    let right_reserved = 3.0 * 36.0 + 12.0 + 2.0 * 34.0 + mini_btn_w + specs_w + 18.0;
+
     Area::new(Id::unique("candy_titlebar_area"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
+        .fade_in(false)
         .fixed_pos(bar_rect.min)
+        .interactable(hud_t > 0.35)
         .show(ctx, |ui| {
+            ui.multiply_opacity(hud_t);
             ui.set_min_size(bar_rect.size());
             ui.set_max_size(bar_rect.size());
+
+            // Subtle top cinema fade scrim when playing video, transparent calm top on empty/audio stage
+            if state.stage_mode == StageMode::Video && !state.audio_only_mode {
+                ui.painter().rect_filled(
+                    bar_rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(0x09, 0x0B, 0x0F, 0xB8),
+                );
+            }
+
             Frame::new()
                 .fill(Color32::TRANSPARENT)
                 .inner_margin(Margin::symmetric(14, 9))
                 .show(ui, |ui| {
+                    let inner_w = (bar_rect.width() - 28.0).max(60.0);
                     ui.horizontal(|ui| {
-                        // Left: Pure filename (strictly blank on empty stage — 1:1 with GPUI!)
-                        if !is_empty {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&state.filename)
-                                        .size(FONT_SM)
-                                        .color(tokens.fg_primary),
-                                )
-                                .truncate(),
+                        // Left: Pure filename (strictly blank on empty stage — 1:1 with GPUI!),
+                        // bounded to leave room for drag strip + right-side controls.
+                        let max_name_w = (inner_w - right_reserved - 28.0).max(0.0);
+                        if !is_empty && max_name_w > 24.0 {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(max_name_w, 30.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.set_max_width(max_name_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&state.filename)
+                                                .size(FONT_SM)
+                                                .color(tokens.fg_primary),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
                             );
                         }
 
                         // Dedicated draggable empty titlebar strip
-                        let right_reserved = if is_empty { 200.0 } else { 360.0 };
                         let drag_w = (ui.available_width() - right_reserved).max(24.0);
                         let (_, drag_resp) =
                             ui.allocate_exact_size(Vec2::new(drag_w, 30.0), Sense::click_and_drag());

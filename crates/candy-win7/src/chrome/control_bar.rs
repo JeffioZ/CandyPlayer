@@ -14,7 +14,7 @@ use egui::{
     Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 
-pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect) {
+pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect, hud_t: f32) {
     let tokens = state.tokens();
     let win_w = rect.width();
     let is_empty = state.stage_mode == StageMode::Empty;
@@ -24,17 +24,21 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
 
     let capsule_w = (win_w - 36.0).clamp(320.0, 800.0);
     let capsule_h = 78.0;
+    let slide_y = crate::components::motion::travel_px(6.0) * (1.0 - hud_t);
     let pos = Pos2::new(
         rect.center().x - capsule_w * 0.5,
-        rect.bottom() - capsule_h - 14.0,
+        rect.bottom() - capsule_h - 14.0 + slide_y,
     );
 
     let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
 
     Area::new(Id::unique("candy_control_capsule"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
+        .fade_in(false)
         .fixed_pos(pos)
+        .interactable(hud_t > 0.35)
         .show(ctx, |ui| {
+            ui.multiply_opacity(hud_t);
             ui.set_min_size(Vec2::new(capsule_w, capsule_h));
             ui.set_max_size(Vec2::new(capsule_w, capsule_h));
 
@@ -419,7 +423,13 @@ fn render_timeline_row(
             },
         );
         let expanded = !is_empty && (resp.hovered() || resp.dragged());
-        let track_h = if expanded { 5.5 } else { 3.0 };
+        let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+            Id::unique("candy_timeline_rail_hover"),
+            expanded,
+            crate::components::motion::motion_secs(130.0),
+            crate::components::motion::ease_out_cubic,
+        );
+        let track_h = 3.0 + 2.5 * hover_t;
         let track_rect = Rect::from_center_size(rail_rect.center(), Vec2::new(rail_rect.width(), track_h));
         let ratio = if dur > 0.1 {
             (pos / dur).clamp(0.0, 1.0) as f32
@@ -471,33 +481,47 @@ fn render_timeline_row(
             }
         }
 
-        // Glowing playhead thumb on hover/drag
-        if expanded {
+        // Smoothly scaling glowing playhead thumb on hover/drag
+        if hover_t > 0.01 {
             let tx = track_rect.left() + fill_w;
             let center = Pos2::new(tx, track_rect.center().y);
-            painter.circle_filled(center, 8.5, tokens.accent_primary.gamma_multiply(0.32));
-            painter.circle_filled(center, 5.5, tokens.playhead_thumb);
+            painter.circle_filled(
+                center,
+                8.5 * hover_t,
+                tokens.accent_primary.gamma_multiply(0.32 * hover_t),
+            );
+            painter.circle_filled(
+                center,
+                5.5 * hover_t,
+                tokens.playhead_thumb.gamma_multiply(hover_t),
+            );
+        }
+        if expanded {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
         // Floating scrub timecode preview pill
         if expanded
             && dur > 0.1
-            && let Some(pointer) = resp.hover_pos()
+            && let Some(pointer) = resp.hover_pos().or_else(|| resp.interact_pointer_pos())
         {
             let hr = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
             let preview_sec = f64::from(hr) * dur;
             let preview = format_timecode(preview_sec, false);
             let pill_center = Pos2::new(
                 pointer.x.clamp(track_rect.left() + 26.0, track_rect.right() - 26.0),
-                track_rect.top() - 18.0,
+                track_rect.top() - 18.0 + crate::components::motion::travel_px(3.0) * (1.0 - hover_t),
             );
             let pill_rect = Rect::from_center_size(pill_center, Vec2::new(54.0, 20.0));
-            painter.rect_filled(pill_rect, CornerRadius::same(6), tokens.l_osd_badge);
+            painter.rect_filled(
+                pill_rect,
+                CornerRadius::same(6),
+                tokens.l_osd_badge.gamma_multiply(hover_t),
+            );
             painter.rect_stroke(
                 pill_rect,
                 CornerRadius::same(6),
-                Stroke::new(1.0, tokens.border_osd),
+                Stroke::new(1.0, tokens.border_osd.gamma_multiply(hover_t)),
                 egui::StrokeKind::Inside,
             );
             painter.text(
@@ -505,7 +529,7 @@ fn render_timeline_row(
                 Align2::CENTER_CENTER,
                 preview,
                 FontId::monospace(FONT_XS),
-                tokens.fg_primary,
+                tokens.fg_primary.gamma_multiply(hover_t),
             );
         }
 
@@ -560,7 +584,13 @@ fn draw_volume_rail(
 ) -> Option<u16> {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click_and_drag());
     let hovered = resp.hovered() || resp.dragged();
-    let track_h = if hovered { 4.5 } else { 3.0 };
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        Id::unique("candy_volume_rail_hover"),
+        hovered,
+        crate::components::motion::motion_secs(120.0),
+        crate::components::motion::ease_out_cubic,
+    );
+    let track_h = 3.0 + 1.5 * hover_t;
     let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h));
     let ratio = if muted {
         0.0
@@ -583,19 +613,24 @@ fn draw_volume_rail(
             fill_color,
         );
     }
-    if hovered {
+    if hover_t > 0.01 {
         painter.circle_filled(
             Pos2::new(track.left() + fill_w, track.center().y),
-            4.5,
-            tokens.playhead_thumb,
+            4.5 * hover_t,
+            tokens.playhead_thumb.gamma_multiply(hover_t),
         );
+    }
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if (resp.clicked() || resp.dragged())
         && let Some(p) = resp.interact_pointer_pos()
     {
         let r = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
-        return Some((r * 100.0).round() as u16);
+        let new_vol = (r * 100.0).round() as u16;
+        if new_vol != volume || muted {
+            return Some(new_vol);
+        }
     }
     None
 }

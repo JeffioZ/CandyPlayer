@@ -1,0 +1,265 @@
+//! Restrained, zero-idle-cost micro-motion primitives aligned 1:1 with GPUI `candy-ui/src/components/motion.rs`.
+//!
+//! Design principles:
+//! - Uses `ease_out_quint` (`1 - (1 - t)^5`) for overlays/drawers/popovers/modals and `ease_out_cubic`
+//!   for tactile micro-controls (switches, timeline hover rail) — crisp, calm, zero bouncy overshoot.
+//! - Honors OS reduced-motion preferences (`candy_platform::prefers_reduced_motion()`): clamps durations
+//!   to `<= 70ms` and disables spatial travel (`0px`).
+//! - **Strict 0-FPS idle**: only calls `request_repaint()` while an active animation is in progress
+//!   (`0 < t < 1`), dropping immediately to 0 FPS once settled.
+
+use egui::{Color32, Id};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Exact GPUI `--ease-out-expo` / `ease_out_quint` curve (`1 - (1 - t)^5`).
+#[inline]
+pub fn ease_out_quint(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u * u * u
+}
+
+/// Crisp cubic ease-out (`1 - (1 - t)^3`) for micro-controls like switches and timeline rails.
+#[inline]
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+/// Cached OS reduced-motion query (checked once per process to avoid Win32 syscall every frame).
+#[inline]
+pub fn is_reduced_motion() -> bool {
+    static REDUCED: OnceLock<bool> = OnceLock::new();
+    *REDUCED.get_or_init(candy_platform::prefers_reduced_motion)
+}
+
+/// Convert nominal millisecond duration into seconds, clamped when reduced-motion is active.
+#[inline]
+pub fn motion_secs(ms: f32) -> f32 {
+    let clamped_ms = if is_reduced_motion() {
+        ms.min(70.0)
+    } else {
+        ms
+    };
+    (clamped_ms / 1000.0).max(0.001)
+}
+
+/// Spatial travel distance in logical pixels (`0.0` under OS reduced-motion).
+#[inline]
+pub fn travel_px(px: f32) -> f32 {
+    if is_reduced_motion() { 0.0 } else { px }
+}
+
+/// Smooth two-way presence animation (`0.0 = hidden`, `1.0 = visible`) with distinct open/close timings.
+/// Call once per frame for persistent toggleable surfaces (HUD chrome, Playlist Drawer, Specs Card,
+/// Split Dropdown). Drops cleanly to 0 FPS once settled at `0.0` or `1.0`.
+pub fn animate_presence(
+    ctx: &egui::Context,
+    key: &str,
+    open: bool,
+    open_ms: f32,
+    close_ms: f32,
+) -> f32 {
+    let dur = motion_secs(if open { open_ms } else { close_ms });
+    ctx.animate_bool_with_time_and_easing(Id::unique(key), open, dur, ease_out_quint)
+}
+
+#[derive(Clone, Copy)]
+struct EnterTrack {
+    key: u64,
+    started_at: Instant,
+}
+
+impl Default for EnterTrack {
+    fn default() -> Self {
+        Self {
+            key: 0,
+            started_at: Instant::now(),
+        }
+    }
+}
+
+/// One-shot `0.0 -> 1.0` entrance animation triggered whenever `trigger_key` changes (or after `reset_enter`).
+/// Ideal for modals, context menus, and hover tooltips that are only rendered while active.
+pub fn animate_enter(
+    ctx: &egui::Context,
+    id_name: &str,
+    trigger_key: u64,
+    duration_ms: f32,
+) -> f32 {
+    let id = Id::unique(id_name);
+    let now = Instant::now();
+    let started_at = ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_insert_with(id, || EnterTrack {
+            key: trigger_key,
+            started_at: now,
+        });
+        if state.key != trigger_key {
+            state.key = trigger_key;
+            state.started_at = now;
+        }
+        state.started_at
+    });
+    let dur = motion_secs(duration_ms);
+    let raw = (now.saturating_duration_since(started_at).as_secs_f32() / dur).clamp(0.0, 1.0);
+    if raw < 1.0 {
+        ctx.request_repaint_after(Duration::from_millis(12));
+    }
+    ease_out_quint(raw)
+}
+
+/// Reset a one-shot entrance tracker when a surface closes so the next open replays cleanly from `0.0`.
+pub fn reset_enter(ctx: &egui::Context, id_name: &str) {
+    let id = Id::unique(id_name);
+    ctx.data_mut(|d| d.remove_temp::<EnterTrack>(id));
+}
+
+#[derive(Clone, Copy)]
+struct GlideTrack {
+    from_x: f32,
+    to_x: f32,
+    started_at: Instant,
+}
+
+/// Exact GPUI Iron Law #7 horizontal glide for bottom control-bar sibling popover switching:
+/// - `fresh_open`: snaps immediately to `target_x` without horizontal travel.
+/// - `switched`: captures current interpolated X and glides smoothly to `target_x` over `170ms`.
+/// - Subsequent frames while settled/gliding: continues advancing any in-flight glide until `raw >= 1.0`.
+pub fn animate_popover_glide_x(
+    ctx: &egui::Context,
+    fresh_open: bool,
+    switched: bool,
+    target_x: f32,
+) -> f32 {
+    let id = Id::unique("candy_bottom_popover_glide_x");
+    if is_reduced_motion() {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                id,
+                GlideTrack {
+                    from_x: target_x,
+                    to_x: target_x,
+                    started_at: Instant::now() - Duration::from_secs(1),
+                },
+            );
+        });
+        return target_x;
+    }
+
+    let now = Instant::now();
+    let dur = motion_secs(170.0);
+    let (current_x, animating) = ctx.data_mut(|d| {
+        let track = d.get_temp_mut_or_insert_with(id, || GlideTrack {
+            from_x: target_x,
+            to_x: target_x,
+            started_at: now - Duration::from_secs(1),
+        });
+        if fresh_open {
+            track.from_x = target_x;
+            track.to_x = target_x;
+            track.started_at = now - Duration::from_secs(1);
+            return (target_x, false);
+        }
+        let prev_raw = (now.saturating_duration_since(track.started_at).as_secs_f32() / dur)
+            .clamp(0.0, 1.0);
+        let prev_x = track.from_x + (track.to_x - track.from_x) * ease_out_quint(prev_raw);
+        if switched {
+            track.from_x = prev_x;
+            track.to_x = target_x;
+            track.started_at = now;
+        } else if (track.to_x - target_x).abs() > 0.5 {
+            // Viewport resized while popover remained open: keep endpoint accurate.
+            if prev_raw >= 1.0 {
+                track.from_x = target_x;
+            }
+            track.to_x = target_x;
+        }
+        let raw = (now.saturating_duration_since(track.started_at).as_secs_f32() / dur)
+            .clamp(0.0, 1.0);
+        let x = track.from_x + (track.to_x - track.from_x) * ease_out_quint(raw);
+        (x, raw < 1.0 && (track.from_x - track.to_x).abs() > 0.5)
+    });
+
+    if animating {
+        ctx.request_repaint_after(Duration::from_millis(12));
+    }
+    current_x
+}
+
+const TOOLTIP_ACTIVE_FLAG_ID: &str = "candy_tooltip_shown_this_frame";
+
+/// Mark that a hover tooltip pill was rendered on this frame.
+pub fn mark_tooltip_shown(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique(TOOLTIP_ACTIVE_FLAG_ID), true));
+}
+
+/// Reset tooltip entrance animation when a frame finishes with no hovered tooltip trigger.
+pub fn reset_tooltip_if_unused(ctx: &egui::Context) {
+    let was_shown = ctx.data_mut(|d| {
+        let id = Id::unique(TOOLTIP_ACTIVE_FLAG_ID);
+        let v = d.get_temp::<bool>(id).unwrap_or(false);
+        d.insert_temp(id, false);
+        v
+    });
+    if !was_shown {
+        reset_enter(ctx, "candy_tooltip_pill_enter");
+    }
+}
+
+/// Hash any string/tuple into a compact trigger key for `animate_enter`.
+#[inline]
+pub fn hash_key<T: Hash>(value: &T) -> u64 {
+    let mut h = DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
+/// Fast premultiplied RGBA linear interpolation for smooth switch & pill color transitions.
+/// `egui::Color32` stores premultiplied channels, so component-wise lerp is exact without double-premultiplying!
+#[inline]
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color32::from_rgba_premultiplied(
+        (f32::from(a.r()) * inv + f32::from(b.r()) * t).round() as u8,
+        (f32::from(a.g()) * inv + f32::from(b.g()) * t).round() as u8,
+        (f32::from(a.b()) * inv + f32::from(b.b()) * t).round() as u8,
+        (f32::from(a.a()) * inv + f32::from(b.a()) * t).round() as u8,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn easing_curves_are_monotonic_and_bounded() {
+        let mut prev_q = 0.0;
+        let mut prev_c = 0.0;
+        for i in 0..=20 {
+            let t = i as f32 / 20.0;
+            let q = ease_out_quint(t);
+            let c = ease_out_cubic(t);
+            assert!(q >= prev_q && q <= 1.0001);
+            assert!(c >= prev_c && c <= 1.0001);
+            prev_q = q;
+            prev_c = c;
+        }
+        assert!((ease_out_quint(0.0)).abs() < 1e-6);
+        assert!((ease_out_quint(1.0) - 1.0).abs() < 1e-6);
+        assert!((ease_out_cubic(0.0)).abs() < 1e-6);
+        assert!((ease_out_cubic(1.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lerp_color_blends_endpoints_cleanly() {
+        let a = Color32::from_rgba_premultiplied(10, 20, 30, 100);
+        let b = Color32::from_rgba_premultiplied(110, 220, 230, 200);
+        assert_eq!(lerp_color(a, b, 0.0), a);
+        assert_eq!(lerp_color(a, b, 1.0), b);
+        let mid = lerp_color(a, b, 0.5);
+        assert_eq!(mid, Color32::from_rgba_premultiplied(60, 120, 130, 150));
+    }
+}

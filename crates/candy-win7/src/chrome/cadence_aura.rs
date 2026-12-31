@@ -111,6 +111,11 @@ impl Default for CadenceAuraState {
 }
 
 impl CadenceAuraState {
+    pub fn invalidate_texture(&mut self) {
+        self.texture = None;
+        self.showing_rest = false;
+    }
+
     pub fn set_pressed(&mut self, next_pressed: bool) {
         if self.pressed == next_pressed {
             return;

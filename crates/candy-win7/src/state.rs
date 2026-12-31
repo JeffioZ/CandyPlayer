@@ -238,7 +238,7 @@ pub struct OverlayUiState {
     pub playlist_loop_menu_open: bool,
     pub playlist_sort_menu_open: bool,
     pub playlist_more_menu_open: bool,
-    pub undo_deleted_playlist: Option<(Vec<PlaylistEntry>, Option<usize>, Instant)>,
+    pub undo_deleted_playlist: Option<(Vec<PlaylistEntry>, Option<usize>, StageMode, Instant)>,
     pub folder_import_remember: bool,
     pub show_quick_search: bool,
     pub quick_search_query: String,
@@ -254,6 +254,7 @@ pub struct OverlayUiState {
     pub context_menu: Option<ContextMenuKind>,
     pub toast_kind: ToastKind,
     pub toast_meter: Option<f32>,
+    pub toast_entered_at: Option<Instant>,
     pub hold_speed_active: Option<f64>,
     pub error_card: Option<(String, String, Option<String>)>,
     pub recording_hotkey_id: Option<String>,
@@ -261,6 +262,7 @@ pub struct OverlayUiState {
     pub assoc_expanded: [bool; 5],
     pub cached_clock_hhmm: String,
     pub last_clock_poll: Instant,
+    pub last_lyric_active_idx: Option<usize>,
 }
 
 impl Default for OverlayUiState {
@@ -306,6 +308,7 @@ impl Default for OverlayUiState {
             context_menu: None,
             toast_kind: ToastKind::Info,
             toast_meter: None,
+            toast_entered_at: None,
             hold_speed_active: None,
             error_card: None,
             recording_hotkey_id: None,
@@ -313,6 +316,7 @@ impl Default for OverlayUiState {
             assoc_expanded: [true, false, false, false, false],
             cached_clock_hhmm: String::new(),
             last_clock_poll: Instant::now(),
+            last_lyric_active_idx: None,
         }
     }
 }
@@ -344,9 +348,13 @@ impl PlayerState {
     }
 
     pub fn show_toast_kind(&mut self, msg: impl Into<String>, kind: ToastKind, meter: Option<f32>) {
+        let now = Instant::now();
+        if self.toast_message.is_none() {
+            self.ui.toast_entered_at = Some(now);
+        }
         self.ui.toast_kind = kind;
         self.ui.toast_meter = meter;
-        self.toast_message = Some((msg.into(), Instant::now()));
+        self.toast_message = Some((msg.into(), now));
     }
 
     pub fn is_demo_active(&self) -> bool {
@@ -456,11 +464,16 @@ impl PlayerState {
     }
 
     pub fn ingest_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf], auto_play: bool) {
+        use candy_core::config::settings::FolderDropBehavior;
         let mut added_entries = Vec::new();
+        let behavior = self.settings.playback.folder_drop_behavior;
         for path in paths {
             if path.is_dir() {
                 let scan = scan_folder_media(path);
-                if !scan.subdir_files.is_empty() {
+                if !scan.subdir_files.is_empty() && behavior == FolderDropBehavior::Ask {
+                    if !added_entries.is_empty() {
+                        self.append_entries(ctx, added_entries, false);
+                    }
                     // Match GPUI: ask user whether to include nested subfolders!
                     self.pending_folder_import = Some(scan);
                     return;
@@ -468,6 +481,13 @@ impl PlayerState {
                 for (file, group) in scan.direct_files {
                     if let Some(entry) = entry_from_local_path(&file, Some(&group)) {
                         added_entries.push(entry);
+                    }
+                }
+                if behavior == FolderDropBehavior::IncludeSubfolders {
+                    for (file, group) in scan.subdir_files {
+                        if let Some(entry) = entry_from_local_path(&file, Some(&group)) {
+                            added_entries.push(entry);
+                        }
                     }
                 }
             } else if let Some(entry) = entry_from_local_path(path, None) {
@@ -550,6 +570,7 @@ impl PlayerState {
         self.audio_only_mode = false;
         self.hud_last_activity = Instant::now();
         self.active_popover = None;
+        self.ui.last_lyric_active_idx = None;
 
         // Ephemeral volume boost above 100% resets on media switch (1:1 with CandyPlayer core rule).
         if self.volume > 100 {
@@ -589,6 +610,8 @@ impl PlayerState {
                 self.track_album.clear();
                 self.track_spec_badge = "STREAM".into();
                 self.lyrics = None;
+                self.cover_tex = None;
+                self.cover_hash = None;
                 if let Err(err) = self
                     .engine
                     .load_remote_uri(&uri, 0.0, &RemoteStreamOptions::default())
@@ -625,9 +648,13 @@ impl PlayerState {
                     self.track_album.clear();
                     self.track_spec_badge = entry.badge;
                     self.lyrics = None;
+                    self.cover_tex = None;
+                    self.cover_hash = None;
                 }
 
-                if let Some(repo) = &self.history {
+                if !self.settings.general.stealth_mode
+                    && let Some(repo) = &self.history
+                {
                     let now_unix = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs() as i64)
@@ -671,6 +698,9 @@ impl PlayerState {
     }
 
     pub fn persist_current_position(&mut self) {
+        if self.settings.general.stealth_mode {
+            return;
+        }
         let Some(idx) = self.current_index else {
             return;
         };
@@ -924,6 +954,9 @@ impl PlayerState {
         self.ab_loop_a = None;
         self.ab_loop_b = None;
         self.lyrics = None;
+        self.cover_tex = None;
+        self.cover_hash = None;
+        self.ui.last_lyric_active_idx = None;
         self.filename.clear();
         self.track_title.clear();
         self.track_artist.clear();
@@ -1043,13 +1076,13 @@ impl PlayerState {
         self.ui.undo_deleted_playlist = Some((
             self.playlist.clone(),
             self.current_index,
+            self.stage_mode,
             Instant::now(),
         ));
         self.playlist.remove(idx);
         if let Some(cur) = self.current_index {
             if cur == idx {
-                self.current_index = None;
-                self.stage_mode = StageMode::Empty;
+                self.stop_playback();
             } else if cur > idx {
                 self.current_index = Some(cur - 1);
             }
@@ -1063,27 +1096,31 @@ impl PlayerState {
         self.ui.undo_deleted_playlist = Some((
             self.playlist.clone(),
             self.current_index,
+            self.stage_mode,
             Instant::now(),
         ));
         let sel = std::mem::take(&mut self.ui.playlist_selected);
-        let mut new_cur = self.current_index;
+        let orig_cur = self.current_index;
+        let mut active_removed = false;
+        let mut new_cur = None;
         let mut kept = Vec::with_capacity(self.playlist.len());
         for (i, item) in self.playlist.drain(..).enumerate() {
             if sel.contains(&i) {
-                if new_cur == Some(i) {
-                    new_cur = None;
+                if orig_cur == Some(i) {
+                    active_removed = true;
                 }
             } else {
-                if new_cur == Some(i) {
+                if orig_cur == Some(i) {
                     new_cur = Some(kept.len());
                 }
                 kept.push(item);
             }
         }
         self.playlist = kept;
-        self.current_index = new_cur;
-        if self.playlist.is_empty() {
-            self.stage_mode = StageMode::Empty;
+        if active_removed || self.playlist.is_empty() {
+            self.stop_playback();
+        } else {
+            self.current_index = new_cur;
         }
         self.ui.playlist_select_mode = false;
     }
@@ -1095,17 +1132,24 @@ impl PlayerState {
         self.ui.undo_deleted_playlist = Some((
             self.playlist.clone(),
             self.current_index,
+            self.stage_mode,
             Instant::now(),
         ));
         self.playlist.clear();
-        self.current_index = None;
-        self.stage_mode = StageMode::Empty;
+        self.stop_playback();
     }
 
-    pub fn undo_playlist_delete(&mut self, _ctx: &egui::Context) {
-        if let Some((prev_list, prev_idx, _)) = self.ui.undo_deleted_playlist.take() {
+    pub fn undo_playlist_delete(&mut self, ctx: &egui::Context) {
+        if let Some((prev_list, prev_idx, prev_stage, _)) = self.ui.undo_deleted_playlist.take() {
+            let was_stopped = self.current_index.is_none();
             self.playlist = prev_list;
             self.current_index = prev_idx;
+            if was_stopped
+                && prev_stage != StageMode::Empty
+                && let Some(idx) = prev_idx
+            {
+                self.play_index(ctx, idx);
+            }
             self.show_toast_kind("已撤销播放列表移除", ToastKind::Success, None);
         }
     }
@@ -1203,7 +1247,7 @@ impl PlayerState {
             self.show_specs_card = false;
             self.show_settings = false;
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
-            let h = if self.mini_show_playlist { 318.0 } else { 88.0 };
+            let h = if self.mini_show_playlist { 318.0 } else { 96.0 };
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(364.0, h)));
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         } else {
@@ -1253,7 +1297,7 @@ impl PlayerState {
         self.open_files_dialog(ctx);
     }
 
-    pub fn tick_playback(&mut self, ctx: &egui::Context) {
+    pub fn tick_playback(&mut self, ctx: &egui::Context, d3d11_hud_hidden: bool) {
         let now = Instant::now();
         let dt = (now - self.last_frame_instant).as_secs_f64().min(0.25);
         self.last_frame_instant = now;
@@ -1269,7 +1313,9 @@ impl PlayerState {
                 if self.demo_position_sec >= self.demo_duration_sec {
                     self.handle_eof(ctx);
                 }
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                if !self.demo_paused {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                }
             }
         } else if self.current_index.is_some() {
             let prev_eof = self.telemetry.eof_reached;
@@ -1286,13 +1332,17 @@ impl PlayerState {
                 self.persist_current_position();
                 self.last_saved_pos_at = Instant::now();
             }
-            if !self.telemetry.paused
-                || self
-                    .mpv_opengl
-                    .as_ref()
-                    .is_some_and(|m| m.has_pending_opengl_frame())
-            {
+            let has_gl_frame = self
+                .mpv_opengl
+                .as_ref()
+                .is_some_and(|m| m.has_pending_opengl_frame());
+            if has_gl_frame {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            } else if !self.telemetry.paused {
+                // Under Win10/11 DirectComposition, video renders on `video_hwnd` at native vsync;
+                // when HUD & overlays are hidden, poll telemetry at 5Hz (200ms) instead of 60Hz!
+                let interval_ms = if d3d11_hud_hidden { 200 } else { 16 };
+                ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
             }
         }
 
@@ -1305,15 +1355,18 @@ impl PlayerState {
             }
         }
 
-        if let Some(deadline) = self.ui.sleep_timer_deadline
-            && now >= deadline
-        {
-            self.ui.sleep_timer_deadline = None;
-            self.ui.sleep_timer_mins = None;
-            if !self.active_paused() {
-                self.toggle_play_pause();
+        if let Some(deadline) = self.ui.sleep_timer_deadline {
+            if now >= deadline {
+                self.ui.sleep_timer_deadline = None;
+                self.ui.sleep_timer_mins = None;
+                if !self.active_paused() {
+                    self.toggle_play_pause();
+                }
+                self.show_toast_kind("睡眠定时已到达，已自动暂停播放", ToastKind::Warning, None);
+            } else if self.active_paused() {
+                let rem = deadline.saturating_duration_since(now).min(std::time::Duration::from_secs(5));
+                ctx.request_repaint_after(rem);
             }
-            self.show_toast_kind("睡眠定时已到达，已自动暂停播放", ToastKind::Warning, None);
         }
 
         // Intro/outro auto-skip
@@ -1342,6 +1395,7 @@ impl PlayerState {
             && ts.elapsed().as_secs_f32() > 2.6
         {
             self.toast_message = None;
+            self.ui.toast_entered_at = None;
         }
     }
 
@@ -1357,6 +1411,7 @@ impl PlayerState {
             }
             LoopMode::PauseAfterCurrent => {
                 if self.is_demo_active() {
+                    self.demo_position_sec = self.demo_duration_sec;
                     self.demo_paused = true;
                 } else {
                     let _ = self.engine.set_paused(true);
@@ -1366,6 +1421,11 @@ impl PlayerState {
                 let cur = self.current_index.unwrap_or(0);
                 if cur + 1 < self.playlist.len() {
                     self.play_index(ctx, cur + 1);
+                } else if self.is_demo_active() {
+                    self.demo_position_sec = self.demo_duration_sec;
+                    self.demo_paused = true;
+                } else {
+                    let _ = self.engine.set_paused(true);
                 }
             }
             LoopMode::LoopPlaylist | LoopMode::Shuffle => {

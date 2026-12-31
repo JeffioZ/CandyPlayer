@@ -38,22 +38,24 @@ impl OpenGlGlowRenderer {
         window_attrs: WindowAttributes,
     ) -> Result<(Arc<Window>, Self)> {
         let template = ConfigTemplateBuilder::new()
-            .with_alpha_size(8)
             .with_depth_size(0)
             .with_stencil_size(0);
 
         let display_builder = DisplayBuilder::new().with_window_attributes(Some(window_attrs));
-        let (window, gl_config) = display_builder
-            .build(event_loop, template, |configs| {
+        let build_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            display_builder.build(event_loop, template, |configs| {
                 configs
                     .reduce(|accum, config| {
                         let a_samples = glutin::config::GlConfig::num_samples(&accum);
                         let b_samples = glutin::config::GlConfig::num_samples(&config);
                         if b_samples < a_samples { config } else { accum }
                     })
-                    .expect("no compatible OpenGL config")
+                    .expect("no compatible OpenGL pixel format found")
             })
-            .map_err(|e| anyhow!("OpenGL DisplayBuilder failed: {e}"))?;
+        }))
+        .map_err(|_| anyhow!("no compatible OpenGL pixel format found"))?;
+        let (window, gl_config) =
+            build_res.map_err(|e| anyhow!("OpenGL DisplayBuilder failed: {e}"))?;
 
         let window = Arc::new(window.context("DisplayBuilder did not create a window")?);
         let raw_window_handle = window

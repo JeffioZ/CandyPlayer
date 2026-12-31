@@ -384,39 +384,37 @@ pub fn kbd_badge(ui: &mut Ui, shortcut: &str, tokens: &ThemeTokens) {
     let _ = crate::components::widgets::kbd_badge_inline(ui, shortcut, tokens);
 }
 
-/// Exact GPUI rounded toggle switch (`38×22`, `1px border_glass` when off, `16×16` circular knob).
+/// Exact GPUI rounded toggle switch (`38×22`, `1px border_glass` when off, `16×16` circular knob)
+/// with smooth `145ms ease_out_cubic` knob slide & track color blend (0 FPS at rest).
 pub fn toggle_switch(ui: &mut Ui, checked: &mut bool, tokens: &ThemeTokens) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
     if resp.clicked() {
         *checked = !*checked;
     }
-    let bg = if *checked {
-        tokens.accent_primary
-    } else if resp.hovered() {
+    let t = ui.ctx().animate_bool_with_time_and_easing(
+        resp.id,
+        *checked,
+        crate::components::motion::motion_secs(145.0),
+        crate::components::motion::ease_out_cubic,
+    );
+    let off_bg = if resp.hovered() {
         tokens.switch_track_hover
     } else {
         tokens.switch_track
     };
+    let bg = crate::components::motion::lerp_color(off_bg, tokens.accent_primary, t);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_PILL), bg);
-    if !*checked {
+    if t < 0.99 {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_PILL),
-            Stroke::new(1.0, tokens.border_glass),
+            Stroke::new(1.0, tokens.border_glass.gamma_multiply(1.0 - t)),
             egui::StrokeKind::Inside,
         );
     }
-    let knob_x = if *checked {
-        rect.right() - 11.0
-    } else {
-        rect.left() + 11.0
-    };
-    let knob_color = if *checked {
-        tokens.fg_inverse
-    } else {
-        tokens.fg_primary
-    };
+    let knob_x = (rect.left() + 11.0) + ((rect.right() - 11.0) - (rect.left() + 11.0)) * t;
+    let knob_color = crate::components::motion::lerp_color(tokens.fg_primary, tokens.fg_inverse, t);
     ui.painter()
         .circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, knob_color);
     if resp.hovered() {
