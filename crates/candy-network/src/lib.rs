@@ -350,10 +350,10 @@ pub(crate) fn http_request(
             req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
         }
         req.push_str("\r\n");
-        stream.write_all(req.as_bytes())?;
-        if !body_bytes.is_empty() {
-            stream.write_all(body_bytes)?;
-        }
+        let mut payload = Vec::with_capacity(req.len() + body_bytes.len());
+        payload.extend_from_slice(req.as_bytes());
+        payload.extend_from_slice(body_bytes);
+        stream.write_all(&payload)?;
         stream.flush()?;
 
         let raw = read_http_message(&mut stream, max_bytes, label)?;

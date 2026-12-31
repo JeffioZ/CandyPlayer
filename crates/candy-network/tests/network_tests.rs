@@ -201,7 +201,7 @@ USN: uuid:4d696e69-444c-164e-9d41-123456789abc::urn:schemas-upnp-org:service:Con
     let soap_copy = soap.to_string();
     let server = thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0u8; 2048];
+            let mut buf = [0u8; 4096];
             let _ = stream.read(&mut buf);
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -209,6 +209,9 @@ USN: uuid:4d696e69-444c-164e-9d41-123456789abc::urn:schemas-upnp-org:service:Con
                 soap_copy
             );
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.read(&mut buf);
         }
     });
 
