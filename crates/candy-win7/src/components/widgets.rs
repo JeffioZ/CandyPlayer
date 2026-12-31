@@ -1,0 +1,1320 @@
+//! 1:1 GPUI Design System primitives (`candy-ui/src/components/*` -> `egui 0.38.1`).
+//!
+//! Eliminates all stock `egui` widget drift (chunky sliders, native `egui::Window` titlebars,
+//! top-biased `Frame`-wrapped hotkey pills) and enforces pixel-exact GPUI geometry, shadows,
+//! dividers, segmented pills, optical ink centering, and bottom-popover anchoring.
+
+use crate::components::icons::{IconAtlas, IconKind, icon_button, paint_icon_in_rect};
+use crate::theme::tokens::{
+    FONT_LG, FONT_MD, FONT_SM, FONT_XS, RADIUS_MD, RADIUS_MODAL, RADIUS_PILL, RADIUS_SM,
+    ThemeTokens,
+};
+use egui::{
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
+    Rect, Response, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonTone {
+    Normal,
+    Amber,
+    Danger,
+}
+
+/// Exact GPUI `compute_control_popover_left` (`crates/candy-ui/src/components/motion.rs:101-111`).
+/// Centers each bottom popover above its exact control-bar trigger icon offset from capsule right.
+pub fn compute_control_popover_left(
+    stage_rect: Rect,
+    popover_w: f32,
+    offset_from_capsule_right: f32,
+) -> f32 {
+    let win_w = stage_rect.width();
+    let capsule_w = (win_w - 36.0).clamp(280.0, 800.0);
+    let capsule_right = stage_rect.center().x + capsule_w * 0.5;
+    let trigger_cx = capsule_right - offset_from_capsule_right;
+    let raw_left = (trigger_cx - popover_w * 0.5).min(capsule_right - popover_w);
+    let min_x = stage_rect.left() + 12.0;
+    let max_x = (stage_rect.right() - popover_w - 12.0).max(min_x);
+    raw_left.clamp(min_x, max_x)
+}
+
+/// Optical-ink-centered GPUI `kbd_badge` painted inside an arbitrary `pill_rect` (`h = 19px`).
+/// Uses `galley.mesh_bounds` so cap-height shortcut glyphs (`Ctrl+U`, `Space`, `Esc`) sit
+/// mathematically dead-center vertically with ZERO high-bias across all Windows/macOS/Linux fonts.
+pub fn paint_kbd_badge_at(ui: &Ui, center: Pos2, shortcut: &str, tokens: &ThemeTokens) -> Rect {
+    let galley = ui.painter().layout_no_wrap(
+        shortcut.to_owned(),
+        FontId::proportional(FONT_XS),
+        tokens.fg_muted,
+    );
+    let w = (galley.size().x + 10.0).max(19.0).ceil();
+    let pill_rect = Rect::from_center_size(
+        Pos2::new(center.x.round(), center.y.round()),
+        Vec2::new(w, 19.0),
+    );
+    ui.painter()
+        .rect_filled(pill_rect, CornerRadius::same(4), tokens.pill_track);
+    ui.painter().rect_stroke(
+        pill_rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, tokens.border_subtle),
+        StrokeKind::Inside,
+    );
+    let ink = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds
+    } else {
+        galley.rect
+    };
+    let text_pos = Pos2::new(
+        (pill_rect.center().x - ink.center().x).round(),
+        (pill_rect.center().y - ink.center().y).round(),
+    );
+    ui.painter().galley(text_pos, galley, tokens.fg_muted);
+    pill_rect
+}
+
+/// Paint a GPUI `kbd_badge` right-aligned and vertically centered inside `row_rect` without
+/// touching the parent `Ui` layout cursor (prevents `scope_builder` cursor-rewind overlap!).
+pub fn paint_kbd_badge_right(
+    ui: &Ui,
+    row_rect: Rect,
+    right_pad: f32,
+    shortcut: &str,
+    tokens: &ThemeTokens,
+) -> f32 {
+    let galley = ui.painter().layout_no_wrap(
+        shortcut.to_owned(),
+        FontId::proportional(FONT_XS),
+        tokens.fg_muted,
+    );
+    let w = (galley.size().x + 10.0).max(19.0).ceil();
+    let center = Pos2::new(row_rect.right() - right_pad - w * 0.5, row_rect.center().y);
+    paint_kbd_badge_at(ui, center, shortcut, tokens);
+    w
+}
+
+/// Inline GPUI `kbd_badge` (`h = 19px`, `min_w = 19px`, `px = 5px`, `r = 4px`, `tokens.pill_track`).
+pub fn kbd_badge_inline(ui: &mut Ui, shortcut: &str, tokens: &ThemeTokens) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        shortcut.to_owned(),
+        FontId::proportional(FONT_XS),
+        tokens.fg_muted,
+    );
+    let w = (galley.size().x + 10.0).max(19.0).ceil();
+    let (pill_rect, resp) = ui.allocate_exact_size(Vec2::new(w, 19.0), Sense::hover());
+    paint_kbd_badge_at(ui, pill_rect.center(), shortcut, tokens);
+    resp
+}
+
+/// GPUI-style popover surface (`px: 14, pt: 12, pb: 14, r: 14, l2_popover, border_glass, deep shadow`).
+pub fn popover_card_frame(tokens: &ThemeTokens) -> Frame {
+    Frame::new()
+        .fill(tokens.l2_popover)
+        .stroke(Stroke::new(1.0, tokens.border_glass))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin {
+            left: 14,
+            right: 14,
+            top: 12,
+            bottom: 14,
+        })
+        .shadow(Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: Color32::from_black_alpha(148),
+        })
+}
+
+/// GPUI-style modal card surface (`l3_modal, r: 16, border_modal, drop shadow`).
+pub fn modal_card_frame(tokens: &ThemeTokens) -> Frame {
+    Frame::new()
+        .fill(tokens.l3_modal)
+        .stroke(Stroke::new(1.0, tokens.border_modal))
+        .corner_radius(CornerRadius::same(RADIUS_MODAL))
+        .inner_margin(Margin::ZERO)
+        .shadow(Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(132),
+        })
+}
+
+/// Paint a full-window L4 scrim (`#04060A8F`) + centered L3 modal card (`r = 16`).
+/// Returns `true` if the user clicked the scrim outside the card to dismiss.
+pub fn show_modal_dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    stage_rect: Rect,
+    width: f32,
+    height: f32,
+    tokens: &ThemeTokens,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> (bool, R) {
+    let mut scrim_clicked = false;
+    Area::new(Id::unique(format!("{id}_scrim")))
+        .fixed_pos(stage_rect.min)
+        .order(Order::Middle)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (sr, resp) = ui.allocate_exact_size(stage_rect.size(), Sense::click());
+            ui.painter().rect_filled(sr, 0.0, tokens.l4_scrim);
+            if resp.clicked() {
+                scrim_clicked = true;
+            }
+        });
+
+    let clamped_w = width.min((stage_rect.width() - 32.0).max(280.0));
+    let clamped_h = height.min((stage_rect.height() - 32.0).max(180.0));
+    let mut inner_ret = None;
+
+    Area::new(Id::unique(format!("{id}_card")))
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .order(Order::Foreground)
+        .interactable(true)
+        .show(ctx, |ui| {
+            modal_card_frame(tokens).show(ui, |ui| {
+                ui.set_width(clamped_w);
+                ui.set_min_height(clamped_h);
+                ui.set_max_height(clamped_h);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                inner_ret = Some(add_contents(ui));
+            });
+        });
+
+    (scrim_clicked, inner_ret.expect("modal contents rendered"))
+}
+
+/// Exact GPUI `modal_header_bar` (`h: 48px, px: 20px, border_b: 1px border_subtle, 14px semibold` + `28×28` Close).
+pub fn modal_header_bar(
+    ui: &mut Ui,
+    atlas: &mut IconAtlas,
+    title: &str,
+    tokens: &ThemeTokens,
+) -> bool {
+    let mut closed = false;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.bottom() - 0.5),
+            Pos2::new(rect.right(), rect.bottom() - 0.5),
+        ],
+        Stroke::new(1.0, tokens.border_subtle),
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 20.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(FONT_LG),
+        tokens.fg_primary,
+    );
+    let close_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 20.0 - 14.0, rect.center().y),
+        Vec2::splat(28.0),
+    );
+    let resp = ui.interact(
+        close_rect,
+        ui.make_persistent_id(format!("modal_close_{title}")),
+        Sense::click(),
+    );
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(close_rect, CornerRadius::same(RADIUS_SM), tokens.icon_hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    paint_icon_in_rect(
+        ui,
+        atlas,
+        IconKind::Close,
+        close_rect,
+        13.0,
+        if hovered {
+            tokens.fg_icon_hover
+        } else {
+            tokens.fg_icon
+        },
+    );
+    if resp.clicked() {
+        closed = true;
+    }
+    closed
+}
+
+/// Exact GPUI `modal_footer_bar` (`px: 20, py: 12, border_t: 1px border_subtle`).
+pub fn modal_footer_bar(ui: &mut Ui, tokens: &ThemeTokens, add_contents: impl FnOnce(&mut Ui)) {
+    let top_y = ui.cursor().top();
+    let w = ui.available_width();
+    ui.painter().line_segment(
+        [
+            Pos2::new(ui.cursor().left(), top_y + 0.5),
+            Pos2::new(ui.cursor().left() + w, top_y + 0.5),
+        ],
+        Stroke::new(1.0, tokens.border_subtle),
+    );
+    Frame::new()
+        .inner_margin(Margin::symmetric(20, 12))
+        .show(ui, |ui| {
+            ui.set_width((w - 40.0).max(0.0));
+            ui.with_layout(Layout::left_to_right(Align::Center), add_contents);
+        });
+}
+
+/// GPUI Primary CTA button (`h: 30, px: 14, r: 8, accent_primary, fg_inverse, 12px`).
+pub fn primary_button(
+    ui: &mut Ui,
+    label: &str,
+    disabled: bool,
+    tokens: &ThemeTokens,
+) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(FONT_SM),
+        if disabled {
+            tokens.fg_muted
+        } else {
+            tokens.fg_inverse
+        },
+    );
+    let w = (galley.size().x + 28.0).max(60.0).ceil();
+    let sense = if disabled {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), sense);
+    let bg = if disabled {
+        tokens.control_fill
+    } else if resp.is_pointer_button_down_on() {
+        tokens.accent_primary_active
+    } else if resp.hovered() {
+        tokens.accent_primary_hover
+    } else {
+        tokens.accent_primary
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
+    let fg = if disabled {
+        tokens.fg_muted
+    } else {
+        tokens.fg_inverse
+    };
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
+    if !disabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// GPUI Secondary bordered button (`h: 30, px: 12, r: 8, border: border_control, bg: control_fill`).
+pub fn secondary_button(
+    ui: &mut Ui,
+    label: &str,
+    tone: ButtonTone,
+    disabled: bool,
+    tokens: &ThemeTokens,
+) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(FONT_SM),
+        tokens.fg_primary,
+    );
+    let w = (galley.size().x + 24.0).max(48.0).ceil();
+    let sense = if disabled {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), sense);
+    let (bg, border, fg) = if disabled {
+        (
+            tokens.pill_track,
+            tokens.border_subtle,
+            tokens.fg_muted.gamma_multiply(0.6),
+        )
+    } else {
+        let fg = match tone {
+            ButtonTone::Normal => tokens.fg_primary,
+            ButtonTone::Amber => tokens.accent_hdr,
+            ButtonTone::Danger => tokens.accent_danger,
+        };
+        let border = match tone {
+            ButtonTone::Normal => {
+                if resp.hovered() {
+                    tokens.border_control_hover
+                } else {
+                    tokens.border_control
+                }
+            }
+            ButtonTone::Amber => tokens.accent_hdr_border,
+            ButtonTone::Danger => tokens.accent_danger.gamma_multiply(0.55),
+        };
+        let bg = if resp.is_pointer_button_down_on() {
+            tokens.control_pressed
+        } else if resp.hovered() {
+            match tone {
+                ButtonTone::Amber => tokens.accent_hdr_bg,
+                ButtonTone::Danger => tokens.danger_surface,
+                ButtonTone::Normal => tokens.control_hover,
+            }
+        } else {
+            match tone {
+                ButtonTone::Amber => tokens.accent_hdr_bg,
+                _ => tokens.control_fill,
+            }
+        };
+        (bg, border, fg)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_SM),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
+    if !disabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// GPUI Ghost text button (`h: 28, px: 10, r: 8, transparent -> icon_hover`).
+pub fn ghost_button(ui: &mut Ui, label: &str, disabled: bool, tokens: &ThemeTokens) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(FONT_SM),
+        tokens.fg_secondary,
+    );
+    let w = (galley.size().x + 20.0).max(40.0).ceil();
+    let sense = if disabled {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), sense);
+    if !disabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), tokens.icon_hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fg = if disabled {
+        tokens.fg_muted.gamma_multiply(0.55)
+    } else if resp.hovered() {
+        tokens.fg_primary
+    } else {
+        tokens.fg_secondary
+    };
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
+    resp
+}
+
+/// Full-width GPUI dashed add button (`h: 32, r: 8, 1px dashed border_glass, bg: pill_track`).
+pub fn dashed_add_button(ui: &mut Ui, label: &str, tokens: &ThemeTokens) -> Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+    let bg = if resp.hovered() {
+        tokens.control_fill
+    } else {
+        tokens.pill_track
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
+    // Crisp dashed border around the 8px rounded box.
+    let stroke = Stroke::new(
+        1.0,
+        if resp.hovered() {
+            tokens.border_control_hover
+        } else {
+            tokens.border_glass
+        },
+    );
+    let dash = 5.0;
+    let gap = 4.0;
+    let mut x = rect.left() + 6.0;
+    while x < rect.right() - 6.0 {
+        let x2 = (x + dash).min(rect.right() - 6.0);
+        ui.painter()
+            .line_segment([Pos2::new(x, rect.top() + 0.5), Pos2::new(x2, rect.top() + 0.5)], stroke);
+        ui.painter().line_segment(
+            [Pos2::new(x, rect.bottom() - 0.5), Pos2::new(x2, rect.bottom() - 0.5)],
+            stroke,
+        );
+        x += dash + gap;
+    }
+    let mut y = rect.top() + 6.0;
+    while y < rect.bottom() - 6.0 {
+        let y2 = (y + dash).min(rect.bottom() - 6.0);
+        ui.painter()
+            .line_segment([Pos2::new(rect.left() + 0.5, y), Pos2::new(rect.left() + 0.5, y2)], stroke);
+        ui.painter().line_segment(
+            [Pos2::new(rect.right() - 0.5, y), Pos2::new(rect.right() - 0.5, y2)],
+            stroke,
+        );
+        y += dash + gap;
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(FONT_SM),
+        if resp.hovered() {
+            tokens.fg_primary
+        } else {
+            tokens.fg_secondary
+        },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Exact GPUI `pill_group` (`p: 2, r: 8, bg: pill_track, border: border_subtle`; items `h: 24, px: 10, r: 6`,
+/// active `accent_primary / fg_inverse`).
+pub fn pill_group(
+    ui: &mut Ui,
+    options: &[&str],
+    active: Option<usize>,
+    tokens: &ThemeTokens,
+) -> Option<usize> {
+    let mut clicked = None;
+    let item_widths: Vec<f32> = options
+        .iter()
+        .map(|s| {
+            let g = ui
+                .painter()
+                .layout_no_wrap((*s).to_owned(), FontId::proportional(FONT_SM), tokens.fg_primary);
+            (g.size().x + 20.0).max(38.0).ceil()
+        })
+        .collect();
+    let total_w = item_widths.iter().sum::<f32>() + 4.0 + (options.len().saturating_sub(1) as f32) * 2.0;
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
+    ui.painter()
+        .rect_filled(outer, CornerRadius::same(RADIUS_SM), tokens.pill_track);
+    ui.painter().rect_stroke(
+        outer,
+        CornerRadius::same(RADIUS_SM),
+        Stroke::new(1.0, tokens.border_subtle),
+        StrokeKind::Inside,
+    );
+
+    let mut x = outer.left() + 2.0;
+    for (idx, (&label, &w)) in options.iter().zip(item_widths.iter()).enumerate() {
+        let item_rect = Rect::from_min_size(Pos2::new(x, outer.top() + 2.0), Vec2::new(w, 24.0));
+        let resp = ui.interact(
+            item_rect,
+            ui.make_persistent_id(format!("pill_{label}_{idx}")),
+            Sense::click(),
+        );
+        let is_active = active == Some(idx);
+        if is_active {
+            ui.painter()
+                .rect_filled(item_rect, CornerRadius::same(6), tokens.accent_primary);
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(item_rect, CornerRadius::same(6), tokens.icon_hover);
+        }
+        let fg = if is_active {
+            tokens.fg_inverse
+        } else if resp.hovered() {
+            tokens.fg_primary
+        } else {
+            tokens.fg_secondary
+        };
+        ui.painter().text(
+            item_rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(FONT_SM),
+            fg,
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            clicked = Some(idx);
+        }
+        x += w + 2.0;
+    }
+    clicked
+}
+
+/// Exact GPUI `pill_tabs_full` / `pill_group_optional_full` (full available width, equal segments, `h: 30` outer / `h: 26` item).
+pub fn pill_tabs_full(
+    ui: &mut Ui,
+    id_salt: &str,
+    options: &[&str],
+    active: Option<usize>,
+    tokens: &ThemeTokens,
+) -> Option<usize> {
+    let mut clicked = None;
+    let total_w = ui.available_width().max(80.0);
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(total_w, 30.0), Sense::hover());
+    ui.painter()
+        .rect_filled(outer, CornerRadius::same(RADIUS_SM), tokens.pill_track);
+    ui.painter().rect_stroke(
+        outer,
+        CornerRadius::same(RADIUS_SM),
+        Stroke::new(1.0, tokens.border_subtle),
+        StrokeKind::Inside,
+    );
+    let n = options.len().max(1);
+    let gap = 2.0;
+    let item_w = ((total_w - 4.0 - gap * (n.saturating_sub(1) as f32)) / (n as f32)).max(24.0);
+    for (idx, &label) in options.iter().enumerate() {
+        let x = outer.left() + 2.0 + (idx as f32) * (item_w + gap);
+        let item_rect = Rect::from_min_size(Pos2::new(x, outer.top() + 2.0), Vec2::new(item_w, 26.0));
+        let resp = ui.interact(
+            item_rect,
+            ui.make_persistent_id(format!("{id_salt}_{idx}")),
+            Sense::click(),
+        );
+        let is_active = active == Some(idx);
+        if is_active {
+            ui.painter()
+                .rect_filled(item_rect, CornerRadius::same(6), tokens.accent_primary);
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(item_rect, CornerRadius::same(6), tokens.icon_hover);
+        }
+        let fg = if is_active {
+            tokens.fg_inverse
+        } else if resp.hovered() {
+            tokens.fg_primary
+        } else {
+            tokens.fg_secondary
+        };
+        ui.painter().text(
+            item_rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(FONT_SM),
+            fg,
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            clicked = Some(idx);
+        }
+    }
+    clicked
+}
+
+/// Exact GPUI `clickable_slider_bar` (`h: 20` hit area, `4px` pill track, filled bar + `12×12` circular thumb).
+#[allow(clippy::too_many_arguments)]
+pub fn clickable_slider_bar(
+    ui: &mut Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    amber: bool,
+    width: f32,
+    tokens: &ThemeTokens,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(48.0), 20.0), Sense::click_and_drag());
+    let mut changed = false;
+    if (resp.clicked() || resp.dragged())
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let usable = (rect.width() - 12.0).max(1.0);
+        let t = ((pos.x - (rect.left() + 6.0)) / usable).clamp(0.0, 1.0);
+        let mut raw = min + t * (max - min);
+        if step > 0.0 {
+            raw = (raw / step).round() * step;
+        }
+        let clamped = raw.clamp(min, max);
+        if (clamped - *value).abs() > 1e-5 {
+            *value = clamped;
+            changed = true;
+        }
+    }
+
+    let frac = ((*value - min) / (max - min).max(1e-5)).clamp(0.0, 1.0);
+    let track_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + 6.0, rect.center().y - 2.0),
+        Pos2::new(rect.right() - 6.0, rect.center().y + 2.0),
+    );
+    ui.painter()
+        .rect_filled(track_rect, CornerRadius::same(RADIUS_PILL), tokens.slider_track);
+
+    let thumb_x = track_rect.left() + track_rect.width() * frac;
+    let fill_color = if amber {
+        tokens.accent_hdr
+    } else {
+        tokens.accent_primary
+    };
+    let fill_rect = Rect::from_min_max(track_rect.min, Pos2::new(thumb_x, track_rect.max.y));
+    ui.painter()
+        .rect_filled(fill_rect, CornerRadius::same(RADIUS_PILL), fill_color);
+
+    let thumb_center = Pos2::new(thumb_x, rect.center().y);
+    ui.painter().circle_filled(thumb_center, 6.0, fill_color);
+    ui.painter()
+        .circle_stroke(thumb_center, 6.0, Stroke::new(1.0, tokens.border_osd));
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    changed
+}
+
+/// Exact GPUI `tune_slider_row_with_reset` (`h: 24, gap: 10`: `w: 68` label + flex slider + clickable `44×20` amber reset readout).
+#[allow(clippy::too_many_arguments)]
+pub fn tune_slider_row_with_reset(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut i32,
+    min: i32,
+    max: i32,
+    suffix: &str,
+    tokens: &ThemeTokens,
+) -> bool {
+    let mut changed = false;
+    let total_w = ui.available_width();
+    let slider_w = (total_w - 68.0 - 44.0 - 20.0).max(80.0);
+    let modified = *value != 0;
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(total_w, 24.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (lbl_rect, _) = ui.allocate_exact_size(Vec2::new(68.0, 24.0), Sense::hover());
+            ui.painter().text(
+                Pos2::new(lbl_rect.left(), lbl_rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(FONT_SM),
+                tokens.fg_secondary,
+            );
+
+            let mut fv = *value as f32;
+            if clickable_slider_bar(ui, &mut fv, min as f32, max as f32, 1.0, modified, slider_w, tokens) {
+                *value = fv.round() as i32;
+                changed = true;
+            }
+
+            let (val_rect, val_resp) = ui.allocate_exact_size(Vec2::new(44.0, 20.0), Sense::click());
+            if modified {
+                ui.painter()
+                    .rect_filled(val_rect, CornerRadius::same(5), tokens.accent_hdr_bg);
+                ui.painter().rect_stroke(
+                    val_rect,
+                    CornerRadius::same(5),
+                    Stroke::new(1.0, tokens.accent_hdr_border),
+                    StrokeKind::Inside,
+                );
+                if val_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if val_resp.clicked() {
+                    *value = 0;
+                    changed = true;
+                }
+            }
+            let txt = if *value > 0 {
+                format!("+{}{suffix}", *value)
+            } else {
+                format!("{}{suffix}", *value)
+            };
+            ui.painter().text(
+                val_rect.center(),
+                Align2::CENTER_CENTER,
+                txt,
+                FontId::monospace(FONT_XS),
+                if modified {
+                    tokens.accent_hdr
+                } else {
+                    tokens.fg_muted
+                },
+            );
+        },
+    );
+    changed
+}
+
+/// Exact GPUI `popover_divider_row` (`min_h: 34, py: 5, 1px row_divider` omitted on last row).
+pub fn popover_divider_row(
+    ui: &mut Ui,
+    label: &str,
+    is_last: bool,
+    tokens: &ThemeTokens,
+    add_right: impl FnOnce(&mut Ui),
+) {
+    let w = ui.available_width();
+    let row_resp = ui.allocate_ui_with_layout(
+        Vec2::new(w, 34.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.label(
+                egui::RichText::new(label)
+                    .size(FONT_SM)
+                    .color(tokens.fg_secondary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), add_right);
+        },
+    );
+    if !is_last {
+        let y = row_resp.response.rect.bottom() + 2.0;
+        ui.painter().line_segment(
+            [Pos2::new(row_resp.response.rect.left(), y), Pos2::new(row_resp.response.rect.right(), y)],
+            Stroke::new(1.0, tokens.row_divider),
+        );
+        ui.add_space(4.0);
+    }
+}
+
+/// Exact GPUI `popover_footer_bar` (`pt: 10, border_t: 1px border_subtle`, left `11px fg_muted`, right `"恢复默认"`).
+pub fn popover_footer_bar(
+    ui: &mut Ui,
+    hint: &str,
+    reset_enabled: bool,
+    tokens: &ThemeTokens,
+) -> bool {
+    let mut reset_clicked = false;
+    ui.add_space(4.0);
+    let y = ui.cursor().top();
+    let w = ui.available_width();
+    ui.painter().line_segment(
+        [Pos2::new(ui.cursor().left(), y), Pos2::new(ui.cursor().left() + w, y)],
+        Stroke::new(1.0, tokens.border_subtle),
+    );
+    ui.add_space(10.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, 30.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.label(
+                egui::RichText::new(hint)
+                    .size(FONT_XS)
+                    .color(tokens.fg_muted),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(ui, "恢复默认", ButtonTone::Normal, !reset_enabled, tokens)
+                    .clicked()
+                {
+                    reset_clicked = true;
+                }
+            });
+        },
+    );
+    reset_clicked
+}
+
+/// Exact GPUI `selectable_track_row` (`px: 10, py: 7, r: 9`, title `13px`, subtitle `11px`, right badge `px: 7, py: 2, r: 5`).
+pub fn selectable_track_row(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: Option<&str>,
+    badge: Option<(&str, bool)>,
+    selected: bool,
+    tokens: &ThemeTokens,
+) -> Response {
+    let w = ui.available_width();
+    let h = if subtitle.is_some() { 46.0 } else { 34.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let bg = if selected {
+        tokens.selected_row_bg
+    } else if resp.hovered() {
+        tokens.control_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
+    }
+    if selected {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(9),
+            Stroke::new(1.0, tokens.selected_row_border),
+            StrokeKind::Inside,
+        );
+    }
+    let mut right_limit = rect.right() - 10.0;
+    if let Some((btxt, amber)) = badge {
+        let g = ui
+            .painter()
+            .layout_no_wrap(btxt.to_owned(), FontId::proportional(FONT_XS), tokens.fg_secondary);
+        let bw = (g.size().x + 14.0).ceil();
+        let brect = Rect::from_center_size(
+            Pos2::new(right_limit - bw * 0.5, rect.center().y),
+            Vec2::new(bw, 20.0),
+        );
+        ui.painter().rect_filled(
+            brect,
+            CornerRadius::same(5),
+            if amber {
+                tokens.accent_hdr_bg
+            } else {
+                tokens.control_fill
+            },
+        );
+        ui.painter().rect_stroke(
+            brect,
+            CornerRadius::same(5),
+            Stroke::new(
+                1.0,
+                if amber {
+                    tokens.accent_hdr_border
+                } else {
+                    tokens.border_subtle
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            brect.center(),
+            Align2::CENTER_CENTER,
+            btxt,
+            FontId::proportional(FONT_XS),
+            if amber {
+                tokens.accent_hdr
+            } else {
+                tokens.fg_secondary
+            },
+        );
+        right_limit = brect.left() - 8.0;
+    }
+
+    let text_x = rect.left() + 10.0;
+    let max_text_w = (right_limit - text_x).max(40.0);
+    let title_color = if selected {
+        tokens.accent_primary_hover
+    } else {
+        tokens.fg_primary
+    };
+    if let Some(sub) = subtitle {
+        ui.painter().with_clip_rect(Rect::from_min_max(
+            Pos2::new(text_x, rect.top()),
+            Pos2::new(text_x + max_text_w, rect.bottom()),
+        )).text(
+            Pos2::new(text_x, rect.top() + 14.0),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(FONT_MD),
+            title_color,
+        );
+        ui.painter().with_clip_rect(Rect::from_min_max(
+            Pos2::new(text_x, rect.top()),
+            Pos2::new(text_x + max_text_w, rect.bottom()),
+        )).text(
+            Pos2::new(text_x, rect.bottom() - 12.0),
+            Align2::LEFT_CENTER,
+            sub,
+            FontId::proportional(FONT_XS),
+            tokens.fg_secondary,
+        );
+    } else {
+        ui.painter().with_clip_rect(Rect::from_min_max(
+            Pos2::new(text_x, rect.top()),
+            Pos2::new(text_x + max_text_w, rect.bottom()),
+        )).text(
+            Pos2::new(text_x, rect.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(FONT_MD),
+            title_color,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Exact GPUI `settings_group` card (`11px fg_muted` header + `r: 12, bg: pill_track, border: border_subtle`).
+pub fn settings_group(
+    ui: &mut Ui,
+    heading: &str,
+    tokens: &ThemeTokens,
+    add_rows: impl FnOnce(&mut Ui),
+) {
+    ui.add_space(12.0);
+    ui.label(
+        egui::RichText::new(heading)
+            .size(FONT_XS)
+            .strong()
+            .color(tokens.fg_muted),
+    );
+    ui.add_space(6.0);
+    Frame::new()
+        .fill(tokens.pill_track)
+        .stroke(Stroke::new(1.0, tokens.border_subtle))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::ZERO)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            add_rows(ui);
+        });
+}
+
+/// Exact GPUI `settings_row` / `settings_row_with_hint` (`min_h: 42` or `54`, `px: 16`, `1px border_subtle` bottom).
+pub fn settings_row(
+    ui: &mut Ui,
+    label: &str,
+    hint: Option<&str>,
+    is_last: bool,
+    tokens: &ThemeTokens,
+    add_right: impl FnOnce(&mut Ui),
+) {
+    let w = ui.available_width();
+    let row_h = if hint.is_some() { 54.0 } else { 42.0 };
+    let resp = Frame::new()
+        .inner_margin(Margin::symmetric(16, 7))
+        .show(ui, |ui| {
+            ui.set_width((w - 32.0).max(0.0));
+            ui.set_min_height(row_h - 14.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new(label)
+                            .size(FONT_MD)
+                            .color(tokens.fg_primary),
+                    );
+                    if let Some(h) = hint {
+                        ui.label(
+                            egui::RichText::new(h)
+                                .size(FONT_XS)
+                                .color(tokens.fg_muted),
+                        );
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), add_right);
+            });
+        })
+        .response;
+    if !is_last {
+        let y = resp.rect.bottom();
+        ui.painter().line_segment(
+            [Pos2::new(resp.rect.left() + 16.0, y), Pos2::new(resp.rect.right() - 16.0, y)],
+            Stroke::new(1.0, tokens.border_subtle),
+        );
+    }
+}
+
+/// Exact GPUI `dropdown_select` (`w: 156, h: 30, px: 10, r: 8` trigger + `l3_modal r=12` popup list with `12px Check`).
+pub fn dropdown_select(
+    ui: &mut Ui,
+    atlas: &mut IconAtlas,
+    id: &str,
+    options: &[&str],
+    selected: usize,
+    width: f32,
+    tokens: &ThemeTokens,
+) -> Option<usize> {
+    let mut picked = None;
+    let open_id = ui.make_persistent_id(format!("dd_open_{id}"));
+    let mut is_open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    if resp.clicked() {
+        is_open = !is_open;
+    }
+    let border = if is_open {
+        tokens.focus_ring
+    } else if resp.hovered() {
+        tokens.border_control_hover
+    } else {
+        tokens.border_control
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_SM), tokens.control_fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_SM),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let cur_label = options.get(selected).copied().unwrap_or("");
+    ui.painter().text(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        cur_label,
+        FontId::proportional(FONT_SM),
+        tokens.fg_primary,
+    );
+    let chev_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 14.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    paint_icon_in_rect(ui, atlas, IconKind::ChevronDown, chev_rect, 12.0, tokens.fg_muted);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if is_open {
+        let popup_resp = Area::new(Id::unique(format!("dd_menu_{id}")))
+            .fixed_pos(Pos2::new(rect.left(), rect.bottom() + 4.0))
+            .order(Order::Tooltip)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                Frame::new()
+                    .fill(tokens.l3_modal)
+                    .stroke(Stroke::new(1.0, tokens.border_modal))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(5))
+                    .shadow(Shadow {
+                        offset: [0, 8],
+                        blur: 20,
+                        spread: 0,
+                        color: Color32::from_black_alpha(140),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width((width - 10.0).max(120.0));
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (idx, &opt) in options.iter().enumerate() {
+                            let (r, r_resp) =
+                                ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                            let active = idx == selected;
+                            if active {
+                                ui.painter()
+                                    .rect_filled(r, CornerRadius::same(7), tokens.selected_row_bg);
+                            } else if r_resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(r, CornerRadius::same(7), tokens.control_fill);
+                            }
+                            ui.painter().text(
+                                Pos2::new(r.left() + 10.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                opt,
+                                FontId::proportional(FONT_SM),
+                                if active {
+                                    tokens.accent_primary_hover
+                                } else {
+                                    tokens.fg_primary
+                                },
+                            );
+                            if active {
+                                let ck = Rect::from_center_size(
+                                    Pos2::new(r.right() - 14.0, r.center().y),
+                                    Vec2::splat(16.0),
+                                );
+                                paint_icon_in_rect(
+                                    ui,
+                                    atlas,
+                                    IconKind::Check,
+                                    ck,
+                                    12.0,
+                                    tokens.accent_primary,
+                                );
+                            }
+                            if r_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if r_resp.clicked() {
+                                picked = Some(idx);
+                                is_open = false;
+                            }
+                        }
+                    });
+            });
+        if ui.input(|i| i.pointer.any_pressed())
+            && !resp.hovered()
+            && !popup_resp.response.hovered()
+        {
+            is_open = false;
+        }
+    }
+
+    ui.data_mut(|d| d.insert_temp(open_id, is_open));
+    picked
+}
+
+/// GPUI small square checkbox (`15×15, r: 4.5`) used in file associations & playlist multi-select.
+#[allow(dead_code)]
+pub fn candy_checkbox(ui: &mut Ui, atlas: &mut IconAtlas, checked: bool, tokens: &ThemeTokens) -> Rect {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+    paint_candy_checkbox_in(ui, atlas, rect, checked, tokens);
+    rect
+}
+
+pub fn paint_candy_checkbox_in(
+    ui: &Ui,
+    atlas: &mut IconAtlas,
+    rect: Rect,
+    checked: bool,
+    tokens: &ThemeTokens,
+) {
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(4),
+        if checked {
+            tokens.accent_primary
+        } else {
+            tokens.control_fill
+        },
+    );
+    if !checked {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, tokens.border_control),
+            StrokeKind::Inside,
+        );
+    } else {
+        paint_icon_in_rect(ui, atlas, IconKind::Check, rect, 10.0, tokens.fg_inverse);
+    }
+}
+
+/// Paint a GPUI-style right-click / dropdown menu item row (`h: 30, px: 10, r: 7, 12px` + optional optical-centered `kbd_badge`).
+pub fn menu_item_row(
+    ui: &mut Ui,
+    atlas: &mut IconAtlas,
+    icon: Option<IconKind>,
+    label: &str,
+    shortcut: Option<&str>,
+    danger: bool,
+    tokens: &ThemeTokens,
+) -> Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(7),
+            if danger {
+                tokens.danger_surface
+            } else {
+                tokens.control_fill
+            },
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fg = if danger {
+        tokens.accent_danger
+    } else if resp.hovered() {
+        tokens.fg_primary
+    } else {
+        tokens.fg_secondary
+    };
+    let mut text_x = rect.left() + 10.0;
+    if let Some(kind) = icon {
+        let ir = Rect::from_center_size(Pos2::new(rect.left() + 17.0, rect.center().y), Vec2::splat(16.0));
+        paint_icon_in_rect(ui, atlas, kind, ir, 13.5, fg);
+        text_x = rect.left() + 30.0;
+    }
+    let kbd_w = shortcut
+        .map(|sc| paint_kbd_badge_right(ui, rect, 10.0, sc, tokens) + 12.0)
+        .unwrap_or(10.0);
+    let clip = Rect::from_min_max(
+        Pos2::new(text_x, rect.top()),
+        Pos2::new((rect.right() - kbd_w).max(text_x + 12.0), rect.bottom()),
+    );
+    ui.painter().with_clip_rect(clip).text(
+        Pos2::new(text_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(FONT_SM),
+        fg,
+    );
+    resp
+}
+
+pub fn menu_separator(ui: &mut Ui, tokens: &ThemeTokens) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 9.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left() + 6.0, rect.center().y),
+            Pos2::new(rect.right() - 6.0, rect.center().y),
+        ],
+        Stroke::new(1.0, tokens.border_subtle),
+    );
+}
+
+/// GPUI-style Mac tooltip pill (`h: 28, px: 10, r: 8, l3_modal, border_modal`, optional optical-centered `kbd_badge`).
+/// Automatically flips below the anchor when near the top edge (e.g. titlebar buttons) and clamps inside viewport.
+pub fn show_tooltip_pill(
+    ctx: &egui::Context,
+    anchor_rect: Rect,
+    label: &str,
+    shortcut: Option<&str>,
+    tokens: &ThemeTokens,
+) {
+    let vp = ctx.input(|i| i.viewport_rect());
+    let flip_below = anchor_rect.top() < vp.top() + 58.0;
+    let pivot = if flip_below {
+        Align2::CENTER_TOP
+    } else {
+        Align2::CENTER_BOTTOM
+    };
+    let y = if flip_below {
+        anchor_rect.bottom() + 8.0
+    } else {
+        anchor_rect.top() - 8.0
+    };
+    let x = anchor_rect.center().x.clamp(vp.left() + 72.0, vp.right() - 72.0);
+
+    Area::new(Id::unique("candy_hover_tooltip_pill"))
+        .fixed_pos(Pos2::new(x, y))
+        .pivot(pivot)
+        .constrain_to(vp.shrink(6.0))
+        .order(Order::Tooltip)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l3_modal)
+                .stroke(Stroke::new(1.0, tokens.border_modal))
+                .corner_radius(CornerRadius::same(RADIUS_SM))
+                .inner_margin(Margin::symmetric(10, 4))
+                .shadow(Shadow {
+                    offset: [0, 6],
+                    blur: 16,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                })
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(
+                            egui::RichText::new(label)
+                                .size(FONT_SM)
+                                .color(tokens.fg_primary),
+                        );
+                        if let Some(sc) = shortcut {
+                            kbd_badge_inline(ui, sc, tokens);
+                        }
+                    });
+                });
+        });
+}
+
+/// Unused helper guard for `icon_button` re-export convenience.
+#[allow(dead_code)]
+pub fn modal_close_icon_button(
+    ui: &mut Ui,
+    atlas: &mut IconAtlas,
+    tokens: &ThemeTokens,
+) -> Response {
+    icon_button(ui, atlas, IconKind::Close, 28.0, 13.0, tokens, false, false)
+}
+
+#[allow(dead_code)]
+const _RADIUS_MD_REF: u8 = RADIUS_MD;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_popover_left_clamps_within_viewport() {
+        let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let left_wide = compute_control_popover_left(wide, 312.0, 120.0);
+        assert!(left_wide >= 12.0);
+        assert!(left_wide + 312.0 <= 1280.0 - 12.0);
+
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(380.0, 480.0));
+        let left_narrow = compute_control_popover_left(narrow, 376.0, 40.0);
+        assert!(left_narrow >= 12.0);
+    }
+}

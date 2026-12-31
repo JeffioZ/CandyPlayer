@@ -6,7 +6,8 @@
 //!   Speed pill, Video/Audio/Subtitle-or-Lyrics/Tools popovers, Playlist drawer, Fullscreen)
 
 use crate::components::icons::{IconKind, icon_button, primary_play_button};
-use crate::state::{ActivePopover, PlayerState, StageMode};
+use crate::components::widgets::show_tooltip_pill;
+use crate::state::{ActivePopover, ContextMenuKind, PlayerState, StageMode};
 use crate::theme::tokens::{FONT_XS, RADIUS_PILL, RADIUS_POPOVER, RADIUS_SM, ThemeTokens, format_timecode};
 use egui::{
     Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
@@ -27,6 +28,8 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
         rect.center().x - capsule_w * 0.5,
         rect.bottom() - capsule_h - 14.0,
     );
+
+    let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
 
     Area::new(Id::unique("candy_control_capsule"))
         .order(Order::Foreground)
@@ -52,7 +55,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                 .inner_margin(Margin::symmetric(14, 9))
                 .show(ui, |ui| {
                     // Row 1: Timeline rail + left/right monospace timecodes
-                    render_timeline_row(state, ui, capsule_w - 28.0, win_w, &tokens);
+                    render_timeline_row(state, ui, capsule_w - 28.0, win_w, &tokens, &mut hover_tip);
 
                     ui.add_space(4.0);
 
@@ -61,7 +64,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                         ui.spacing_mut().item_spacing.x = 4.0;
 
                         // Prev
-                        if icon_button(
+                        let prev_r = icon_button(
                             ui,
                             &mut state.icons,
                             IconKind::Prev,
@@ -70,26 +73,28 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             &tokens,
                             false,
                             is_empty,
-                        )
-                        .on_hover_text(format!("{} (PgUp)", state.i18n.tr("tip_prev")))
-                        .clicked()
-                        {
+                        );
+                        if prev_r.hovered() {
+                            hover_tip = Some((prev_r.rect, state.i18n.tr("tip_prev").to_string(), Some("PgUp")));
+                        }
+                        if prev_r.clicked() {
                             state.step_playlist(ctx, -1);
                         }
 
                         // Primary Play/Pause anchor (`34×34` Candy Blue circle)
                         let play_tip = if is_empty {
-                            "续播上次内容 / 打开文件 (Space)".to_string()
+                            "续播上次内容 / 打开文件".to_string()
                         } else if state.is_playing() {
-                            format!("{} (Space)", state.i18n.tr("tip_pause"))
+                            state.i18n.tr("tip_pause").to_string()
                         } else {
-                            format!("{} (Space)", state.i18n.tr("tip_play"))
+                            state.i18n.tr("tip_play").to_string()
                         };
                         let playing = state.is_playing();
-                        if primary_play_button(ui, &mut state.icons, playing, &tokens)
-                            .on_hover_text(play_tip)
-                            .clicked()
-                        {
+                        let play_r = primary_play_button(ui, &mut state.icons, playing, &tokens);
+                        if play_r.hovered() {
+                            hover_tip = Some((play_r.rect, play_tip, Some("Space")));
+                        }
+                        if play_r.clicked() {
                             if state.current_index.is_none() {
                                 state.resume_last_or_open(ctx);
                             } else {
@@ -98,7 +103,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                         }
 
                         // Next
-                        if icon_button(
+                        let next_r = icon_button(
                             ui,
                             &mut state.icons,
                             IconKind::Next,
@@ -107,15 +112,16 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             &tokens,
                             false,
                             is_empty,
-                        )
-                        .on_hover_text(format!("{} (PgDn)", state.i18n.tr("tip_next")))
-                        .clicked()
-                        {
+                        );
+                        if next_r.hovered() {
+                            hover_tip = Some((next_r.rect, state.i18n.tr("tip_next").to_string(), Some("PgDn")));
+                        }
+                        if next_r.clicked() {
                             state.step_playlist(ctx, 1);
                         }
 
-                        if is_wide
-                            && icon_button(
+                        if is_wide {
+                            let stop_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 IconKind::Stop,
@@ -124,11 +130,13 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 &tokens,
                                 false,
                                 is_empty,
-                            )
-                            .on_hover_text(state.i18n.tr("stop"))
-                            .clicked()
-                        {
-                            state.stop_playback();
+                            );
+                            if stop_r.hovered() {
+                                hover_tip = Some((stop_r.rect, state.i18n.tr("stop").to_string(), None));
+                            }
+                            if stop_r.clicked() {
+                                state.stop_playback();
+                            }
                         }
 
                         ui.add_space(4.0);
@@ -139,7 +147,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                         } else {
                             IconKind::VolumeOn
                         };
-                        if icon_button(
+                        let vol_r = icon_button(
                             ui,
                             &mut state.icons,
                             vol_icon,
@@ -148,10 +156,11 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             &tokens,
                             state.muted,
                             false,
-                        )
-                        .on_hover_text(format!("音量 {}% · 静音 (M)", state.volume))
-                        .clicked()
-                        {
+                        );
+                        if vol_r.hovered() {
+                            hover_tip = Some((vol_r.rect, format!("音量 {}% · 静音", state.volume), Some("M")));
+                        }
+                        if vol_r.clicked() {
                             state.toggle_mute();
                         }
 
@@ -179,7 +188,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             ui.spacing_mut().item_spacing.x = 4.0;
 
                             // Fullscreen
-                            if icon_button(
+                            let fs_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 IconKind::Fullscreen,
@@ -188,19 +197,21 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 &tokens,
                                 state.is_fullscreen,
                                 false,
-                            )
-                            .on_hover_text(if state.is_fullscreen {
-                                format!("{} (F11)", state.i18n.tr("exit_fullscreen"))
-                            } else {
-                                format!("{} (F11)", state.i18n.tr("fullscreen"))
-                            })
-                            .clicked()
-                            {
+                            );
+                            if fs_r.hovered() {
+                                let lbl = if state.is_fullscreen {
+                                    state.i18n.tr("exit_fullscreen")
+                                } else {
+                                    state.i18n.tr("fullscreen")
+                                };
+                                hover_tip = Some((fs_r.rect, lbl.to_string(), Some("F11")));
+                            }
+                            if fs_r.clicked() {
                                 state.toggle_fullscreen(ctx);
                             }
 
                             // Playlist Drawer toggle
-                            if icon_button(
+                            let pl_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 IconKind::Playlist,
@@ -209,15 +220,16 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 &tokens,
                                 state.show_playlist,
                                 false,
-                            )
-                            .on_hover_text(format!("{} (P)", state.i18n.tr("playlist")))
-                            .clicked()
-                            {
+                            );
+                            if pl_r.hovered() {
+                                hover_tip = Some((pl_r.rect, state.i18n.tr("playlist").to_string(), Some("P")));
+                            }
+                            if pl_r.clicked() {
                                 state.show_playlist = !state.show_playlist;
                             }
 
                             // Tools More Dots
-                            if icon_button(
+                            let tools_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 IconKind::MoreDots,
@@ -226,10 +238,11 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 &tokens,
                                 state.active_popover == Some(ActivePopover::Tools),
                                 false,
-                            )
-                            .on_hover_text(state.i18n.tr("tools_more"))
-                            .clicked()
-                            {
+                            );
+                            if tools_r.hovered() {
+                                hover_tip = Some((tools_r.rect, state.i18n.tr("tools_more").to_string(), None));
+                            }
+                            if tools_r.clicked() {
                                 state.toggle_popover(ActivePopover::Tools);
                             }
 
@@ -241,7 +254,8 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     IconKind::Captions
                                 };
                                 let sub_active = if is_audio {
-                                    state.show_lyrics_panel
+                                    state.active_popover == Some(ActivePopover::Lyrics)
+                                        || state.show_lyrics_panel
                                 } else {
                                     state.active_popover == Some(ActivePopover::Subtitle)
                                 };
@@ -250,7 +264,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 } else {
                                     state.i18n.tr("sub_tracks")
                                 };
-                                if icon_button(
+                                let sub_r = icon_button(
                                     ui,
                                     &mut state.icons,
                                     sub_icon,
@@ -259,19 +273,20 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     &tokens,
                                     sub_active,
                                     false,
-                                )
-                                .on_hover_text(sub_tip)
-                                .clicked()
-                                {
+                                );
+                                if sub_r.hovered() {
+                                    hover_tip = Some((sub_r.rect, sub_tip.to_string(), None));
+                                }
+                                if sub_r.clicked() {
                                     if is_audio {
-                                        state.show_lyrics_panel = !state.show_lyrics_panel;
+                                        state.toggle_popover(ActivePopover::Lyrics);
                                     } else {
                                         state.toggle_popover(ActivePopover::Subtitle);
                                     }
                                 }
 
                                 // Audio tracks & boost popover
-                                if icon_button(
+                                let aud_r = icon_button(
                                     ui,
                                     &mut state.icons,
                                     IconKind::Waveform,
@@ -280,16 +295,17 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     &tokens,
                                     state.active_popover == Some(ActivePopover::Audio),
                                     false,
-                                )
-                                .on_hover_text(state.i18n.tr("audio_tracks"))
-                                .clicked()
-                                {
+                                );
+                                if aud_r.hovered() {
+                                    hover_tip = Some((aud_r.rect, state.i18n.tr("audio_tracks").to_string(), None));
+                                }
+                                if aud_r.clicked() {
                                     state.toggle_popover(ActivePopover::Audio);
                                 }
 
                                 // Video tune popover (hidden in audio stage)
-                                if !is_audio
-                                    && icon_button(
+                                if !is_audio {
+                                    let vid_r = icon_button(
                                         ui,
                                         &mut state.icons,
                                         IconKind::Sliders,
@@ -298,11 +314,13 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                         &tokens,
                                         state.active_popover == Some(ActivePopover::Video),
                                         false,
-                                    )
-                                    .on_hover_text(state.i18n.tr("video_tune"))
-                                    .clicked()
-                                {
-                                    state.toggle_popover(ActivePopover::Video);
+                                    );
+                                    if vid_r.hovered() {
+                                        hover_tip = Some((vid_r.rect, state.i18n.tr("video_tune").to_string(), None));
+                                    }
+                                    if vid_r.clicked() {
+                                        state.toggle_popover(ActivePopover::Video);
+                                    }
                                 }
                             }
 
@@ -339,10 +357,10 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     );
                                 })
                                 .response
-                                .interact(Sense::click())
-                                .on_hover_text(format!("{} ([ / ])", state.i18n.tr("tip_speed")));
+                                .interact(Sense::click());
                             if speed_resp.hovered() {
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                hover_tip = Some((speed_resp.rect, state.i18n.tr("tip_speed").to_string(), Some("[ / ]")));
                             }
                             if speed_resp.clicked() {
                                 state.toggle_popover(ActivePopover::Speed);
@@ -351,6 +369,10 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                     });
                 });
         });
+
+    if let Some((anchor, label, shortcut)) = hover_tip {
+        show_tooltip_pill(ctx, anchor, &label, shortcut, &tokens);
+    }
 }
 
 fn render_timeline_row(
@@ -359,6 +381,7 @@ fn render_timeline_row(
     row_w: f32,
     win_w: f32,
     tokens: &ThemeTokens,
+    hover_tip: &mut Option<(Rect, String, Option<&'static str>)>,
 ) {
     let is_empty = state.stage_mode == StageMode::Empty;
     let pos = state.active_position_sec();
@@ -373,6 +396,7 @@ fn render_timeline_row(
     };
 
     let mut seek_target: Option<f64> = None;
+    let mut ctx_menu_target: Option<(Pos2, f64)> = None;
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -485,29 +509,33 @@ fn render_timeline_row(
             );
         }
 
-        if !is_empty
-            && dur > 0.1
-            && (resp.clicked() || resp.dragged())
-            && let Some(pointer) = resp.interact_pointer_pos()
-        {
-            let r = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
-            seek_target = Some(f64::from(r) * dur);
+        if !is_empty && dur > 0.1 {
+            if resp.secondary_clicked()
+                && let Some(pointer) = resp.interact_pointer_pos()
+            {
+                let r = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
+                ctx_menu_target = Some((pointer, f64::from(r) * dur));
+            } else if (resp.clicked() || resp.dragged())
+                && let Some(pointer) = resp.interact_pointer_pos()
+            {
+                let r = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
+                seek_target = Some(f64::from(r) * dur);
+            }
         }
 
         if show_right_time {
-            let right_resp = ui
-                .add_sized(
-                    Vec2::new(52.0, 18.0),
-                    egui::Label::new(
-                        RichText::new(right_label)
-                            .font(FontId::monospace(FONT_XS))
-                            .color(tokens.fg_muted),
-                    )
-                    .sense(Sense::click()),
+            let right_resp = ui.add_sized(
+                Vec2::new(52.0, 18.0),
+                egui::Label::new(
+                    RichText::new(right_label)
+                        .font(FontId::monospace(FONT_XS))
+                        .color(tokens.fg_muted),
                 )
-                .on_hover_text("点击切换总时长 / 剩余时长");
+                .sense(Sense::click()),
+            );
             if right_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                *hover_tip = Some((right_resp.rect, "点击切换总时长 / 剩余时长".to_string(), None));
             }
             if right_resp.clicked() {
                 state.show_remaining_time = !state.show_remaining_time;
@@ -515,6 +543,9 @@ fn render_timeline_row(
         }
     });
 
+    if let Some((pos, sec)) = ctx_menu_target {
+        state.ui.context_menu = Some(ContextMenuKind::Timeline { pos, sec });
+    }
     if let Some(sec) = seek_target {
         state.seek_to(sec);
     }

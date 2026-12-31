@@ -10,7 +10,7 @@ use crate::components::icons::IconAtlas;
 use crate::demo_tracks::{DEMO_TRACKS, parse_demo_lyrics, synthesize_demo_cover};
 use crate::theme::loader::I18nDict;
 use crate::theme::tokens::{ThemeTokens, display_stem, format_timecode};
-use crate::video_layer::GlDiagnostics;
+use crate::renderer::RendererDiagnostics;
 use candy_core::associations::{ExtensionMediaRole, classify_path};
 use candy_core::audio_meta::cover::{extract_embedded_cover_bytes, find_sibling_cover};
 use candy_core::audio_meta::tags::{AudioMetadata, read_audio_metadata};
@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+pub const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaylistSource {
@@ -61,6 +61,7 @@ pub enum ActivePopover {
     Video,
     Audio,
     Subtitle,
+    Lyrics,
     Tools,
 }
 
@@ -86,6 +87,7 @@ pub struct VideoTuneState {
     pub brightness: i32,
     pub contrast: i32,
     pub saturation: i32,
+    pub hue: i32,
     pub gamma: i32,
     pub rotate_deg: i32,
     pub flip_h: bool,
@@ -99,6 +101,7 @@ impl Default for VideoTuneState {
             brightness: 0,
             contrast: 0,
             saturation: 0,
+            hue: 0,
             gamma: 0,
             rotate_deg: 0,
             flip_h: false,
@@ -109,12 +112,14 @@ impl Default for VideoTuneState {
 }
 
 pub struct PlayerState {
-    // Engine & OpenGL diagnostics
+    // Engine & dual-backend renderer diagnostics
     pub engine: Arc<dyn PlaybackEngine>,
     pub mpv_opengl: Option<Arc<MpvPlaybackEngine>>,
+    pub has_d3d11_video: bool,
     pub mpv_init_error: Option<String>,
-    pub gl_diag: GlDiagnostics,
+    pub renderer_diag: RendererDiagnostics,
     pub loaded_cjk_font: Option<String>,
+    pub close_requested: bool,
 
     // Core settings, i18n, history, icons & animated logo
     pub data_dir: PathBuf,
@@ -185,6 +190,131 @@ pub struct PlayerState {
     pub hud_last_activity: Instant,
     pub toast_message: Option<(String, Instant)>,
     pub last_saved_pos_at: Instant,
+
+    // Platform services, keymaps & structured GPUI overlay states
+    pub platform: Arc<dyn candy_platform::PlatformServices>,
+    pub keymaps: candy_core::config::keymaps::KeymapTable,
+    pub ui: OverlayUiState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToastKind {
+    #[default]
+    Info,
+    Success,
+    Warning,
+    Volume,
+}
+
+#[derive(Debug, Clone)]
+pub enum ContextMenuKind {
+    Canvas { pos: egui::Pos2 },
+    PlaylistRow { pos: egui::Pos2, index: usize },
+    Timeline { pos: egui::Pos2, sec: f64 },
+}
+
+pub struct OverlayUiState {
+    pub video_tab: usize,
+    pub audio_tab: usize,
+    pub sub_tab: usize,
+    pub specs_tab: usize,
+    pub video_scene_mode: usize,
+    pub video_fit_mode: usize,
+    pub audio_scene_mode: usize,
+    pub audio_delay_ms: i32,
+    pub audio_channel_mode: usize,
+    pub sub_pos_top: bool,
+    pub lyrics_offset_sec: f64,
+    pub sleep_timer_mins: Option<u32>,
+    pub sleep_timer_deadline: Option<Instant>,
+    pub intro_skip_sec: Option<f64>,
+    pub outro_skip_sec: Option<f64>,
+    pub playlist_search_open: bool,
+    pub playlist_media_filter: usize,
+    pub playlist_sort_mode: usize,
+    pub playlist_select_mode: bool,
+    pub playlist_selected: std::collections::HashSet<usize>,
+    pub playlist_clear_confirm_until: Option<Instant>,
+    pub playlist_loop_menu_open: bool,
+    pub playlist_sort_menu_open: bool,
+    pub playlist_more_menu_open: bool,
+    pub undo_deleted_playlist: Option<(Vec<PlaylistEntry>, Option<usize>, Instant)>,
+    pub folder_import_remember: bool,
+    pub show_quick_search: bool,
+    pub quick_search_query: String,
+    pub quick_search_selected: usize,
+    pub show_contact_sheet: bool,
+    pub contact_sheet_grid: usize,
+    pub contact_sheet_header: bool,
+    pub show_gif_snap: bool,
+    pub gif_start_sec: f64,
+    pub gif_duration_idx: usize,
+    pub gif_width_idx: usize,
+    pub gif_fps_idx: usize,
+    pub context_menu: Option<ContextMenuKind>,
+    pub toast_kind: ToastKind,
+    pub toast_meter: Option<f32>,
+    pub hold_speed_active: Option<f64>,
+    pub error_card: Option<(String, String, Option<String>)>,
+    pub recording_hotkey_id: Option<String>,
+    pub factory_reset_confirm_until: Option<Instant>,
+    pub assoc_expanded: [bool; 5],
+    pub cached_clock_hhmm: String,
+    pub last_clock_poll: Instant,
+}
+
+impl Default for OverlayUiState {
+    fn default() -> Self {
+        Self {
+            video_tab: 0,
+            audio_tab: 0,
+            sub_tab: 0,
+            specs_tab: 0,
+            video_scene_mode: 0,
+            video_fit_mode: 0,
+            audio_scene_mode: 0,
+            audio_delay_ms: 0,
+            audio_channel_mode: 0,
+            sub_pos_top: false,
+            lyrics_offset_sec: 0.0,
+            sleep_timer_mins: None,
+            sleep_timer_deadline: None,
+            intro_skip_sec: None,
+            outro_skip_sec: None,
+            playlist_search_open: false,
+            playlist_media_filter: 0,
+            playlist_sort_mode: 0,
+            playlist_select_mode: false,
+            playlist_selected: std::collections::HashSet::new(),
+            playlist_clear_confirm_until: None,
+            playlist_loop_menu_open: false,
+            playlist_sort_menu_open: false,
+            playlist_more_menu_open: false,
+            undo_deleted_playlist: None,
+            folder_import_remember: false,
+            show_quick_search: false,
+            quick_search_query: String::new(),
+            quick_search_selected: 0,
+            show_contact_sheet: false,
+            contact_sheet_grid: 1,
+            contact_sheet_header: true,
+            show_gif_snap: false,
+            gif_start_sec: 0.0,
+            gif_duration_idx: 2,
+            gif_width_idx: 1,
+            gif_fps_idx: 1,
+            context_menu: None,
+            toast_kind: ToastKind::Info,
+            toast_meter: None,
+            hold_speed_active: None,
+            error_card: None,
+            recording_hotkey_id: None,
+            factory_reset_confirm_until: None,
+            assoc_expanded: [true, false, false, false, false],
+            cached_clock_hhmm: String::new(),
+            last_clock_poll: Instant::now(),
+        }
+    }
 }
 
 impl PlayerState {
@@ -199,6 +329,8 @@ impl PlayerState {
     pub fn save_settings(&self) {
         let path = self.data_dir.join("settings.toml");
         let _ = self.settings.save_atomic(&path);
+        let km_path = self.data_dir.join("keymaps.toml");
+        let _ = self.keymaps.save_atomic(&km_path);
     }
 
     pub fn refresh_recent_history(&mut self) {
@@ -208,6 +340,12 @@ impl PlayerState {
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.show_toast_kind(msg, ToastKind::Info, None);
+    }
+
+    pub fn show_toast_kind(&mut self, msg: impl Into<String>, kind: ToastKind, meter: Option<f32>) {
+        self.ui.toast_kind = kind;
+        self.ui.toast_meter = meter;
         self.toast_message = Some((msg.into(), Instant::now()));
     }
 
@@ -802,12 +940,23 @@ impl PlayerState {
         if self.volume <= 100 {
             self.settings.playback.volume_percent = self.volume as u8;
         }
+        let meter = (f32::from(self.volume) / 100.0).clamp(0.0, 1.0);
+        self.show_toast_kind(format!("音量 {}%", self.volume), ToastKind::Volume, Some(meter));
     }
 
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         let _ = self.engine.set_muted(self.muted);
-        self.show_toast(if self.muted { "已静音" } else { "已恢复音量" });
+        let meter = if self.muted {
+            0.0
+        } else {
+            (f32::from(self.volume) / 100.0).clamp(0.0, 1.0)
+        };
+        self.show_toast_kind(
+            if self.muted { "已静音" } else { "已恢复音量" },
+            ToastKind::Volume,
+            Some(meter),
+        );
     }
 
     pub fn set_speed(&mut self, next: f64) {
@@ -821,6 +970,7 @@ impl PlayerState {
         let _ = self.engine.set_property_str("brightness", &vt.brightness.to_string());
         let _ = self.engine.set_property_str("contrast", &vt.contrast.to_string());
         let _ = self.engine.set_property_str("saturation", &vt.saturation.to_string());
+        let _ = self.engine.set_property_str("hue", &vt.hue.to_string());
         let _ = self.engine.set_property_str("gamma", &vt.gamma.to_string());
         let _ = self.engine.set_property_str("video-rotate", &vt.rotate_deg.to_string());
         let _ = self.engine.set_property_str("video-aspect-override", &vt.aspect);
@@ -834,10 +984,149 @@ impl PlayerState {
         let _ = self.engine.set_property_str("vf", &vf.join(","));
     }
 
-    pub fn reset_video_tune(&mut self) {
-        self.video_tune = VideoTuneState::default();
-        self.apply_video_tune();
-        self.show_toast("已重置画面调校");
+    pub fn set_sleep_timer(&mut self, mins: Option<u32>) {
+        self.ui.sleep_timer_mins = mins;
+        self.ui.sleep_timer_deadline =
+            mins.map(|m| Instant::now() + std::time::Duration::from_secs(u64::from(m) * 60));
+        match mins {
+            Some(m) => self.show_toast(format!("睡眠定时已设为 {m} 分钟后暂停")),
+            None => self.show_toast("已关闭睡眠定时"),
+        }
+    }
+
+    pub fn open_external_audio_dialog(&mut self, _ctx: &egui::Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("加载外挂音轨 — CandyPlayer")
+            .add_filter("音频文件", &["mka", "flac", "mp3", "aac", "ogg", "opus", "wav", "ac3", "dts"])
+            .pick_file()
+        {
+            match self.engine.add_external_audio(&path) {
+                Ok(()) => self.show_toast(format!("已加载外挂音轨: {}", display_stem(&path))),
+                Err(e) => self.show_toast(format!("加载音轨失败: {e}")),
+            }
+        }
+    }
+
+    pub fn open_external_subtitle_dialog(&mut self, _ctx: &egui::Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("加载外挂字幕 — CandyPlayer")
+            .add_filter("字幕文件", &["srt", "ass", "ssa", "vtt", "sup", "sub"])
+            .pick_file()
+        {
+            match self.engine.add_external_subtitle(&path) {
+                Ok(()) => self.show_toast(format!("已加载外挂字幕: {}", display_stem(&path))),
+                Err(e) => self.show_toast(format!("加载字幕失败: {e}")),
+            }
+        }
+    }
+
+    pub fn open_external_lyrics_dialog(&mut self, _ctx: &egui::Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("加载外挂歌词 — CandyPlayer")
+            .add_filter("歌词文件", &["lrc", "elrc", "ttml", "yrc", "qrc", "trc", "krc"])
+            .pick_file()
+        {
+            if let Some(doc) = load_lyrics_from_file(&path) {
+                self.lyrics = Some(doc);
+                self.show_lyrics_panel = true;
+                self.show_toast(format!("已加载外挂歌词: {}", display_stem(&path)));
+            } else {
+                self.show_toast("歌词文件解析失败");
+            }
+        }
+    }
+
+    pub fn remove_playlist_index(&mut self, idx: usize) {
+        if idx >= self.playlist.len() {
+            return;
+        }
+        self.ui.undo_deleted_playlist = Some((
+            self.playlist.clone(),
+            self.current_index,
+            Instant::now(),
+        ));
+        self.playlist.remove(idx);
+        if let Some(cur) = self.current_index {
+            if cur == idx {
+                self.current_index = None;
+                self.stage_mode = StageMode::Empty;
+            } else if cur > idx {
+                self.current_index = Some(cur - 1);
+            }
+        }
+    }
+
+    pub fn remove_selected_playlist_items(&mut self) {
+        if self.ui.playlist_selected.is_empty() {
+            return;
+        }
+        self.ui.undo_deleted_playlist = Some((
+            self.playlist.clone(),
+            self.current_index,
+            Instant::now(),
+        ));
+        let sel = std::mem::take(&mut self.ui.playlist_selected);
+        let mut new_cur = self.current_index;
+        let mut kept = Vec::with_capacity(self.playlist.len());
+        for (i, item) in self.playlist.drain(..).enumerate() {
+            if sel.contains(&i) {
+                if new_cur == Some(i) {
+                    new_cur = None;
+                }
+            } else {
+                if new_cur == Some(i) {
+                    new_cur = Some(kept.len());
+                }
+                kept.push(item);
+            }
+        }
+        self.playlist = kept;
+        self.current_index = new_cur;
+        if self.playlist.is_empty() {
+            self.stage_mode = StageMode::Empty;
+        }
+        self.ui.playlist_select_mode = false;
+    }
+
+    pub fn clear_playlist_with_undo(&mut self) {
+        if self.playlist.is_empty() {
+            return;
+        }
+        self.ui.undo_deleted_playlist = Some((
+            self.playlist.clone(),
+            self.current_index,
+            Instant::now(),
+        ));
+        self.playlist.clear();
+        self.current_index = None;
+        self.stage_mode = StageMode::Empty;
+    }
+
+    pub fn undo_playlist_delete(&mut self, _ctx: &egui::Context) {
+        if let Some((prev_list, prev_idx, _)) = self.ui.undo_deleted_playlist.take() {
+            self.playlist = prev_list;
+            self.current_index = prev_idx;
+            self.show_toast_kind("已撤销播放列表移除", ToastKind::Success, None);
+        }
+    }
+
+    pub fn sort_playlist(&mut self, mode: usize) {
+        let active_src = self
+            .current_index
+            .and_then(|i| self.playlist.get(i))
+            .map(|e| e.source.clone());
+        match mode {
+            1 => self.playlist.sort_by_key(|a| a.title.to_lowercase()),
+            2 => self
+                .playlist
+                .sort_by_key(|a| std::cmp::Reverse(a.title.to_lowercase())),
+            _ => self
+                .playlist
+                .sort_by(|a, b| natural_cmp_title(&a.title, &b.title)),
+        }
+        if let Some(src) = active_src {
+            self.current_index = self.playlist.iter().position(|e| e.source == src);
+        }
     }
 
     pub fn set_ab_loop_point(&mut self) {
@@ -871,7 +1160,7 @@ impl PlayerState {
         let dir = self.data_dir.join("screenshots");
         let _ = std::fs::create_dir_all(&dir);
         let out = dir.join(format!("candy_shot_{ts}.png"));
-        match self.engine.take_screenshot(&out, true) {
+        match self.engine.take_screenshot(&out, self.settings.playback.screenshot_include_subtitles) {
             Ok(()) => self.show_toast(format!("截图已保存: {}", out.display())),
             Err(e) => self.show_toast(format!("截图失败: {e}")),
         }
@@ -1016,6 +1305,39 @@ impl PlayerState {
             }
         }
 
+        if let Some(deadline) = self.ui.sleep_timer_deadline
+            && now >= deadline
+        {
+            self.ui.sleep_timer_deadline = None;
+            self.ui.sleep_timer_mins = None;
+            if !self.active_paused() {
+                self.toggle_play_pause();
+            }
+            self.show_toast_kind("睡眠定时已到达，已自动暂停播放", ToastKind::Warning, None);
+        }
+
+        // Intro/outro auto-skip
+        if !self.active_paused() && self.current_index.is_some() {
+            let pos = self.active_position_sec();
+            let dur = self.active_duration_sec();
+            if let Some(intro) = self.ui.intro_skip_sec
+                && intro > 1.0
+                && pos > 0.2
+                && pos < intro - 0.5
+                && dur > intro + 5.0
+            {
+                self.seek_to(intro);
+                self.show_toast(format!("已自动跳过片头 ({}s)", intro as u32));
+            } else if let Some(outro) = self.ui.outro_skip_sec
+                && outro > 1.0
+                && dur > outro + 10.0
+                && pos >= dur - outro
+                && pos < dur - 0.5
+            {
+                self.handle_eof(ctx);
+            }
+        }
+
         if let Some((_, ts)) = &self.toast_message
             && ts.elapsed().as_secs_f32() > 2.6
         {
@@ -1049,6 +1371,42 @@ impl PlayerState {
             LoopMode::LoopPlaylist | LoopMode::Shuffle => {
                 if !self.playlist.is_empty() {
                     self.step_playlist(ctx, 1);
+                }
+            }
+        }
+    }
+}
+
+pub fn natural_cmp_title(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.chars().peekable();
+    let mut ib = b.chars().peekable();
+    loop {
+        match (ia.peek().copied(), ib.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let mut na = 0u64;
+                while let Some(d) = ia.peek().and_then(|c| c.to_digit(10)) {
+                    na = na.saturating_mul(10).saturating_add(u64::from(d));
+                    ia.next();
+                }
+                let mut nb = 0u64;
+                while let Some(d) = ib.peek().and_then(|c| c.to_digit(10)) {
+                    nb = nb.saturating_mul(10).saturating_add(u64::from(d));
+                    ib.next();
+                }
+                let ord = na.cmp(&nb);
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(ca), Some(cb)) => {
+                ia.next();
+                ib.next();
+                let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
                 }
             }
         }
@@ -1124,5 +1482,12 @@ mod tests {
         assert_eq!(parse_time_input("02:15"), Some(135.0));
         assert_eq!(parse_time_input("1:02:03"), Some(3723.0));
         assert_eq!(parse_time_input("bad"), None);
+    }
+
+    #[test]
+    fn natural_sort_handles_episode_numbers() {
+        let mut names = vec!["EP10.mkv", "EP2.mkv", "EP1.mkv", "EP12.mkv"];
+        names.sort_by(|a, b| natural_cmp_title(a, b));
+        assert_eq!(names, vec!["EP1.mkv", "EP2.mkv", "EP10.mkv", "EP12.mkv"]);
     }
 }

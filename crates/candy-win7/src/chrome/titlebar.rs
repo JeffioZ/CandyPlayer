@@ -3,6 +3,7 @@
 //! Mini Mode trigger in audio stage, Pin-on-Top, Settings, and Lucide SVG window caption controls.
 
 use crate::components::icons::{IconKind, icon_button, window_caption_button};
+use crate::components::widgets::show_tooltip_pill;
 use crate::state::{PlayerState, StageMode};
 use crate::theme::tokens::{FONT_SM, FONT_XS};
 use candy_core::state::PinMode;
@@ -30,6 +31,8 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect)
             Color32::from_rgba_unmultiplied(0x09, 0x0B, 0x0F, 0xB8),
         );
     }
+
+    let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
 
     Area::new(Id::unique("candy_titlebar_area"))
         .order(Order::Foreground)
@@ -70,35 +73,52 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect)
                             ui.spacing_mut().item_spacing.x = 4.0;
 
                             // Native-style Windows caption controls (Lucide 12px SVGs)
-                            if window_caption_button(ui, &mut state.icons, IconKind::Close, true, &tokens)
-                                .on_hover_text(state.i18n.tr("close"))
-                                .clicked()
-                            {
+                            let close_r =
+                                window_caption_button(ui, &mut state.icons, IconKind::Close, true, &tokens);
+                            if close_r.hovered() {
+                                hover_tip = Some((close_r.rect, state.i18n.tr("close").to_string(), None));
+                            }
+                            if close_r.clicked() {
                                 ctx.send_viewport_cmd(ViewportCommand::Close);
                             }
+
                             let max_icon = if state.is_maximized {
                                 IconKind::Restore
                             } else {
                                 IconKind::Maximize
                             };
-                            if window_caption_button(ui, &mut state.icons, max_icon, false, &tokens)
-                                .on_hover_text(if state.is_maximized { "还原" } else { "最大化" })
-                                .clicked()
-                            {
+                            let max_r =
+                                window_caption_button(ui, &mut state.icons, max_icon, false, &tokens);
+                            if max_r.hovered() {
+                                hover_tip = Some((
+                                    max_r.rect,
+                                    if state.is_maximized { "还原" } else { "最大化" }.to_string(),
+                                    None,
+                                ));
+                            }
+                            if max_r.clicked() {
                                 state.is_maximized = !state.is_maximized;
                                 ctx.send_viewport_cmd(ViewportCommand::Maximized(state.is_maximized));
                             }
-                            if window_caption_button(ui, &mut state.icons, IconKind::Minimize, false, &tokens)
-                                .on_hover_text("最小化")
-                                .clicked()
-                            {
+
+                            let min_r = window_caption_button(
+                                ui,
+                                &mut state.icons,
+                                IconKind::Minimize,
+                                false,
+                                &tokens,
+                            );
+                            if min_r.hovered() {
+                                hover_tip = Some((min_r.rect, "最小化".to_string(), None));
+                            }
+                            if min_r.clicked() {
                                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                             }
 
                             ui.add_space(4.0);
 
                             // Settings icon button
-                            if icon_button(
+                            let set_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 IconKind::Settings,
@@ -107,16 +127,17 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect)
                                 &tokens,
                                 state.show_settings,
                                 false,
-                            )
-                            .on_hover_text(state.i18n.tr("settings"))
-                            .clicked()
-                            {
+                            );
+                            if set_r.hovered() {
+                                hover_tip = Some((set_r.rect, state.i18n.tr("settings").to_string(), None));
+                            }
+                            if set_r.clicked() {
                                 state.show_settings = !state.show_settings;
                             }
 
                             // Pin-on-top toggle
                             let pinned = state.pin_mode != PinMode::Off;
-                            if icon_button(
+                            let pin_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 if pinned { IconKind::Pin } else { IconKind::PinOff },
@@ -125,20 +146,22 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect)
                                 &tokens,
                                 pinned,
                                 false,
-                            )
-                            .on_hover_text(if pinned {
-                                state.i18n.tr("unpin_window")
-                            } else {
-                                state.i18n.tr("pin_window")
-                            })
-                            .clicked()
-                            {
+                            );
+                            if pin_r.hovered() {
+                                let lbl = if pinned {
+                                    state.i18n.tr("unpin_window")
+                                } else {
+                                    state.i18n.tr("pin_window")
+                                };
+                                hover_tip = Some((pin_r.rect, lbl.to_string(), None));
+                            }
+                            if pin_r.clicked() {
                                 state.toggle_pin(ctx);
                             }
 
                             // Mini Music Mode trigger in audio stage
-                            if is_audio
-                                && icon_button(
+                            if is_audio {
+                                let mini_r = icon_button(
                                     ui,
                                     &mut state.icons,
                                     IconKind::MiniPlayer,
@@ -147,18 +170,24 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect)
                                     &tokens,
                                     false,
                                     false,
-                                )
-                                .on_hover_text(format!("{} (Ctrl+M)", state.i18n.tr("mini_mode")))
-                                .clicked()
-                            {
-                                state.toggle_mini_mode(ctx);
+                                );
+                                if mini_r.hovered() {
+                                    hover_tip = Some((
+                                        mini_r.rect,
+                                        state.i18n.tr("mini_mode").to_string(),
+                                        Some("Ctrl+M"),
+                                    ));
+                                }
+                                if mini_r.clicked() {
+                                    state.toggle_mini_mode(ctx);
+                                }
                             }
 
                             // Feather-light ghost specs pill (opens MediaInfo & Win7 Diagnostics)
                             if !is_empty && !is_mini_width {
                                 let label = state.specs_anchor_label();
                                 let active = state.show_specs_card;
-                                let dot_color = if state.mpv_opengl.is_some() {
+                                let dot_color = if state.mpv_opengl.is_some() || state.has_d3d11_video {
                                     tokens.accent_ok
                                 } else {
                                     tokens.accent_hdr
@@ -196,10 +225,14 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect)
                                         });
                                     })
                                     .response
-                                    .interact(Sense::click())
-                                    .on_hover_text(format!("{} (Tab)", state.i18n.tr("specs_title")));
+                                    .interact(Sense::click());
                                 if resp.hovered() {
                                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    hover_tip = Some((
+                                        resp.rect,
+                                        state.i18n.tr("specs_title").to_string(),
+                                        Some("Tab"),
+                                    ));
                                 }
                                 if resp.clicked() {
                                     state.show_specs_card = !state.show_specs_card;
@@ -209,4 +242,8 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect)
                     });
                 });
         });
+
+    if let Some((anchor, label, shortcut)) = hover_tip {
+        show_tooltip_pill(ctx, anchor, &label, shortcut, &tokens);
+    }
 }

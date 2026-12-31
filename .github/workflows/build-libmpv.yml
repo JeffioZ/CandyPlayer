@@ -22,6 +22,10 @@ on:
         description: "Windows CPU microarch targets (comma-separated; x86-64 is safest under MinGW-GCC, FFmpeg/dav1d still use runtime AVX2)"
         type: string
         default: "x86-64"
+      win7_compat:
+        description: "Build universal Windows 7 SP1 ~ Windows 11 libmpv-2.dll (msvcrt + _WIN32_WINNT=0x0601 + D3D11 + OpenGL)"
+        type: boolean
+        default: true
       macos_include_x86_64:
         description: "Also build Intel macOS x86_64 in addition to Apple Silicon arm64"
         type: boolean
@@ -112,16 +116,20 @@ jobs:
 
       - name: Apply CandyPlayer GPL audiophile-trimmed patch
         run: |
-          python3 scripts/libmpv/patch_winbuild.py mpv-winbuild
+          if [[ "${{ inputs.win7_compat }}" == "true" ]]; then
+            python3 scripts/libmpv/patch_winbuild.py mpv-winbuild --win7-compat
+          else
+            python3 scripts/libmpv/patch_winbuild.py mpv-winbuild
+          fi
 
       - name: Restore MinGW-GCC cross toolchain cache
         id: toolchain-cache
         uses: actions/cache/restore@v4
         with:
           path: mpv-winbuild/build64/install
-          key: candy-libmpv-gcc-toolchain-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
+          key: candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
           restore-keys: |
-            candy-libmpv-gcc-toolchain-${{ matrix.gcc_arch }}-
+            candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-
 
       - name: Configure CMake (GCC + O3 + ${{ matrix.gcc_arch }})
         working-directory: mpv-winbuild
@@ -144,7 +152,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: mpv-winbuild/build64/install
-          key: candy-libmpv-gcc-toolchain-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
+          key: candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
 
       - name: Build libmpv-2.dll
         working-directory: mpv-winbuild/build64
@@ -198,12 +206,16 @@ jobs:
           name: libmpv-windows-${{ matrix.gcc_arch }}
           path: dist/test-win
 
-      - name: Run Windows libmpv Smoke Test
+      - name: Run Windows libmpv Smoke Test & Win7 PE Audit
         shell: pwsh
         run: |
           $dll = (Get-ChildItem -Path dist/test-win -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1).FullName
           if (-not $dll) { throw "libmpv-2.dll not found under dist/test-win" }
           python scripts/libmpv/smoke_test.py "$dll" --strict
+          if ("${{ inputs.win7_compat }}" -eq "true") {
+            python scripts/windows/verify_win7_pe.py "$dll"
+            if ($LASTEXITCODE -ne 0) { throw "libmpv-2.dll failed Windows 7 SP1 PE audit!" }
+          }
 
   build-and-test-macos:
     needs: plan

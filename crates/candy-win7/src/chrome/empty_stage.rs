@@ -3,9 +3,9 @@
 //! - Continuous height-driven responsive scaling (`270px..430px`)
 //! - Exact pill-shaped split `＋ 打开文件 | ▾` combo button with upward/downward flip dropdown
 
-use crate::components::icons::{IconKind, kbd_badge, paint_icon_in_rect};
+use crate::components::icons::{IconKind, paint_icon_in_rect};
 use crate::state::{ActivePopover, PlayerState};
-use crate::theme::tokens::{FONT_BASE, FONT_SM, RADIUS_PILL, RADIUS_POPOVER, RADIUS_SM};
+use crate::theme::tokens::{FONT_BASE, FONT_SM, RADIUS_PILL};
 use egui::{
     Area, Color32, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, Sense, Stroke, Vec2,
 };
@@ -189,37 +189,81 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
         state.toggle_popover(ActivePopover::OpenSplitMenu);
     }
 
-    // 4. Split dropdown menu (`打开文件夹` / `打开网络地址` / `体验音频演示`)
+    // 4. Split dropdown menu — 1:1 GPUI (`w: 184px, p: 5px, r: 12px, bg: l3_modal, border_glass`)
     if split_open {
-        let menu_w = 196.0;
-        let menu_pos = if flip_dropdown_up {
-            Pos2::new(pill_rect.center().x - menu_w * 0.5, pill_rect.top() - 124.0)
+        let menu_w = 184.0;
+        let (menu_pos, pivot) = if flip_dropdown_up {
+            (
+                Pos2::new(pill_rect.center().x, pill_rect.top() - 8.0),
+                egui::Align2::CENTER_BOTTOM,
+            )
         } else {
-            Pos2::new(pill_rect.center().x - menu_w * 0.5, pill_rect.bottom() + 8.0)
+            (
+                Pos2::new(pill_rect.center().x, pill_rect.bottom() + 8.0),
+                egui::Align2::CENTER_TOP,
+            )
         };
 
         let mut action: Option<u8> = None;
         Area::new(Id::unique("candy_open_split_dropdown"))
             .order(Order::Foreground)
             .fixed_pos(menu_pos)
+            .pivot(pivot)
             .show(ctx, |ui| {
-                ui.set_min_width(menu_w);
                 Frame::new()
-                    .fill(tokens.l2_popover)
+                    .fill(tokens.l3_modal)
                     .stroke(Stroke::new(1.0, tokens.border_glass))
-                    .corner_radius(CornerRadius::same(RADIUS_POPOVER))
-                    .inner_margin(Margin::same(6))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(5))
+                    .shadow(egui::Shadow {
+                        offset: [0, 8],
+                        blur: 22,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(140),
+                    })
                     .show(ui, |ui| {
+                        ui.set_width(menu_w - 10.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let lbl_folder = state.i18n.tr("open_folder").to_string();
                         let lbl_url = state.i18n.tr("open_url_nas").to_string();
-                        if split_menu_row(ui, &mut state.icons, IconKind::Folder, &lbl_folder, Some("Ctrl+Shift+O"), &tokens).clicked() {
+                        let lbl_disc = state.i18n.tr("open_disc_bd").to_string();
+                        if crate::components::widgets::menu_item_row(
+                            ui,
+                            &mut state.icons,
+                            None,
+                            &lbl_folder,
+                            None,
+                            false,
+                            &tokens,
+                        )
+                        .clicked()
+                        {
                             action = Some(1);
                         }
-                        if split_menu_row(ui, &mut state.icons, IconKind::TabLink, &lbl_url, Some("Ctrl+U"), &tokens).clicked() {
+                        if crate::components::widgets::menu_item_row(
+                            ui,
+                            &mut state.icons,
+                            None,
+                            &lbl_url,
+                            Some("Ctrl+U"),
+                            false,
+                            &tokens,
+                        )
+                        .clicked()
+                        {
                             action = Some(2);
                         }
-                        if split_menu_row(ui, &mut state.icons, IconKind::LyricsNote, "体验音频 / 歌词演示", None, &tokens).clicked() {
+                        if crate::components::widgets::menu_item_row(
+                            ui,
+                            &mut state.icons,
+                            None,
+                            &lbl_disc,
+                            None,
+                            false,
+                            &tokens,
+                        )
+                        .clicked()
+                        {
                             action = Some(3);
                         }
                     });
@@ -235,48 +279,10 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
                 state.show_open_url = true;
             }
             Some(3) => {
-                state.load_demo_showcase(ctx);
+                state.active_popover = None;
+                state.open_folder_dialog(ctx);
             }
             _ => {}
         }
     }
-}
-
-fn split_menu_row(
-    ui: &mut egui::Ui,
-    atlas: &mut crate::components::icons::IconAtlas,
-    icon: IconKind,
-    label: &str,
-    shortcut: Option<&str>,
-    tokens: &crate::theme::tokens::ThemeTokens,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(184.0, 32.0), Sense::click());
-    if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(RADIUS_SM), tokens.control_hover);
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.top() + 8.0), Vec2::splat(16.0));
-    paint_icon_in_rect(ui, atlas, icon, icon_rect, 14.0, tokens.fg_icon);
-    ui.painter().text(
-        Pos2::new(rect.left() + 30.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(FONT_SM),
-        tokens.fg_primary,
-    );
-    if let Some(sc) = shortcut {
-        ui.scope_builder(
-            egui::UiBuilder::new().max_rect(Rect::from_min_max(
-                Pos2::new(rect.right() - 78.0, rect.top() + 7.0),
-                Pos2::new(rect.right() - 6.0, rect.bottom() - 7.0),
-            )),
-            |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    kbd_badge(ui, sc, tokens);
-                });
-            },
-        );
-    }
-    resp
 }

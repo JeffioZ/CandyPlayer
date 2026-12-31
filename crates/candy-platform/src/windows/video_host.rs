@@ -37,7 +37,9 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use crate::windows::win_compat::{
+    dpi_for_window, is_win10_or_later, is_win11_or_later, system_metrics_for_dpi,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect,
@@ -262,7 +264,7 @@ impl DualLayerHdrHost {
             if mini_active {
                 MINI_LYRICS_OPEN.store(lyrics_open, Ordering::Relaxed);
                 MINI_PLAYLIST_OPEN.store(playlist_open, Ordering::Relaxed);
-                let dpi = GetDpiForWindow(ui).max(96) as f32;
+                let dpi = dpi_for_window(ui).max(96) as f32;
                 let scale = dpi / 96.0;
                 let total_w = (364.0 * scale).round() as i32;
                 let total_h = (286.0 * scale).round() as i32;
@@ -518,7 +520,7 @@ impl DualLayerHdrHost {
             if GetWindowRect(ui, &mut wr).is_err() || GetClientRect(ui, &mut cr).is_err() {
                 return None;
             }
-            let dpi_scale = GetDpiForWindow(ui).max(96) as f32 / 96.0;
+            let dpi_scale = dpi_for_window(ui).max(96) as f32 / 96.0;
             let fw = (wr.right - wr.left) - (cr.right - cr.left);
             let fh = (wr.bottom - wr.top) - (cr.bottom - cr.top);
             let work = query_work_area_at((wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2);
@@ -580,7 +582,7 @@ impl DualLayerHdrHost {
             if IsIconic(ui).as_bool() {
                 return None;
             }
-            let dpi = GetDpiForWindow(ui).max(96);
+            let dpi = dpi_for_window(ui).max(96);
             let scale = dpi as f32 / 96.0;
 
             if !WORK_MAXIMIZED.load(Ordering::Acquire) && !IsZoomed(ui).as_bool() {
@@ -615,8 +617,8 @@ impl DualLayerHdrHost {
             if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
                 return None;
             }
-            let frame_pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
-                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            let frame_pad = system_metrics_for_dpi(SM_CXSIZEFRAME, dpi)
+                + system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
 
             let (raw_l, raw_t, raw_r, raw_b) = if WORK_MAXIMIZED.load(Ordering::Acquire) {
                 let sl = SAVED_MAX_L.load(Ordering::Relaxed);
@@ -823,7 +825,7 @@ fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
         let want_rounded = !FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed)
             && !WORK_MAXIMIZED.load(Ordering::Relaxed)
             && !IsZoomed(ui_hwnd).as_bool();
-        let dpi = GetDpiForWindow(ui_hwnd).max(96);
+        let dpi = dpi_for_window(ui_hwnd).max(96);
         let rounded_key = if want_rounded { dpi as i32 } else { 0 };
         if VID_RGN_W.load(Ordering::Relaxed) != cw
             || VID_RGN_H.load(Ordering::Relaxed) != ch
@@ -853,21 +855,50 @@ fn sync_video_underlay_to_ui(ui_hwnd: HWND) {
 /// so dark video edges stay cleanly separated from dark desktop wallpapers without looking thick.
 pub const WINDOW_SUBTLE_BORDER_COLOR: u32 = 0x0038_2D26;
 
-/// Apply Win11 dark immersive border, rounded corners (`10px`), and optional DWM transient acrylic blur.
+/// Apply Win10/Win11 dark immersive border, rounded corners (`10px`), and optional DWM transient acrylic blur.
 pub fn apply_dark_rounded_chrome(hwnd_raw: isize, enable_transient_backdrop_blur: bool) {
     let hwnd = HWND(hwnd_raw as *mut c_void);
     unsafe {
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark as *const i32).cast(), size_of::<i32>() as u32);
-        let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
-        let border_col = COLORREF(WINDOW_SUBTLE_BORDER_COLOR);
-        let caption_col = COLORREF(0x000F_0B09);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&border_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&caption_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32);
-        if enable_transient_backdrop_blur {
-            let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(), size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32);
+        if is_win10_or_later() {
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+        }
+        if is_win11_or_later() {
+            let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            let border_col = COLORREF(WINDOW_SUBTLE_BORDER_COLOR);
+            let caption_col = COLORREF(0x000F_0B09);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_col as *const COLORREF).cast(),
+                size_of::<COLORREF>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                (&caption_col as *const COLORREF).cast(),
+                size_of::<COLORREF>() as u32,
+            );
+            if enable_transient_backdrop_blur {
+                let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+                    size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                );
+            }
         }
     }
 }
@@ -984,7 +1015,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
     if msg == WM_MOVING && lparam.0 != 0 && EDGE_SNAP_ENABLED.load(Ordering::Relaxed) {
         let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
         let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
-        let scale = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
+        let scale = (dpi_for_window(hwnd).max(96) as f32) / 96.0;
         // In Mini Audio Mode, the OS window is a fixed `364x286` canvas clipped by `SetWindowRgn`, so snap
         // against the TRUE visible capsule bounds rather than the invisible clipped dock slots!
         // In normal window mode, measure Win11 invisible DWM resize/shadow frame insets instead.
@@ -1078,9 +1109,9 @@ unsafe extern "system" fn ui_master_subclass_proc(
                 && !IsZoomed(hwnd).as_bool()
                 && !FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed)
             {
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                let bx = GetSystemMetricsForDpi(SM_CXBORDER, dpi).max(1);
-                let by = GetSystemMetricsForDpi(SM_CYBORDER, dpi).max(1);
+                let dpi = dpi_for_window(hwnd).max(96);
+                let bx = system_metrics_for_dpi(SM_CXBORDER, dpi).max(1);
+                let by = system_metrics_for_dpi(SM_CYBORDER, dpi).max(1);
                 let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
                 params.rgrc[0].left -= bx;
                 params.rgrc[0].right += bx;
@@ -1163,9 +1194,9 @@ fn handle_display_change_clamp(hwnd: HWND) {
         if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
             return;
         }
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let frame_pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
-            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        let dpi = dpi_for_window(hwnd).max(96);
+        let frame_pad = system_metrics_for_dpi(SM_CXSIZEFRAME, dpi)
+            + system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
 
         if WORK_MAXIMIZED.load(Ordering::Acquire) {
             let l = mi.rcWork.left - frame_pad;
@@ -1223,9 +1254,9 @@ fn handle_toggle_work_maximize(hwnd: HWND) {
             ..Default::default()
         };
         let has_mi = GetMonitorInfoW(hmon, &mut mi).as_bool();
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let frame_pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
-            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        let dpi = dpi_for_window(hwnd).max(96);
+        let frame_pad = system_metrics_for_dpi(SM_CXSIZEFRAME, dpi)
+            + system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
 
         if WORK_MAXIMIZED.load(Ordering::Acquire) {
             WORK_MAXIMIZED.store(false, Ordering::Release);

@@ -54,6 +54,8 @@ FORBIDDEN_FUNCTIONS = {
     "ProcessPrng",
     "GetDpiForWindow",
     "GetDpiForSystem",
+    "GetDpiForMonitor",
+    "GetSystemMetricsForDpi",
     "AdjustWindowRectExForDpi",
     "EnableNonClientDpiScaling",
     "SetProcessDpiAwarenessContext",
@@ -113,6 +115,9 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
     import_rva, import_size = (
         struct.unpack_from("<II", data, dd_off + 8) if num_rvas >= 2 else (0, 0)
     )
+    rsrc_rva, rsrc_size = (
+        struct.unpack_from("<II", data, dd_off + 16) if num_rvas >= 3 else (0, 0)
+    )
 
     sec_off = opt_off + opt_size
     sections: list[tuple[int, int, int, int]] = []
@@ -120,6 +125,20 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
         entry = sec_off + i * 40
         vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<IIII", data, entry + 8)
         sections.append((vaddr, vsize, raw_ptr, raw_size))
+
+    rsrc_types: set[int] = set()
+    if rsrc_rva and rsrc_size:
+        rsrc_off = rva_to_offset(rsrc_rva, sections)
+        if rsrc_off is not None and rsrc_off + 16 <= len(data):
+            num_named, num_id = struct.unpack_from("<HH", data, rsrc_off + 12)
+            entry_base = rsrc_off + 16
+            for idx in range(num_named + num_id):
+                e_off = entry_base + idx * 8
+                if e_off + 8 > len(data):
+                    break
+                name_or_id, _ = struct.unpack_from("<II", data, e_off)
+                if not (name_or_id & 0x80000000):
+                    rsrc_types.add(name_or_id)
 
     imports: dict[str, list[str]] = {}
     if import_rva and import_size:
@@ -155,6 +174,7 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
     print(f"  Machine       : 0x{machine:04X} ({'AMD64' if machine == IMAGE_FILE_MACHINE_AMD64 else 'OTHER'})")
     print(f"  OS Version    : {maj_os}.{min_os:02d}")
     print(f"  Subsystem     : {subsystem} (version {maj_sub}.{min_sub:02d})")
+    print(f"  PE Resources  : {sorted(rsrc_types)} (14=GROUP_ICON, 16=VERSION, 24=MANIFEST)")
     print(f"  Imported DLLs : {len(imports)}")
     for dll in sorted(imports, key=str.lower):
         print(f"    - {dll} ({len(imports[dll])} symbols)")
@@ -164,6 +184,10 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
         violations.append(f"Expected AMD64 (0x8664), got 0x{machine:04X}")
     if expect_gui and subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI:
         violations.append(f"Expected WINDOWS_GUI subsystem (2), got {subsystem}")
+    if expect_gui:
+        for req_id, req_name in ((14, "RT_GROUP_ICON"), (16, "RT_VERSION"), (24, "RT_MANIFEST")):
+            if req_id not in rsrc_types:
+                violations.append(f"Missing required GUI PE resource: {req_name} (ID {req_id})")
     if (maj_sub, min_sub) > (6, 1):
         violations.append(f"Subsystem version {maj_sub}.{min_sub:02d} exceeds Windows 7 (6.01)")
 
@@ -181,7 +205,7 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
             print(f"  [!] {v}")
         return 1 if strict else 0
 
-    print("\nPASS: Binary meets Windows 7 SP1 x64 PE subsystem and static import table rules.")
+    print("\nPASS: Binary meets Windows 7 SP1 x64 PE subsystem, resources, and static import table rules.")
     return 0
 
 

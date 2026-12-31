@@ -4,10 +4,10 @@
 
 #![allow(dead_code)]
 
-use crate::theme::tokens::{FONT_XS, RADIUS_PILL, RADIUS_SM, ThemeTokens};
+use crate::theme::tokens::{RADIUS_PILL, RADIUS_SM, ThemeTokens};
 use egui::{
-    Color32, ColorImage, CornerRadius, Pos2, Rect, Response, RichText, Sense, Stroke,
-    TextureHandle, TextureOptions, Ui, Vec2,
+    Color32, ColorImage, CornerRadius, Pos2, Rect, Response, Sense, Stroke, TextureHandle,
+    TextureOptions, Ui, Vec2,
 };
 use std::collections::HashMap;
 
@@ -174,19 +174,15 @@ pub fn rasterize_svg_color_image(svg_bytes: &[u8], width_px: u32, height_px: u32
     ColorImage::filled([1, 1], Color32::TRANSPARENT)
 }
 
-/// Build an `egui::IconData` window icon directly from `assets/icons/logo-dark.svg`.
-pub fn build_window_icon_data() -> egui::IconData {
+/// Build a `winit::window::Icon` directly from `assets/icons/logo-dark.svg`.
+pub fn build_winit_window_icon() -> Option<winit::window::Icon> {
     let img = rasterize_svg_color_image(BRAND_LOGO_V3B, 64, 64);
     let mut rgba = Vec::with_capacity(64 * 64 * 4);
     for c in img.pixels() {
         let [r, g, b, a] = c.to_srgba_unmultiplied();
         rgba.extend_from_slice(&[r, g, b, a]);
     }
-    egui::IconData {
-        rgba,
-        width: 64,
-        height: 64,
-    }
+    winit::window::Icon::from_rgba(rgba, 64, 64).ok()
 }
 
 /// Lazy GPU texture cache for all 62 monochrome SVG icons (rasterized in crisp `#FFFFFF` @ 48px
@@ -198,6 +194,11 @@ pub struct IconAtlas {
 }
 
 impl IconAtlas {
+    pub fn clear(&mut self) {
+        self.icons.clear();
+        self.brand_logo = None;
+    }
+
     pub fn get_icon(&mut self, ctx: &egui::Context, kind: IconKind) -> &TextureHandle {
         self.icons.entry(kind).or_insert_with(|| {
             let white_svg = kind.svg_str().replace("currentColor", "#FFFFFF");
@@ -376,26 +377,16 @@ pub fn window_caption_button(
     resp
 }
 
-/// Subtle keyboard shortcut pill (`Space`, `Ctrl+M`, `Tab`) matching GPUI `kbd_badge`.
+/// Subtle keyboard shortcut pill (`Space`, `Ctrl+U`, `Tab`, `Esc`) matching GPUI `kbd_badge`
+/// (`h = 19px`, `min_w = 19px`, `r = 4px`, `tokens.pill_track`, optical ink vertical centering).
+#[allow(dead_code)]
 pub fn kbd_badge(ui: &mut Ui, shortcut: &str, tokens: &ThemeTokens) {
-    egui::Frame::new()
-        .fill(tokens.control_fill)
-        .stroke(Stroke::new(1.0, tokens.border_subtle))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(5, 1))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(shortcut)
-                    .size(FONT_XS - 0.5)
-                    .monospace()
-                    .color(tokens.fg_muted),
-            );
-        });
+    let _ = crate::components::widgets::kbd_badge_inline(ui, shortcut, tokens);
 }
 
-/// GPUI-style rounded toggle switch (`36×20`).
+/// Exact GPUI rounded toggle switch (`38×22`, `1px border_glass` when off, `16×16` circular knob).
 pub fn toggle_switch(ui: &mut Ui, checked: &mut bool, tokens: &ThemeTokens) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
     if resp.clicked() {
         *checked = !*checked;
     }
@@ -408,13 +399,26 @@ pub fn toggle_switch(ui: &mut Ui, checked: &mut bool, tokens: &ThemeTokens) -> R
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_PILL), bg);
+    if !*checked {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_PILL),
+            Stroke::new(1.0, tokens.border_glass),
+            egui::StrokeKind::Inside,
+        );
+    }
     let knob_x = if *checked {
-        rect.right() - 10.0
+        rect.right() - 11.0
     } else {
-        rect.left() + 10.0
+        rect.left() + 11.0
+    };
+    let knob_color = if *checked {
+        tokens.fg_inverse
+    } else {
+        tokens.fg_primary
     };
     ui.painter()
-        .circle_filled(Pos2::new(knob_x, rect.center().y), 7.5, Color32::WHITE);
+        .circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, knob_color);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
