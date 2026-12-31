@@ -450,9 +450,9 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
         rt.last_taskbar_sync = Instant::now();
         let (state, pos, dur) = rt.app.taskbar_progress_state();
         let tb_state = match state {
-            0 => TaskbarPlaybackState::Idle,
-            1 => TaskbarPlaybackState::Playing,
-            _ => TaskbarPlaybackState::Paused,
+            0 => TaskbarPlaybackState::NoProgress,
+            1 => TaskbarPlaybackState::NormalPlaying,
+            _ => TaskbarPlaybackState::PausedAmber,
         };
         update_taskbar_progress(rt.hwnd_raw, tb_state, pos, dur);
     }
