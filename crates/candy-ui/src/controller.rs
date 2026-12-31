@@ -281,6 +281,8 @@ pub struct AppController {
     pub mini_loop_menu_open: bool,
     pub current_audio_meta: Option<AudioMetadata>,
     pub current_cover: CoverSource,
+    pub current_cover_image: Option<Arc<RenderImage>>,
+    pub current_cover_hash: Option<u64>,
     pub current_audio_backdrop: Option<Arc<RenderImage>>,
     pub current_audio_backdrop_palette: Option<crate::audio_view::backdrop::AudioBackdropPalette>,
     pub prev_audio_backdrop: Option<Arc<RenderImage>>,
@@ -482,6 +484,8 @@ impl AppController {
             mini_loop_menu_open: false,
             current_audio_meta: None,
             current_cover: CoverSource::VinylVectorFallback,
+            current_cover_image: None,
+            current_cover_hash: None,
             current_audio_backdrop: None,
             current_audio_backdrop_palette: None,
             prev_audio_backdrop: None,
@@ -971,13 +975,67 @@ impl AppController {
 
         if next_kind == MediaKind::Audio {
             let meta = read_audio_metadata(&path);
-            self.current_cover = resolve_album_cover(&path, Some(&self.cache));
+            let next_cover = resolve_album_cover(&path, Some(&self.cache));
             let fallback_kind = crate::components::media_cover::CoverArtKind::from_path_and_kind(
                 &path,
                 next_kind,
             );
-            let palette =
-                crate::audio_view::backdrop::palette_for_cover(&self.current_cover, fallback_kind);
+
+            // Zero-flicker cover + palette pipeline:
+            // 1. Identical external cover path -> reuse pre-decoded RenderImage & backdrop directly.
+            // 2. Different cache path with identical image bytes (same album embedded art) -> reuse directly.
+            // 3. Different cover -> single-pass decode into Retina BGRA8 RenderImage + palette (zero async blank frame!).
+            let next_palette = match &next_cover {
+                CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => {
+                    if self.current_cover == next_cover && self.current_cover_image.is_some() {
+                        self.current_audio_backdrop_palette
+                    } else if let Some((bytes, hash)) =
+                        crate::audio_view::backdrop::read_cover_bytes_and_hash(p)
+                    {
+                        if self.current_cover_hash == Some(hash)
+                            && self.current_cover_image.is_some()
+                        {
+                            self.current_audio_backdrop_palette
+                        } else if let Some(decoded) =
+                            crate::audio_view::backdrop::decode_cover_art_from_bytes(
+                                &bytes,
+                                hash,
+                                fallback_kind,
+                            )
+                        {
+                            if let Some(old_cover) = self.current_cover_image.take() {
+                                self.pending_drop_images.push(old_cover);
+                            }
+                            self.current_cover_image = Some(decoded.render_image);
+                            self.current_cover_hash = Some(decoded.content_hash);
+                            Some(decoded.palette)
+                        } else {
+                            if let Some(old_cover) = self.current_cover_image.take() {
+                                self.pending_drop_images.push(old_cover);
+                            }
+                            self.current_cover_hash = None;
+                            Some(crate::audio_view::backdrop::fallback_palette(fallback_kind))
+                        }
+                    } else {
+                        if let Some(old_cover) = self.current_cover_image.take() {
+                            self.pending_drop_images.push(old_cover);
+                        }
+                        self.current_cover_hash = None;
+                        Some(crate::audio_view::backdrop::fallback_palette(fallback_kind))
+                    }
+                }
+                CoverSource::VinylVectorFallback => {
+                    if let Some(old_cover) = self.current_cover_image.take() {
+                        self.pending_drop_images.push(old_cover);
+                    }
+                    self.current_cover_hash = None;
+                    Some(crate::audio_view::backdrop::fallback_palette(fallback_kind))
+                }
+            };
+            self.current_cover = next_cover;
+
+            let palette = next_palette
+                .unwrap_or_else(|| crate::audio_view::backdrop::fallback_palette(fallback_kind));
             if self.current_audio_backdrop.is_none()
                 || self.current_audio_backdrop_palette != Some(palette)
             {
@@ -1002,6 +1060,11 @@ impl AppController {
             self.current_audio_meta = meta;
         } else {
             self.current_audio_meta = None;
+            self.current_cover = CoverSource::VinylVectorFallback;
+            if let Some(im) = self.current_cover_image.take() {
+                self.pending_drop_images.push(im);
+            }
+            self.current_cover_hash = None;
             if let Some(im) = self.current_audio_backdrop.take() {
                 self.pending_drop_images.push(im);
             }
