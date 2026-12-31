@@ -9,17 +9,17 @@ use crate::components::media_cover::{CoverArtKind, render_default_cover};
 use crate::components::svg_icon::{IconKind, render_icon};
 use crate::controller::format_timecode;
 use crate::playlist::drawer::{loop_mode_meta, render_loop_mode_popover};
-use candy_core::audio_meta::cover::CoverSource;
 use candy_core::state::LoopMode;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Bounds, Context, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, canvas, div, ease_out_quint, img, px,
-    rgba,
+    Animation, AnimationExt as _, AnyElement, Bounds, Context, ImageSource, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage as _, canvas, div,
+    ease_out_quint, img, px, rgba,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Compute exact logical window `(width, height)` required for the currently active Mini Audio capsules.
@@ -196,13 +196,13 @@ pub fn render_mini_audio_bar(
         .unwrap_or_else(|| "本地音频".into());
     let time_str = format_timecode(ctrl.snapshot.position_sec, false);
 
-    let cover_el = match &ctrl.current_cover {
-        CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => img(p.clone())
+    let cover_el = match ctrl.current_cover_image.as_ref() {
+        Some(render_img) => img(ImageSource::Render(Arc::clone(render_img)))
             .size_full()
             .rounded(px(8.0))
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
-        CoverSource::VinylVectorFallback => {
+        None => {
             let kind = ctrl
                 .snapshot
                 .media_path

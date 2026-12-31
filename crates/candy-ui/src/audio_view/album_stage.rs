@@ -7,7 +7,6 @@ use crate::audio_view::lrc_scroller::render_lrc_scroller;
 use crate::components::button::secondary_button;
 use crate::components::media_cover::{CoverArtKind, render_default_cover};
 use crate::components::svg_icon::{IconKind, render_icon_hoverable};
-use candy_core::audio_meta::cover::CoverSource;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, BoxShadow, Context, ImageSource, InteractiveElement,
     IntoElement, MouseButton, ObjectFit, ParentElement, ScrollEvent, SharedString,
@@ -200,15 +199,13 @@ pub fn render_audio_album_stage(
         .map(|p| CoverArtKind::from_path_and_kind(p, ctrl.snapshot.media_kind))
         .unwrap_or(CoverArtKind::StandardAudio);
 
-    let cover_visual = match &ctrl.current_cover {
-        CoverSource::CachedImage(p) | CoverSource::ExternalImage(p) => img(p.clone())
+    let cover_visual = match ctrl.current_cover_image.as_ref() {
+        Some(render_img) => img(ImageSource::Render(Arc::clone(render_img)))
             .size_full()
             .rounded(px(cover_radius))
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
-        CoverSource::VinylVectorFallback => {
-            render_default_cover(fallback_kind, (cover_radius - 1.0).max(8.0))
-        }
+        None => render_default_cover(fallback_kind, (cover_radius - 1.0).max(8.0)),
     };
 
     let backdrop_img = ctrl

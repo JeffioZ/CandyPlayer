@@ -669,6 +669,57 @@ fn regression_overhaul_ui_edge_cases() {
     assert!(ctrl.prev_audio_backdrop.is_some());
     assert!(ctrl.audio_backdrop_fade_started_at.is_some());
 
+    // 9. Album cover pre-decoding + content-hash deduplication eliminates track-switch cover flicker:
+    //    different paths with identical cover bytes reuse the exact same Arc<RenderImage>, while
+    //    different albums pre-decode synchronously before first paint and queue the old GPU image for drop.
+    let alb1 = tmp.join("alb1");
+    let alb2 = tmp.join("alb2");
+    let alb3 = tmp.join("alb3");
+    let _ = std::fs::create_dir_all(&alb1);
+    let _ = std::fs::create_dir_all(&alb2);
+    let _ = std::fs::create_dir_all(&alb3);
+    let write_solid_png = |path: &std::path::Path, rgb: [u8; 3]| {
+        let img = image::RgbImage::from_pixel(32, 32, image::Rgb(rgb));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        std::fs::write(path, bytes.into_inner()).unwrap();
+    };
+    write_solid_png(&alb1.join("cover.png"), [210, 48, 64]);
+    write_solid_png(&alb2.join("cover.png"), [210, 48, 64]); // identical bytes, different path
+    write_solid_png(&alb3.join("cover.png"), [40, 110, 220]); // different album art
+    let t1 = alb1.join("01.flac");
+    let t2 = alb2.join("02.flac");
+    let t3 = alb3.join("03.flac");
+    let _ = std::fs::write(&t1, b"");
+    let _ = std::fs::write(&t2, b"");
+    let _ = std::fs::write(&t3, b"");
+
+    ctrl.open_path(t1, true);
+    let img_t1 = ctrl
+        .current_cover_image
+        .as_ref()
+        .expect("cover must be pre-decoded on Frame 0")
+        .clone();
+    let seq_t1 = ctrl.audio_backdrop_seq;
+
+    ctrl.open_path(t2, true);
+    let img_t2 = ctrl.current_cover_image.as_ref().expect("cover stays decoded");
+    assert!(
+        Arc::ptr_eq(&img_t1, img_t2),
+        "identical cover bytes across different paths must reuse the exact same GPU RenderImage"
+    );
+    assert_eq!(ctrl.audio_backdrop_seq, seq_t1);
+
+    let drops_before = ctrl.pending_drop_images.len();
+    ctrl.open_path(t3, true);
+    let img_t3 = ctrl
+        .current_cover_image
+        .as_ref()
+        .expect("different album cover must be pre-decoded on Frame 0");
+    assert!(!Arc::ptr_eq(&img_t1, img_t3));
+    assert!(ctrl.pending_drop_images.len() > drops_before);
+    assert_eq!(ctrl.audio_backdrop_seq, seq_t1 + 1);
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

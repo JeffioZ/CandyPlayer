@@ -90,6 +90,77 @@ pub fn fallback_palette(kind: CoverArtKind) -> AudioBackdropPalette {
     }
 }
 
+/// Pre-decoded album cover (`<= 560x560` BGRA8 `RenderImage`) paired with its extracted ambient palette
+/// and 64-bit FNV-1a byte hash (for zero-flicker, zero-redundant-decode same-album reuse).
+pub struct DecodedCoverArt {
+    pub content_hash: u64,
+    pub render_image: Arc<RenderImage>,
+    pub palette: AudioBackdropPalette,
+}
+
+const COVER_MAX_EDGE: u32 = 560;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Read cover image bytes and compute a fast 64-bit content hash so tracks sharing identical
+/// embedded cover bytes across different cache paths reuse the existing GPU texture with zero blink.
+pub fn read_cover_bytes_and_hash(path: &Path) -> Option<(Vec<u8>, u64)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let hash = fnv1a_64(&bytes);
+    Some((bytes, hash))
+}
+
+/// Single-pass decode of cover artwork bytes into both a Retina-crisp GPUI `RenderImage`
+/// (`BGRA8`, capped at 560px) and its perceptually balanced `AudioBackdropPalette`.
+pub fn decode_cover_art_from_bytes(
+    bytes: &[u8],
+    content_hash: u64,
+    fallback_kind: CoverArtKind,
+) -> Option<DecodedCoverArt> {
+    let dyn_img = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let thumb = dyn_img.thumbnail(64, 64).to_rgb8();
+    let (tw, th) = thumb.dimensions();
+    let pixels: Vec<[u8; 3]> = thumb.pixels().map(|p| p.0).collect();
+    let palette = extract_palette_from_rgb_grid(&pixels, tw as usize, th as usize)
+        .unwrap_or_else(|| fallback_palette(fallback_kind));
+
+    let (w, h) = (dyn_img.width(), dyn_img.height());
+    let mut rgba = if w > COVER_MAX_EDGE || h > COVER_MAX_EDGE {
+        dyn_img
+            .resize(
+                COVER_MAX_EDGE,
+                COVER_MAX_EDGE,
+                image::imageops::FilterType::Triangle,
+            )
+            .to_rgba8()
+    } else {
+        dyn_img.to_rgba8()
+    };
+    for px in rgba.as_mut().as_chunks_mut::<4>().0 {
+        gpui::swap_rgba_pa_to_bgra(px);
+    }
+    let render_image = Arc::new(RenderImage::new(SmallVec::from_const([Frame::new(rgba)])));
+    Some(DecodedCoverArt {
+        content_hash,
+        render_image,
+        palette,
+    })
+}
+
 pub fn palette_for_cover(
     cover: &CoverSource,
     fallback_kind: CoverArtKind,

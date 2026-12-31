@@ -594,6 +594,10 @@ impl AppController {
         };
         self.current_audio_meta = None;
         self.current_cover = candy_core::audio_meta::cover::CoverSource::VinylVectorFallback;
+        if let Some(im) = self.current_cover_image.take() {
+            self.pending_drop_images.push(im);
+        }
+        self.current_cover_hash = None;
         if let Some(im) = self.current_audio_backdrop.take() {
             self.pending_drop_images.push(im);
         }
