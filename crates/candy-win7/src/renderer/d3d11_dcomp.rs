@@ -4,8 +4,8 @@
 //! - **Zero static `dcomp.dll` import**: `DCompositionCreateDevice` is loaded dynamically via
 //!   `LoadLibraryW("dcomp.dll")` so the single `.exe` stays 100% Windows 7 SP1 PE-clean.
 //! - **Zero runtime shader compilation**: DXBC bytecode is precompiled in `build.rs`.
-//! - **Exact GPUI compositor parity**: `CreateSwapChainForComposition` + `DXGI_SWAP_EFFECT_FLIP_DISCARD`
-//!   + `DXGI_ALPHA_MODE_PREMULTIPLIED` + `IDCompositionVisual`, compositing pixel-clean transparent
+//! - **Exact GPUI compositor parity**: `CreateSwapChainForComposition`, `DXGI_SWAP_EFFECT_FLIP_DISCARD`,
+//!   `DXGI_ALPHA_MODE_PREMULTIPLIED`, and `IDCompositionVisual` composite pixel-clean transparent
 //!   HUD over `DualLayerHdrHost`'s 10-bit HDR `video_hwnd`.
 //! - **Automatic Device-Lost recovery**: handles `DXGI_ERROR_DEVICE_REMOVED` / `DEVICE_RESET`
 //!   (sleep/wake, driver reset, eGPU hotplug) cleanly without crashing or leaving a black window.
