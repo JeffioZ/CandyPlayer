@@ -42,8 +42,10 @@ pub fn resolve_paired_font_family(preset: &str) -> String {
         "default" | "" => {
             if cfg!(target_os = "macos") {
                 "SF Pro Text, PingFang SC".to_string()
-            } else {
+            } else if cfg!(target_os = "windows") {
                 "Segoe UI Variable, Microsoft YaHei UI".to_string()
+            } else {
+                "Noto Sans, Noto Sans CJK SC, sans-serif".to_string()
             }
         }
         "hei" => "Inter, Source Han Sans SC, Microsoft YaHei UI".to_string(),

@@ -452,3 +452,114 @@ fn codec_and_channel_badges_format_cleanly_for_specs_and_titlebar() {
     assert!(is_hwdec_effectively_active("", true));
     assert!(!is_hwdec_effectively_active("", false));
 }
+
+#[test]
+fn regression_overhaul_ui_edge_cases() {
+    use candy_core::playlist::filter::PlaylistWatchFilter;
+    use candy_core::state::{MediaKind, MediaOrigin};
+    use candy_core::storage::playlist_repo::PlaylistItem;
+    use candy_ui::components::slider::clamp_unit_f32;
+    use candy_ui::parse_timecode_input;
+
+    // 1. parse_timecode_input rejects inf/NaN and accepts valid formats
+    assert_eq!(parse_timecode_input("inf:10"), None);
+    assert_eq!(parse_timecode_input("inf:00:00"), None);
+    assert_eq!(parse_timecode_input("NaN"), None);
+    assert_eq!(parse_timecode_input("01:02:03"), Some(3723.0));
+    assert_eq!(parse_timecode_input("12:34.5"), Some(754.5));
+    assert_eq!(parse_timecode_input("90"), Some(90.0));
+
+    // 2. clamp_unit_f32 handles NaN/Inf safely
+    assert_eq!(clamp_unit_f32(f32::NAN), 0.0);
+    assert_eq!(clamp_unit_f32(f32::INFINITY), 0.0);
+    assert_eq!(clamp_unit_f32(-0.5), 0.0);
+    assert_eq!(clamp_unit_f32(1.5), 1.0);
+    assert_eq!(clamp_unit_f32(0.42), 0.42);
+
+    // 3. select_all_visible_playlist honors watched/unwatched filter
+    let tmp = std::env::temp_dir().join(format!("candy_ui_watch_sel_{}", std::process::id()));
+    let paths = DataPaths::from_root(tmp.clone(), true);
+    let logger = LogController::init(&paths.root, false).unwrap();
+    let db = LibraryDb::open_in_memory().unwrap();
+    let engine = Arc::new(MockPlaybackEngine::new());
+    let platform = create_platform_services();
+    let mut ctrl = AppController::new(
+        paths,
+        Settings::default(),
+        KeymapTable::default(),
+        db,
+        logger,
+        engine,
+        platform,
+    );
+    let mk = |name: &str| PlaylistItem {
+        path: format!("C:/v/{name}.mkv"),
+        title: name.into(),
+        folder_group: String::new(),
+        media_kind: MediaKind::Video,
+        origin: MediaOrigin::Local,
+        duration_sec: 120.0,
+        format_tags: "MKV".into(),
+        artist: String::new(),
+        album: String::new(),
+        added_unix: 100,
+    };
+    ctrl.playlist_items = vec![mk("seen"), mk("fresh")];
+    ctrl.watched_paths.insert("C:/v/seen.mkv".into());
+    ctrl.playlist_filter.watch_status = PlaylistWatchFilter::Unwatched;
+    ctrl.select_all_visible_playlist();
+    assert_eq!(ctrl.playlist_selected.len(), 1);
+    assert!(ctrl.playlist_selected.contains("C:/v/fresh.mkv"));
+
+    // 4. Visible playlist thumbnails are pinned against LRU eviction (zero cover flicker on >256 items)
+    for i in 0..20 {
+        ctrl.playlist_visible_thumb_paths
+            .insert(format!("C:/v/track_{i}.mkv"));
+    }
+    for i in 0..300 {
+        ctrl.insert_playlist_thumb(format!("C:/v/track_{i}.mkv"), None);
+    }
+    // Re-inserting an existing None entry must not create duplicate order queue entries
+    let order_len_before = ctrl.playlist_thumb_order.len();
+    ctrl.insert_playlist_thumb("C:/v/track_0.mkv".into(), None);
+    assert_eq!(ctrl.playlist_thumb_order.len(), order_len_before);
+    assert!(ctrl.playlist_thumbs.len() <= 256);
+    for i in 0..20 {
+        assert!(
+            ctrl.playlist_thumbs
+                .contains_key(&format!("C:/v/track_{i}.mkv")),
+            "visible thumbnail {i} must never be evicted"
+        );
+    }
+
+    // 5. Folder import confirmation keeps pending_folder_import intact for the 140ms close fade
+    //    (prevents blank empty dialog shell) and blocks duplicate clicks.
+    ctrl.pending_folder_import = Some(candy_ui::controller::PendingFolderImport {
+        scan: candy_core::playlist::FolderMediaScan {
+            root_dir: std::path::PathBuf::from("C:/Media"),
+            direct_files: vec![(std::path::PathBuf::from("C:/Media/a.mkv"), String::new())],
+            subdir_files: vec![(
+                std::path::PathBuf::from("C:/Media/Sub/b.mkv"),
+                "Sub".into(),
+            )],
+            subdir_count: 1,
+        },
+        play_first: true,
+        remember_choice: false,
+        confirmed: false,
+    });
+    let job = ctrl.take_folder_import_job(true).expect("first confirm must succeed");
+    assert_eq!(job.0.len(), 2);
+    assert!(job.1);
+    assert!(
+        ctrl.pending_folder_import.as_ref().is_some_and(|p| p.confirmed),
+        "pending_folder_import must stay intact during close fade to avoid empty shell"
+    );
+    assert!(
+        ctrl.take_folder_import_job(true).is_none(),
+        "duplicate confirm click during close fade must be ignored"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+

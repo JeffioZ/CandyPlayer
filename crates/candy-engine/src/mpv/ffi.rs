@@ -33,11 +33,7 @@ pub const MPV_EVENT_SHUTDOWN: c_int = 1;
 pub const MPV_EVENT_LOG_MESSAGE: c_int = 2;
 pub const MPV_EVENT_END_FILE: c_int = 7;
 pub const MPV_EVENT_FILE_LOADED: c_int = 8;
-pub const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 
-pub const MPV_END_FILE_REASON_EOF: c_int = 0;
-pub const MPV_END_FILE_REASON_STOP: c_int = 2;
-pub const MPV_END_FILE_REASON_QUIT: c_int = 3;
 pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
 
 #[repr(C)]
@@ -52,6 +48,9 @@ pub struct mpv_event {
 pub struct mpv_event_end_file {
     pub reason: c_int,
     pub error: c_int,
+    pub playlist_entry_id: i64,
+    pub playlist_insert_id: i64,
+    pub playlist_insert_num_entries: c_int,
 }
 
 #[repr(C)]
@@ -75,7 +74,6 @@ pub struct MpvApi {
     pub get_property_string: unsafe extern "C" fn(*mut mpv_handle, *const c_char) -> *mut c_char,
     pub set_property: unsafe extern "C" fn(*mut mpv_handle, *const c_char, c_int, *mut c_void) -> c_int,
     pub set_property_string: unsafe extern "C" fn(*mut mpv_handle, *const c_char, *const c_char) -> c_int,
-    pub observe_property: unsafe extern "C" fn(*mut mpv_handle, u64, *const c_char, c_int) -> c_int,
     pub wait_event: unsafe extern "C" fn(*mut mpv_handle, c_double) -> *mut mpv_event,
     pub request_log_messages: unsafe extern "C" fn(*mut mpv_handle, *const c_char) -> c_int,
     pub free: unsafe extern "C" fn(*mut c_void),
@@ -100,22 +98,24 @@ pub struct MpvApi {
     pub render_context_free: unsafe extern "C" fn(*mut mpv_render_context),
 }
 
+macro_rules! load_sym {
+    ($lib:expr, $sym:literal) => {
+        *$lib
+            .get(concat!($sym, "\0").as_bytes())
+            .with_context(|| concat!("missing ", $sym))?
+    };
+}
+
 impl MpvApi {
     pub fn load() -> Result<Self> {
-        let candidates = candidate_library_paths();
         let mut existing_err = None;
         let mut last_err = None;
 
-        for candidate in candidates {
+        for candidate in candidate_library_paths() {
             let existed = candidate.is_file();
-            // SAFETY: Loading shared C library from standard candidate path and resolving documented `mpv_*` symbols.
-            let attempt = unsafe { Library::new(&candidate) };
-            match attempt {
-                Ok(lib) => {
-                    #[cfg(target_os = "macos")]
-                    configure_macos_moltenvk_icd(&candidate);
-                    return unsafe { Self::from_library(lib) };
-                }
+            // SAFETY: Loading shared C library from trusted candidate paths and resolving documented `mpv_*` symbols.
+            match unsafe { Library::new(&candidate) } {
+                Ok(lib) => return unsafe { Self::from_library(lib) },
                 Err(e) => {
                     if existed && existing_err.is_none() {
                         existing_err = Some((candidate, e));
@@ -135,63 +135,33 @@ impl MpvApi {
 
     unsafe fn from_library(lib: Library) -> Result<Self> {
         unsafe {
-            let create = *lib.get(b"mpv_create\0").context("missing mpv_create")?;
-            let initialize = *lib.get(b"mpv_initialize\0").context("missing mpv_initialize")?;
-            let terminate_destroy = *lib
-                .get(b"mpv_terminate_destroy\0")
-                .context("missing mpv_terminate_destroy")?;
-            let set_option = *lib.get(b"mpv_set_option\0").context("missing mpv_set_option")?;
-            let set_option_string = *lib
-                .get(b"mpv_set_option_string\0")
-                .context("missing mpv_set_option_string")?;
-            let command = *lib.get(b"mpv_command\0").context("missing mpv_command")?;
-            let get_property = *lib
-                .get(b"mpv_get_property\0")
-                .context("missing mpv_get_property")?;
-            let get_property_string = *lib
-                .get(b"mpv_get_property_string\0")
-                .context("missing mpv_get_property_string")?;
-            let set_property = *lib
-                .get(b"mpv_set_property\0")
-                .context("missing mpv_set_property")?;
-            let set_property_string = *lib
-                .get(b"mpv_set_property_string\0")
-                .context("missing mpv_set_property_string")?;
-            let observe_property = *lib
-                .get(b"mpv_observe_property\0")
-                .context("missing mpv_observe_property")?;
-            let wait_event = *lib.get(b"mpv_wait_event\0").context("missing mpv_wait_event")?;
-            let request_log_messages = *lib
-                .get(b"mpv_request_log_messages\0")
-                .context("missing mpv_request_log_messages")?;
-            let free = *lib.get(b"mpv_free\0").context("missing mpv_free")?;
-            let error_string = *lib
-                .get(b"mpv_error_string\0")
-                .context("missing mpv_error_string")?;
+            let create = load_sym!(lib, "mpv_create");
+            let initialize = load_sym!(lib, "mpv_initialize");
+            let terminate_destroy = load_sym!(lib, "mpv_terminate_destroy");
+            let set_option = load_sym!(lib, "mpv_set_option");
+            let set_option_string = load_sym!(lib, "mpv_set_option_string");
+            let command = load_sym!(lib, "mpv_command");
+            let get_property = load_sym!(lib, "mpv_get_property");
+            let get_property_string = load_sym!(lib, "mpv_get_property_string");
+            let set_property = load_sym!(lib, "mpv_set_property");
+            let set_property_string = load_sym!(lib, "mpv_set_property_string");
+            let wait_event = load_sym!(lib, "mpv_wait_event");
+            let request_log_messages = load_sym!(lib, "mpv_request_log_messages");
+            let free = load_sym!(lib, "mpv_free");
+            let error_string = load_sym!(lib, "mpv_error_string");
             #[cfg(target_os = "macos")]
-            let render_context_create = *lib
-                .get(b"mpv_render_context_create\0")
-                .context("missing mpv_render_context_create")?;
+            let render_context_create = load_sym!(lib, "mpv_render_context_create");
             #[cfg(target_os = "macos")]
-            let render_context_set_update_callback = *lib
-                .get(b"mpv_render_context_set_update_callback\0")
-                .context("missing mpv_render_context_set_update_callback")?;
+            let render_context_set_update_callback =
+                load_sym!(lib, "mpv_render_context_set_update_callback");
             #[cfg(target_os = "macos")]
-            let render_context_update = *lib
-                .get(b"mpv_render_context_update\0")
-                .context("missing mpv_render_context_update")?;
+            let render_context_update = load_sym!(lib, "mpv_render_context_update");
             #[cfg(target_os = "macos")]
-            let render_context_render = *lib
-                .get(b"mpv_render_context_render\0")
-                .context("missing mpv_render_context_render")?;
+            let render_context_render = load_sym!(lib, "mpv_render_context_render");
             #[cfg(target_os = "macos")]
-            let render_context_report_swap = *lib
-                .get(b"mpv_render_context_report_swap\0")
-                .context("missing mpv_render_context_report_swap")?;
+            let render_context_report_swap = load_sym!(lib, "mpv_render_context_report_swap");
             #[cfg(target_os = "macos")]
-            let render_context_free = *lib
-                .get(b"mpv_render_context_free\0")
-                .context("missing mpv_render_context_free")?;
+            let render_context_free = load_sym!(lib, "mpv_render_context_free");
 
             Ok(Self {
                 _lib: Arc::new(lib),
@@ -205,7 +175,6 @@ impl MpvApi {
                 get_property_string,
                 set_property,
                 set_property_string,
-                observe_property,
                 wait_event,
                 request_log_messages,
                 free,
@@ -269,9 +238,9 @@ fn candidate_library_paths() -> Vec<PathBuf> {
             }
         }
     }
+    // Development workspace subdirs only (never bare CWD to avoid DLL search-order hijacking).
     if let Ok(cwd) = env::current_dir() {
         for name in names {
-            out.push(cwd.join(name));
             out.push(cwd.join("bin").join(name));
             out.push(cwd.join("target").join("debug").join(name));
             out.push(cwd.join("target").join("release").join(name));
@@ -286,25 +255,6 @@ fn candidate_library_paths() -> Vec<PathBuf> {
         out.push(PathBuf::from("/usr/local/lib/libmpv.2.dylib"));
     }
     out
-}
-
-#[cfg(target_os = "macos")]
-fn configure_macos_moltenvk_icd(candidate: &std::path::Path) {
-    let Some(dir) = candidate.parent() else {
-        return;
-    };
-    let icd = dir.join("vulkan").join("icd.d").join("MoltenVK_icd.json");
-    if !icd.is_file() {
-        return;
-    }
-    if env::var_os("VK_DRIVER_FILES").is_none() {
-        // SAFETY: Called once during libmpv initialization before Vulkan loader reads ICD paths.
-        unsafe { env::set_var("VK_DRIVER_FILES", &icd) };
-    }
-    if env::var_os("VK_ICD_FILENAMES").is_none() {
-        // SAFETY: Called once during libmpv initialization before Vulkan loader reads ICD paths.
-        unsafe { env::set_var("VK_ICD_FILENAMES", &icd) };
-    }
 }
 
 pub fn to_cstring(s: &str) -> Result<CString> {

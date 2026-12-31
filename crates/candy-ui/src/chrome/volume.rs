@@ -2,14 +2,19 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::motion::{elevated_popover_shadow, is_reduced_motion, motion_duration};
+use crate::components::slider::{
+    begin_slider_drag, clamp_unit_f32, end_slider_drag, is_slider_dragging,
+};
 use crate::components::svg_icon::{IconKind, render_icon_hoverable};
 use gpui::{
     AnimationExt as _, AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled,
-    Window, canvas, div, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
+
+const VOLUME_RAIL_DRAG_ID: &str = "vertical-volume-rail";
 
 fn compute_vertical_vol_pct(
     mouse_y: f32,
@@ -19,13 +24,13 @@ fn compute_vertical_vol_pct(
     if let Some(b) = bounds.get() {
         let h = f32::from(b.size.height).max(1.0);
         let bottom = f32::from(b.origin.y) + h;
-        let ratio = ((bottom - mouse_y) / h).clamp(0.0, 1.0);
+        let ratio = clamp_unit_f32((bottom - mouse_y) / h);
         return (ratio * 100.0).round() as u16;
     }
     let win_h = f32::from(win.viewport_size().height).max(200.0);
     let rail_bottom_y = win_h - 114.0;
     let rail_top_y = rail_bottom_y - 96.0;
-    let ratio = ((rail_bottom_y - mouse_y) / (rail_bottom_y - rail_top_y)).clamp(0.0, 1.0);
+    let ratio = clamp_unit_f32((rail_bottom_y - mouse_y) / (rail_bottom_y - rail_top_y));
     (ratio * 100.0).round() as u16
 }
 
@@ -199,6 +204,7 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, win, cx| {
                             cx.stop_propagation();
+                            begin_slider_drag(VOLUME_RAIL_DRAG_ID);
                             let target = compute_vertical_vol_pct(
                                 f32::from(ev.position.y),
                                 &this.ctrl.bounds_cache.volume_rail,
@@ -210,19 +216,26 @@ pub fn render_volume_slot(shell: &PlayerShell, cx: &mut Context<PlayerShell>) ->
                             cx.notify();
                         }),
                     )
+                    .on_mouse_up(MouseButton::Left, |_: &MouseUpEvent, _, _| {
+                        end_slider_drag(VOLUME_RAIL_DRAG_ID);
+                    })
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, win, cx| {
                         if ev.pressed_button == Some(MouseButton::Left) {
-                            let target = compute_vertical_vol_pct(
-                                f32::from(ev.position.y),
-                                &this.ctrl.bounds_cache.volume_rail,
-                                win,
-                            );
-                            let delta =
-                                i32::from(target) - i32::from(this.ctrl.snapshot.volume_percent);
-                            if delta != 0 {
-                                this.ctrl.adjust_volume(delta, false);
-                                cx.notify();
+                            if is_slider_dragging(VOLUME_RAIL_DRAG_ID) {
+                                let target = compute_vertical_vol_pct(
+                                    f32::from(ev.position.y),
+                                    &this.ctrl.bounds_cache.volume_rail,
+                                    win,
+                                );
+                                let delta = i32::from(target)
+                                    - i32::from(this.ctrl.snapshot.volume_percent);
+                                if delta != 0 {
+                                    this.ctrl.adjust_volume(delta, false);
+                                    cx.notify();
+                                }
                             }
+                        } else {
+                            end_slider_drag(VOLUME_RAIL_DRAG_ID);
                         }
                     }))
                     .child(

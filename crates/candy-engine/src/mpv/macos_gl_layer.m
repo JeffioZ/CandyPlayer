@@ -344,6 +344,11 @@ static CGLPixelFormatObj candy_choose_pixel_format(void) {
         };
         st->api.render(st->render_ctx, params);
         while (glGetError() != GL_NO_ERROR) {}
+        glFlush();
+        if (st->api.report_swap) {
+            st->api.report_swap(st->render_ctx);
+        }
+        return;
     } else {
         int skip = 1;
         int block = 0;
@@ -420,8 +425,10 @@ static void candy_mpv_update_callback(void *cb_ctx) {
                 if (atomic_load(&strongState->uninited)) {
                     return;
                 }
+                [strongState->display_lock lock];
                 CandyMpvGLLayer *layer = strongState->layer;
-                if (layer) {
+                [strongState->display_lock unlock];
+                if (layer && !atomic_load(&strongState->uninited)) {
                     [layer display];
                 }
             }
@@ -429,17 +436,23 @@ static void candy_mpv_update_callback(void *cb_ctx) {
     }
 }
 
-static void candy_attach_layer_on_main(CandyMpvGlState *st, intptr_t ns_view_raw) {
-    if (!st || atomic_load(&st->uninited) || ns_view_raw == 0) {
+static void candy_attach_layer_on_main(CandyMpvGlState *st, NSView *view) {
+    if (!st || atomic_load(&st->uninited) || !view) {
         return;
     }
-    NSView *view = (__bridge NSView *)(void *)ns_view_raw;
+    [st->display_lock lock];
+    if (atomic_load(&st->uninited)) {
+        [st->display_lock unlock];
+        return;
+    }
     CandyMpvGLLayer *layer = st->layer;
-    if (!view || !layer) {
+    if (!layer) {
+        [st->display_lock unlock];
         return;
     }
-
     st->host_view = view;
+    [st->display_lock unlock];
+
     CGFloat scale = view.window ? view.window.backingScaleFactor : 0.0;
     if (scale <= 0.0) {
         NSScreen *mainScreen = [NSScreen mainScreen];
@@ -535,12 +548,13 @@ void *candy_macos_gl_create(
         api->set_update_callback(render_ctx, candy_mpv_update_callback, (__bridge void *)st);
 
         if (ns_view_raw != 0) {
+            NSView *strongView = (__bridge NSView *)(void *)ns_view_raw;
             if ([NSThread isMainThread]) {
-                candy_attach_layer_on_main(st, ns_view_raw);
+                candy_attach_layer_on_main(st, strongView);
             } else {
                 CandyMpvGlState *strongState = st;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    candy_attach_layer_on_main(strongState, ns_view_raw);
+                    candy_attach_layer_on_main(strongState, strongView);
                 });
             }
         }
@@ -558,12 +572,13 @@ void candy_macos_gl_attach_view(void *host, intptr_t ns_view_raw) {
         if (atomic_load(&st->uninited)) {
             return;
         }
+        NSView *strongView = (__bridge NSView *)(void *)ns_view_raw;
         if ([NSThread isMainThread]) {
-            candy_attach_layer_on_main(st, ns_view_raw);
+            candy_attach_layer_on_main(st, strongView);
         } else {
             CandyMpvGlState *strongState = st;
             dispatch_async(dispatch_get_main_queue(), ^{
-                candy_attach_layer_on_main(strongState, ns_view_raw);
+                candy_attach_layer_on_main(strongState, strongView);
             });
         }
     }

@@ -104,20 +104,14 @@ pub fn ghost_button(
     el.into_any_element()
 }
 
-/// Secondary / status-is-toggle button (`H/W 硬解`, `HDR 直通`, `检查更新`, `恢复默认` — anti-melt border).
-pub fn secondary_button(
+fn secondary_button_colored(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    fg: gpui::Rgba,
     tokens: ThemeTokens,
-    override_amber: bool,
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let fg = if override_amber {
-        tokens.accent_hdr
-    } else {
-        tokens.fg_primary
-    };
     let mut el = div()
         .id(id)
         .h(px(30.0))
@@ -155,6 +149,23 @@ pub fn secondary_button(
     el.into_any_element()
 }
 
+/// Secondary / status-is-toggle button (`H/W 硬解`, `HDR 直通`, `检查更新`, `恢复默认` — anti-melt border).
+pub fn secondary_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    tokens: ThemeTokens,
+    override_amber: bool,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let fg = if override_amber {
+        tokens.accent_hdr
+    } else {
+        tokens.fg_primary
+    };
+    secondary_button_colored(id, label, fg, tokens, disabled, on_click)
+}
+
 /// Secondary destructive button (e.g. "移除" in error recovery card — uses `accent_danger` text).
 pub fn secondary_danger_button(
     id: impl Into<ElementId>,
@@ -163,41 +174,7 @@ pub fn secondary_danger_button(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let mut el = div()
-        .id(id)
-        .h(px(30.0))
-        .px(px(12.0))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(tokens.border_control)
-        .bg(tokens.control_fill)
-        .text_color(tokens.accent_danger)
-        .text_size(px(FONT_SM))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(label.into());
-
-    if disabled {
-        el = el.opacity(0.38);
-    } else {
-        el = el
-            .cursor_pointer()
-            .hover(|s| {
-                s.bg(tokens.control_hover)
-                    .border_color(tokens.border_control_hover)
-            })
-            .active(|s| {
-                s.bg(tokens.control_pressed)
-                    .border_color(tokens.border_control_pressed)
-                    .shadow(pressed_inset_shadow())
-                    .pt(px(2.5))
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(on_click);
-    }
-    el.into_any_element()
+    secondary_button_colored(id, label, tokens.accent_danger, tokens, disabled, on_click)
 }
 
 /// Fixed-slot (`32x32` or custom) pure icon button with active highlight support.

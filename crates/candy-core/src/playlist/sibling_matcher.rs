@@ -11,11 +11,10 @@ pub const MAX_SIBLING_EPISODES: usize = 200;
 struct EpisodeSignature {
     normalized_prefix: String,
     season: Option<u32>,
-    episode: u32,
     role: ExtensionMediaRole,
 }
 
-/// Given an opened single file, scan its parent directory (cap 200 matches) for same-series sequential episodes.
+/// Given an opened single file, scan its parent directory (cap 200 matches, windowed around the opened file).
 pub fn find_sibling_episodes(opened_file: &Path) -> Vec<PathBuf> {
     let Some(target_sig) = extract_episode_signature(opened_file) else {
         return vec![opened_file.to_path_buf()];
@@ -27,8 +26,10 @@ pub fn find_sibling_episodes(opened_file: &Path) -> Vec<PathBuf> {
         return vec![opened_file.to_path_buf()];
     };
 
+    let opened_name = opened_file.file_name();
     let mut matched: Vec<PathBuf> = entries
         .flatten()
+        .filter(|e| e.file_type().is_ok_and(|ft| ft.is_file() || ft.is_symlink()))
         .map(|e| e.path())
         .filter(|p| p.is_file())
         .filter(|p| {
@@ -40,7 +41,10 @@ pub fn find_sibling_episodes(opened_file: &Path) -> Vec<PathBuf> {
         })
         .collect();
 
-    if !matched.iter().any(|p| p == opened_file) {
+    if !matched
+        .iter()
+        .any(|p| p == opened_file || (opened_name.is_some() && p.file_name() == opened_name))
+    {
         matched.push(opened_file.to_path_buf());
     }
     matched.sort_by(|a, b| {
@@ -49,7 +53,15 @@ pub fn find_sibling_episodes(opened_file: &Path) -> Vec<PathBuf> {
         natural_cmp(&na, &nb)
     });
     if matched.len() > MAX_SIBLING_EPISODES {
-        matched.truncate(MAX_SIBLING_EPISODES);
+        let anchor = matched
+            .iter()
+            .position(|p| p == opened_file || (opened_name.is_some() && p.file_name() == opened_name))
+            .unwrap_or(0);
+        let half = MAX_SIBLING_EPISODES / 2;
+        let start = anchor
+            .saturating_sub(half)
+            .min(matched.len() - MAX_SIBLING_EPISODES);
+        matched = matched[start..start + MAX_SIBLING_EPISODES].to_vec();
     }
     matched
 }
@@ -61,36 +73,20 @@ fn extract_episode_signature(path: &Path) -> Option<EpisodeSignature> {
     }
     let stem = path.file_stem()?.to_str()?;
 
-    // 1. Check S01E02 / s1e12 pattern
-    if let Some((prefix, season, ep)) = parse_sxx_eyy(stem) {
+    if let Some((prefix, season)) = parse_sxx_eyy(stem) {
         return Some(EpisodeSignature {
             normalized_prefix: clean_prefix(prefix),
             season: Some(season),
-            episode: ep,
             role,
         });
     }
-
-    // 2. Check EP01 / E01 / Ep.12 pattern
-    if let Some((prefix, ep)) = parse_ep_tag(stem) {
+    if let Some(prefix) = parse_ep_tag(stem).or_else(|| parse_cjk_episode(stem)) {
         return Some(EpisodeSignature {
             normalized_prefix: clean_prefix(prefix),
             season: None,
-            episode: ep,
             role,
         });
     }
-
-    // 3. Check Chinese/CJK 第01集 / 第12话 / 第03回 pattern
-    if let Some((prefix, ep)) = parse_cjk_episode(stem) {
-        return Some(EpisodeSignature {
-            normalized_prefix: clean_prefix(prefix),
-            season: None,
-            episode: ep,
-            role,
-        });
-    }
-
     None
 }
 
@@ -101,10 +97,13 @@ fn clean_prefix(raw: &str) -> String {
     .to_ascii_lowercase()
 }
 
-fn parse_sxx_eyy(stem: &str) -> Option<(&str, u32, u32)> {
+fn parse_sxx_eyy(stem: &str) -> Option<(&str, u32)> {
     let bytes = stem.as_bytes();
     for i in 0..bytes.len() {
-        if (bytes[i] == b'S' || bytes[i] == b's') && i + 3 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+        if (bytes[i] == b'S' || bytes[i] == b's')
+            && i + 3 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+        {
             if i > 0 && bytes[i - 1].is_ascii_alphabetic() {
                 continue;
             }
@@ -113,11 +112,11 @@ fn parse_sxx_eyy(stem: &str) -> Option<(&str, u32, u32)> {
             };
             if s_end < bytes.len()
                 && (bytes[s_end] == b'E' || bytes[s_end] == b'e')
-                && let Some((ep, _)) = consume_digits(stem, s_end + 1)
+                && consume_digits(stem, s_end + 1).is_some()
             {
                 let prefix = &stem[..i];
                 if !clean_prefix(prefix).is_empty() {
-                    return Some((prefix, season, ep));
+                    return Some((prefix, season));
                 }
             }
         }
@@ -125,45 +124,49 @@ fn parse_sxx_eyy(stem: &str) -> Option<(&str, u32, u32)> {
     None
 }
 
-fn parse_ep_tag(stem: &str) -> Option<(&str, u32)> {
-    let lower = stem.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
+fn parse_ep_tag(stem: &str) -> Option<&str> {
+    let bytes = stem.as_bytes();
     for i in 0..bytes.len() {
         if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
             continue;
         }
-        let digit_start = if bytes[i..].starts_with(b"ep.") || bytes[i..].starts_with(b"ep ") {
+        let rem = &bytes[i..];
+        let digit_start = if rem.len() >= 3
+            && rem[0].eq_ignore_ascii_case(&b'e')
+            && rem[1].eq_ignore_ascii_case(&b'p')
+            && (rem[2] == b'.' || rem[2] == b' ')
+        {
             Some(i + 3)
-        } else if bytes[i..].starts_with(b"ep") {
+        } else if rem.len() >= 2
+            && rem[0].eq_ignore_ascii_case(&b'e')
+            && rem[1].eq_ignore_ascii_case(&b'p')
+        {
             Some(i + 2)
-        } else if bytes[i] == b'e' {
+        } else if rem[0].eq_ignore_ascii_case(&b'e') {
             Some(i + 1)
         } else {
             None
         };
         if let Some(ds) = digit_start
-            && let Some((ep, end)) = consume_digits(stem, ds)
+            && let Some((_, end)) = consume_digits(stem, ds)
         {
             let valid_boundary = end == bytes.len() || !bytes[end].is_ascii_alphabetic();
             let prefix = &stem[..i];
             if valid_boundary && !clean_prefix(prefix).is_empty() {
-                return Some((prefix, ep));
+                return Some(prefix);
             }
         }
     }
     None
 }
 
-fn parse_cjk_episode(stem: &str) -> Option<(&str, u32)> {
+fn parse_cjk_episode(stem: &str) -> Option<&str> {
     for (di_pos, _) in stem.match_indices('第') {
         let after_di = &stem[di_pos + '第'.len_utf8()..];
         let digit_len = after_di.chars().take_while(|c| c.is_ascii_digit()).count();
-        if digit_len == 0 {
+        if digit_len == 0 || after_di[..digit_len].parse::<u32>().is_err() {
             continue;
         }
-        let Ok(ep) = after_di[..digit_len].parse::<u32>() else {
-            continue;
-        };
         let Some(suffix_char) = after_di[digit_len..].chars().next() else {
             continue;
         };
@@ -171,10 +174,9 @@ fn parse_cjk_episode(stem: &str) -> Option<(&str, u32)> {
             continue;
         }
         let prefix = &stem[..di_pos];
-        if clean_prefix(prefix).is_empty() {
-            continue;
+        if !clean_prefix(prefix).is_empty() {
+            return Some(prefix);
         }
-        return Some((prefix, ep));
     }
     None
 }

@@ -11,11 +11,10 @@ use crate::controller::ActivePopover;
 use crate::overlays::sub_tune_pane::{
     dashed_add_btn, render_audio_lyrics_popover, render_sub_style_tune_tab, sub_row,
 };
-use gpui::StatefulInteractiveElement as _;
 use candy_core::state::{MediaKind, SubtitleTrackKind};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    Styled, div, px, rgba,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
+    px,
 };
 
 pub fn render_sub_popover(
@@ -61,125 +60,44 @@ pub fn render_sub_popover(
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(
-                div()
-                    .id("sub-trk-off-item")
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(9.0))
-                    .border_1()
-                    .border_color(if off_selected {
-                        tokens.selected_row_border
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .bg(if off_selected {
-                        tokens.selected_row_bg
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| if off_selected { s } else { s.bg(tokens.control_fill) })
-                    .active(|s| s.bg(tokens.row_pressed))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.ctrl.snapshot.active_sub_id = None;
-                            this.ctrl.snapshot.secondary_sub_id = None;
-                            let _ = this.ctrl.engine.select_subtitles(None, None);
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(tokens.fg_primary)
-                            .child(ctrl.i18n.tr("sub_off").to_string()),
-                    ),
-            );
+            .child(crate::components::popover_row::selectable_track_row(
+                "sub-trk-off-item",
+                ctrl.i18n.tr("sub_off").to_string(),
+                None,
+                None,
+                off_selected,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.ctrl.snapshot.active_sub_id = None;
+                    this.ctrl.snapshot.secondary_sub_id = None;
+                    let _ = this.ctrl.engine.select_subtitles(None, None);
+                    cx.notify();
+                }),
+            ));
 
         for (idx, trk) in ctrl.snapshot.sub_tracks.iter().enumerate() {
             let tid = trk.id;
             let selected = ctrl.snapshot.active_sub_id == Some(tid);
             let is_ext = trk.is_external;
-            let id = SharedString::from(format!("sub-trk-{idx}"));
-            list = list.child(
-                div()
-                    .id(id)
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(9.0))
-                    .border_1()
-                    .border_color(if selected {
-                        tokens.selected_row_border
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .bg(if selected {
-                        tokens.selected_row_bg
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .hover(move |s| if selected { s } else { s.bg(tokens.control_fill) })
-                    .active(|s| s.bg(tokens.row_pressed))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.ctrl.snapshot.active_sub_id = Some(tid);
-                            let sec = this.ctrl.snapshot.secondary_sub_id.filter(|&s| s != tid);
-                            let _ = this.ctrl.engine.select_subtitles(Some(tid), sec);
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(13.0))
-                            .text_color(tokens.fg_primary)
-                            .child(trk.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .px(px(7.0))
-                            .py(px(2.0))
-                            .rounded(px(5.0))
-                            .border_1()
-                            .border_color(if is_ext {
-                                tokens.accent_hdr_border
-                            } else {
-                                tokens.border_subtle
-                            })
-                            .bg(if is_ext {
-                                tokens.accent_hdr_bg
-                            } else {
-                                tokens.control_fill
-                            })
-                            .text_size(px(11.0))
-                            .text_color(if is_ext {
-                                tokens.accent_hdr
-                            } else {
-                                tokens.fg_secondary
-                            })
-                            .child(if is_ext {
-                                ctrl.i18n.tr("badge_external").to_string()
-                            } else {
-                                trk.meta_summary.clone()
-                            }),
-                    ),
-            );
+            let badge = if is_ext {
+                ctrl.i18n.tr("badge_external").to_string()
+            } else {
+                trk.meta_summary.clone()
+            };
+            list = list.child(crate::components::popover_row::selectable_track_row(
+                format!("sub-trk-{idx}"),
+                trk.title.clone(),
+                None,
+                Some((badge, is_ext)),
+                selected,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.ctrl.snapshot.active_sub_id = Some(tid);
+                    let sec = this.ctrl.snapshot.secondary_sub_id.filter(|&s| s != tid);
+                    let _ = this.ctrl.engine.select_subtitles(Some(tid), sec);
+                    cx.notify();
+                }),
+            ));
         }
 
         let sec_label = ctrl
@@ -261,21 +179,7 @@ pub fn render_sub_popover(
         88.0,
         ctrl.popover_sibling_switch,
         is_closing,
-        div()
-            .id("sub-popover")
-            .w(px(376.0))
-            .px(px(14.0))
-            .pt(px(12.0))
-            .pb(px(14.0))
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(tokens.border_glass)
-            .bg(tokens.l2_popover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
+        crate::components::popover_row::popover_card("sub-popover", 376.0, tokens)
             .child(pill_tabs_full(
                 "sub-pop-tabs",
                 &[

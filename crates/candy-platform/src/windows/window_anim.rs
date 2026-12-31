@@ -13,10 +13,11 @@
 use crate::windows::display_gpu::query_work_area_at;
 use parking_lot::Mutex;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::core::BOOL;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -30,11 +31,16 @@ pub const WIN_GEOM_TIMER_ID: usize = 0xCA4D;
 pub const WM_CANDY_START_GEOM_TIMER: u32 = WM_APP + 0x41;
 pub const WM_CANDY_START_CLOSE_TIMER: u32 = WM_APP + 0x42;
 
-static USER_MANUAL_RESIZED_W: AtomicI32 = AtomicI32::new(0);
-static USER_MANUAL_RESIZED_H: AtomicI32 = AtomicI32::new(0);
-static USER_MANUAL_MOVED: AtomicBool = AtomicBool::new(false);
-static USER_MANUAL_POS_X: AtomicI32 = AtomicI32::new(0);
-static USER_MANUAL_POS_Y: AtomicI32 = AtomicI32::new(0);
+#[derive(Default)]
+struct ManualDragEvents {
+    resized: Option<(u32, u32)>,
+    moved: Option<(i32, i32)>,
+}
+
+static MANUAL_EVENTS: Mutex<ManualDragEvents> = Mutex::new(ManualDragEvents {
+    resized: None,
+    moved: None,
+});
 static CLOSE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static CLOSING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CLOSING_COMPLETE: AtomicBool = AtomicBool::new(false);
@@ -174,25 +180,12 @@ pub fn close_fade_progress() -> Option<f32> {
 
 /// Poll and consume the latest logical `(width, height)` after the user finishes a manual border drag resize.
 pub fn take_user_manual_resized() -> Option<(u32, u32)> {
-    let w = USER_MANUAL_RESIZED_W.swap(0, Ordering::AcqRel);
-    let h = USER_MANUAL_RESIZED_H.swap(0, Ordering::AcqRel);
-    if w >= 320 && h >= 180 {
-        Some((w as u32, h as u32))
-    } else {
-        None
-    }
+    MANUAL_EVENTS.lock().resized.take()
 }
 
 /// Poll and consume the latest logical `(x, y)` after the user finishes moving/resizing the window.
 pub fn take_user_manual_moved() -> Option<(i32, i32)> {
-    if USER_MANUAL_MOVED.swap(false, Ordering::AcqRel) {
-        Some((
-            USER_MANUAL_POS_X.load(Ordering::Relaxed),
-            USER_MANUAL_POS_Y.load(Ordering::Relaxed),
-        ))
-    } else {
-        None
-    }
+    MANUAL_EVENTS.lock().moved.take()
 }
 
 pub fn cancel_geom_anim(ui: HWND) {
@@ -213,19 +206,30 @@ pub fn record_manual_size_move_exit(ui: HWND, is_mini_mode: bool) {
             return;
         }
         let mut cr = RECT::default();
-        let mut wr = RECT::default();
         let dpi = GetDpiForWindow(ui).max(96) as f32;
         let scale = dpi / 96.0;
+        let mut ev = MANUAL_EVENTS.lock();
         if GetClientRect(ui, &mut cr).is_ok() {
             let lw = ((cr.right - cr.left) as f32 / scale).round() as i32;
             let lh = ((cr.bottom - cr.top) as f32 / scale).round() as i32;
-            USER_MANUAL_RESIZED_W.store(lw, Ordering::Release);
-            USER_MANUAL_RESIZED_H.store(lh, Ordering::Release);
+            if lw >= 320 && lh >= 180 {
+                ev.resized = Some((lw as u32, lh as u32));
+            }
         }
-        if GetWindowRect(ui, &mut wr).is_ok() {
-            USER_MANUAL_POS_X.store((wr.left as f32 / scale).round() as i32, Ordering::Release);
-            USER_MANUAL_POS_Y.store((wr.top as f32 / scale).round() as i32, Ordering::Release);
-            USER_MANUAL_MOVED.store(true, Ordering::Release);
+        let mut origin = POINT { x: 0, y: 0 };
+        if ClientToScreen(ui, &mut origin).as_bool() {
+            ev.moved = Some((
+                (origin.x as f32 / scale).round() as i32,
+                (origin.y as f32 / scale).round() as i32,
+            ));
+        } else {
+            let mut wr = RECT::default();
+            if GetWindowRect(ui, &mut wr).is_ok() {
+                ev.moved = Some((
+                    (wr.left as f32 / scale).round() as i32,
+                    (wr.top as f32 / scale).round() as i32,
+                ));
+            }
         }
     }
 }
@@ -287,18 +291,12 @@ pub(crate) fn handle_start_geom_timer(ui: HWND) {
         }
         let sw = cur.right - cur.left;
         let sh = cur.bottom - cur.top;
-        if (cur.left - target_l).abs() <= 1
-            && (cur.top - target_t).abs() <= 1
-            && (sw - target_w).abs() <= 1
-            && (sh - target_h).abs() <= 1
+        if duration_ms <= 12
+            || ((cur.left - target_l).abs() <= 1
+                && (cur.top - target_t).abs() <= 1
+                && (sw - target_w).abs() <= 1
+                && (sh - target_h).abs() <= 1)
         {
-            let _ = SetWindowPos(
-                ui, None, target_l, target_t, target_w, target_h, SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            return;
-        }
-
-        if duration_ms <= 12 {
             let _ = KillTimer(Some(ui), WIN_GEOM_TIMER_ID);
             *ACTIVE_GEOM.lock() = None;
             let _ = SetWindowPos(

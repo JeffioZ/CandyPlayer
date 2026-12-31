@@ -1,4 +1,4 @@
-//! Natural numeric filename sorting (`EP2` < `EP10`), duration sort, and added-order sort.
+//! Natural numeric filename sorting (`EP2` < `EP10`), NaN-safe duration sort, and added-order sort.
 
 use crate::storage::playlist_repo::PlaylistItem;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,11 @@ pub enum PlaylistSortMode {
     AddedOrder,
 }
 
+#[inline]
+fn clean_duration(d: f64) -> f64 {
+    if d.is_finite() { d } else { -1.0 }
+}
+
 pub fn sort_playlist_items(items: &mut [PlaylistItem], mode: PlaylistSortMode) {
     match mode {
         PlaylistSortMode::NaturalNameAsc => {
@@ -23,9 +28,8 @@ pub fn sort_playlist_items(items: &mut [PlaylistItem], mode: PlaylistSortMode) {
         }
         PlaylistSortMode::DurationDesc => {
             items.sort_by(|a, b| {
-                b.duration_sec
-                    .partial_cmp(&a.duration_sec)
-                    .unwrap_or(Ordering::Equal)
+                clean_duration(b.duration_sec)
+                    .total_cmp(&clean_duration(a.duration_sec))
                     .then_with(|| natural_cmp(&a.title, &b.title))
             });
         }
@@ -33,54 +37,56 @@ pub fn sort_playlist_items(items: &mut [PlaylistItem], mode: PlaylistSortMode) {
     }
 }
 
-/// Case-insensitive natural numeric string comparator (`EP2.mkv` < `EP10.mkv`).
+/// Zero-allocation case-insensitive natural numeric string comparator (`EP2.mkv` < `EP10.mkv`).
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let mut ca = a.chars().peekable();
-    let mut cb = b.chars().peekable();
+    let ba = a.as_bytes();
+    let bb = b.as_bytes();
+    let (mut ia, mut ib) = (0usize, 0usize);
 
-    loop {
-        match (ca.peek().copied(), cb.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(xa), Some(xb)) if xa.is_ascii_digit() && xb.is_ascii_digit() => {
-                let mut na = String::new();
-                while let Some(&d) = ca.peek() {
-                    if d.is_ascii_digit() {
-                        na.push(d);
-                        ca.next();
-                    } else {
-                        break;
-                    }
-                }
-                let mut nb = String::new();
-                while let Some(&d) = cb.peek() {
-                    if d.is_ascii_digit() {
-                        nb.push(d);
-                        cb.next();
-                    } else {
-                        break;
-                    }
-                }
-                let sa = na.trim_start_matches('0');
-                let sb = nb.trim_start_matches('0');
-                let ord = sa
-                    .len()
-                    .cmp(&sb.len())
-                    .then_with(|| sa.cmp(sb))
-                    .then_with(|| na.len().cmp(&nb.len()));
-                if ord != Ordering::Equal {
-                    return ord;
-                }
+    while ia < ba.len() && ib < bb.len() {
+        let ca = ba[ia];
+        let cb = bb[ib];
+        if ca.is_ascii_digit() && cb.is_ascii_digit() {
+            let sa = ia;
+            while ia < ba.len() && ba[ia].is_ascii_digit() {
+                ia += 1;
             }
-            (Some(xa), Some(xb)) => {
-                ca.next();
-                cb.next();
-                let ord = xa.to_ascii_lowercase().cmp(&xb.to_ascii_lowercase());
-                if ord != Ordering::Equal {
-                    return ord;
-                }
+            let sb = ib;
+            while ib < bb.len() && bb[ib].is_ascii_digit() {
+                ib += 1;
             }
+            let mut ta = sa;
+            while ta < ia && ba[ta] == b'0' {
+                ta += 1;
+            }
+            let mut tb = sb;
+            while tb < ib && bb[tb] == b'0' {
+                tb += 1;
+            }
+            let ord = (ia - ta)
+                .cmp(&(ib - tb))
+                .then_with(|| ba[ta..ia].cmp(&bb[tb..ib]))
+                .then_with(|| (ia - sa).cmp(&(ib - sb)));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else if ca < 0x80 && cb < 0x80 {
+            let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            ia += 1;
+            ib += 1;
+        } else {
+            let xa = a[ia..].chars().next().unwrap();
+            let xb = b[ib..].chars().next().unwrap();
+            let ord = xa.to_ascii_lowercase().cmp(&xb.to_ascii_lowercase());
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            ia += xa.len_utf8();
+            ib += xb.len_utf8();
         }
     }
+    (ba.len() - ia).cmp(&(bb.len() - ib))
 }

@@ -1,14 +1,28 @@
-//! Settings Tab 3 — Audio & Video (`影音`): HDR 120nit dimming, Win11 HDR Calibration, HDMI Passthrough,
-//! Bit-Perfect Exclusive (auto-bypasses ReplayGain!), and 3-tier Subtitle Fonts.
+//! Settings Tab 3 — Audio & Video (`影音`): HDR 120nit dimming, Win11/macOS HDR Calibration,
+//! HDMI Passthrough, Bit-Perfect Exclusive (auto-bypasses ReplayGain!), and 3-tier Subtitle Fonts.
 
 use crate::app_shell::PlayerShell;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use crate::components::button::secondary_button;
-use crate::components::pill_group::pill_group;
-use crate::components::switch::toggle_switch;
-use crate::settings::{
-    settings_group, settings_row, settings_row_with_hint, settings_row_with_hint_dim,
-};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use crate::settings::settings_row;
+use crate::settings::{settings_group, settings_pill_row, settings_toggle_row};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+
+const AUDIO_DEVICES: &[(&str, &str)] = &[
+    ("auto", "系统默认"),
+    ("avr-earc", "HDMI 功放"),
+    ("usb-dac", "USB DAC"),
+    ("headphone", "耳机"),
+];
+
+const SUB_FONT_PRESETS: &[(&str, &str)] = &[
+    ("default", "系统"),
+    ("hei", "黑体"),
+    ("kai", "楷体"),
+    ("song", "宋体"),
+    ("mono", "等宽"),
+];
 
 pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyElement {
     let av = &shell.ctrl.settings.av;
@@ -16,43 +30,38 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
     let tokens = shell.ctrl.tokens();
     let exclusive = av.exclusive_bit_perfect;
 
-    let mut hdr_rows = vec![settings_row(
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "macos")),
+        allow(unused_mut)
+    )]
+    let mut hdr_rows = vec![settings_pill_row(
+        "set-hdr-dim-seg",
         i18n.tr("set_hdr_dim"),
-        false,
-        pill_group(
-            "set-hdr-dim-seg",
-            &[(true, "柔和压暗"), (false, "标准亮度")],
-            av.hdr_ui_dim_120nit,
-            tokens,
-            cx.listener(|this, &dim, _, cx| {
-                this.ctrl.settings.av.hdr_ui_dim_120nit = dim;
-                this.ctrl.apply_engine_smart_policy();
-                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                cx.notify();
-            }),
-        ),
+        None,
+        &[(true, "柔和压暗"), (false, "标准亮度")],
+        av.hdr_ui_dim_120nit,
         tokens,
+        cx,
+        |this, dim| {
+            this.ctrl.settings.av.hdr_ui_dim_120nit = dim;
+            this.ctrl.apply_engine_smart_policy();
+        },
     )];
 
     #[cfg(target_os = "windows")]
-    hdr_rows.push(settings_row_with_hint(
+    hdr_rows.push(settings_toggle_row(
+        "set-sdr-gamma-fix",
         i18n.tr("set_sdr_gamma_fix"),
-        i18n.tr("set_sdr_gamma_fix_hint"),
-        toggle_switch(
-            "set-sdr-gamma-fix",
-            av.sdr_gamma_fix_on_hdr,
-            false,
-            tokens,
-            cx.listener(|this, _, _, cx| {
-                this.ctrl.settings.av.sdr_gamma_fix_on_hdr =
-                    !this.ctrl.settings.av.sdr_gamma_fix_on_hdr;
-                this.ctrl.refresh_display_hdr_state();
-                this.ctrl.apply_engine_smart_policy();
-                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                cx.notify();
-            }),
-        ),
+        Some(i18n.tr("set_sdr_gamma_fix_hint")),
+        av.sdr_gamma_fix_on_hdr,
+        false,
         tokens,
+        cx,
+        |this| {
+            this.ctrl.settings.av.sdr_gamma_fix_on_hdr ^= true;
+            this.ctrl.refresh_display_hdr_state();
+            this.ctrl.apply_engine_smart_policy();
+        },
     ));
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -79,105 +88,78 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
         ));
     }
 
-    let dev_idx: u8 = match av.audio_device.as_str() {
-        "avr-earc" => 1,
-        "usb-dac" => 2,
-        "headphone" => 3,
-        _ => 0,
-    };
-    let font_idx: u8 = match av.subtitle_font_preset.as_str() {
-        "hei" => 1,
-        "kai" => 2,
-        "song" => 3,
-        "mono" => 4,
-        _ => 0,
-    };
+    let dev_idx = AUDIO_DEVICES
+        .iter()
+        .position(|(k, _)| *k == av.audio_device.as_str())
+        .unwrap_or(0) as u8;
+    let font_idx = SUB_FONT_PRESETS
+        .iter()
+        .position(|(k, _)| *k == av.subtitle_font_preset.as_str())
+        .unwrap_or(0) as u8;
 
     let audio_group = settings_group(
         i18n.tr("set_grp_audio"),
         vec![
-            settings_row(
+            settings_pill_row(
+                "set-audio-dev-seg",
                 i18n.tr("set_audio_dev"),
-                false,
-                pill_group(
-                    "set-audio-dev-seg",
-                    &[
-                        (0u8, "系统默认"),
-                        (1, "HDMI 功放"),
-                        (2, "USB DAC"),
-                        (3, "耳机"),
-                    ],
-                    dev_idx,
-                    tokens,
-                    cx.listener(|this, &idx, _, cx| {
-                        this.ctrl.settings.av.audio_device = match idx {
-                            1 => "avr-earc",
-                            2 => "usb-dac",
-                            3 => "headphone",
-                            _ => "auto",
-                        }
+                None,
+                &[
+                    (0u8, AUDIO_DEVICES[0].1),
+                    (1, AUDIO_DEVICES[1].1),
+                    (2, AUDIO_DEVICES[2].1),
+                    (3, AUDIO_DEVICES[3].1),
+                ],
+                dev_idx,
+                tokens,
+                cx,
+                |this, idx| {
+                    this.ctrl.settings.av.audio_device = AUDIO_DEVICES
+                        .get(usize::from(idx))
+                        .map_or("auto", |(k, _)| *k)
                         .into();
-                        this.ctrl.apply_engine_smart_policy();
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
-                tokens,
+                    this.ctrl.apply_engine_smart_policy();
+                },
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-hdmi-pass",
                 i18n.tr("set_hdmi_pass"),
-                i18n.tr("set_hdmi_pass_hint"),
-                toggle_switch(
-                    "set-hdmi-pass",
-                    av.hdmi_passthrough,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.av.hdmi_passthrough =
-                            !this.ctrl.settings.av.hdmi_passthrough;
-                        this.ctrl.apply_engine_smart_policy();
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_hdmi_pass_hint")),
+                av.hdmi_passthrough,
+                false,
                 tokens,
+                cx,
+                |this| {
+                    this.ctrl.settings.av.hdmi_passthrough ^= true;
+                    this.ctrl.apply_engine_smart_policy();
+                },
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-bit-perfect",
                 i18n.tr("set_bit_perfect"),
-                i18n.tr("set_bit_perfect_hint"),
-                toggle_switch(
-                    "set-bit-perfect",
-                    exclusive,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.av.exclusive_bit_perfect =
-                            !this.ctrl.settings.av.exclusive_bit_perfect;
-                        this.ctrl.apply_engine_smart_policy();
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_bit_perfect_hint")),
+                exclusive,
+                false,
                 tokens,
+                cx,
+                |this| {
+                    this.ctrl.settings.av.exclusive_bit_perfect ^= true;
+                    this.ctrl.apply_engine_smart_policy();
+                },
             ),
             // Anti-double-dimming: when Bit-Perfect Exclusive is ON, ReplayGain is auto-bypassed & dimmed cleanly
-            settings_row_with_hint_dim(
+            settings_toggle_row(
+                "set-replaygain",
                 i18n.tr("set_replaygain"),
-                i18n.tr("set_replaygain_hint"),
+                Some(i18n.tr("set_replaygain_hint")),
+                av.replay_gain && !exclusive,
                 exclusive,
-                toggle_switch(
-                    "set-replaygain",
-                    av.replay_gain && !exclusive,
-                    exclusive,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.av.replay_gain = !this.ctrl.settings.av.replay_gain;
-                        this.ctrl.apply_engine_smart_policy();
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
                 tokens,
+                cx,
+                |this| {
+                    this.ctrl.settings.av.replay_gain ^= true;
+                    this.ctrl.apply_engine_smart_policy();
+                },
             ),
         ],
         tokens,
@@ -186,96 +168,67 @@ pub fn render_tab_av(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyE
     let sub_smart_group = settings_group(
         i18n.tr("set_grp_sub"),
         vec![
-            settings_row(
+            settings_pill_row(
+                "set-sub-font-seg",
                 i18n.tr("set_sub_font"),
-                false,
-                pill_group(
-                    "set-sub-font-seg",
-                    &[(0u8, "系统"), (1, "黑体"), (2, "楷体"), (3, "宋体"), (4, "等宽")],
-                    font_idx,
-                    tokens,
-                    cx.listener(|this, &idx, _, cx| {
-                        this.ctrl.settings.av.subtitle_font_preset = match idx {
-                            1 => "hei",
-                            2 => "kai",
-                            3 => "song",
-                            4 => "mono",
-                            _ => "default",
-                        }
+                None,
+                &[
+                    (0u8, SUB_FONT_PRESETS[0].1),
+                    (1, SUB_FONT_PRESETS[1].1),
+                    (2, SUB_FONT_PRESETS[2].1),
+                    (3, SUB_FONT_PRESETS[3].1),
+                    (4, SUB_FONT_PRESETS[4].1),
+                ],
+                font_idx,
+                tokens,
+                cx,
+                |this, idx| {
+                    this.ctrl.settings.av.subtitle_font_preset = SUB_FONT_PRESETS
+                        .get(usize::from(idx))
+                        .map_or("default", |(k, _)| *k)
                         .into();
-                        this.ctrl.apply_engine_smart_policy();
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
-                tokens,
+                    this.ctrl.apply_engine_smart_policy();
+                },
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-sandbox-fonts",
                 i18n.tr("set_sandbox_fonts"),
-                i18n.tr("set_sandbox_fonts_hint"),
-                toggle_switch(
-                    "set-sandbox-fonts",
-                    av.auto_load_sibling_fonts,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.av.auto_load_sibling_fonts =
-                            !this.ctrl.settings.av.auto_load_sibling_fonts;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
-                tokens,
-            ),
-            settings_row(
-                i18n.tr("set_ass_policy"),
+                Some(i18n.tr("set_sandbox_fonts_hint")),
+                av.auto_load_sibling_fonts,
                 false,
-                pill_group(
-                    "set-ass-policy",
-                    &[(false, "保留特效"), (true, "统一字体")],
-                    av.ass_override_default,
-                    tokens,
-                    cx.listener(|this, &ov, _, cx| {
-                        this.ctrl.settings.av.ass_override_default = ov;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
                 tokens,
+                cx,
+                |this| this.ctrl.settings.av.auto_load_sibling_fonts ^= true,
             ),
-            settings_row_with_hint(
+            settings_pill_row(
+                "set-ass-policy",
+                i18n.tr("set_ass_policy"),
+                None,
+                &[(false, "保留特效"), (true, "统一字体")],
+                av.ass_override_default,
+                tokens,
+                cx,
+                |this, ov| this.ctrl.settings.av.ass_override_default = ov,
+            ),
+            settings_toggle_row(
+                "set-smart-auto",
                 i18n.tr("set_smart_auto"),
-                i18n.tr("set_smart_auto_hint"),
-                toggle_switch(
-                    "set-smart-auto",
-                    av.smart_auto_adapt,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.av.smart_auto_adapt =
-                            !this.ctrl.settings.av.smart_auto_adapt;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_smart_auto_hint")),
+                av.smart_auto_adapt,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.av.smart_auto_adapt ^= true,
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-gyro",
                 i18n.tr("set_gyro"),
-                i18n.tr("set_gyro_hint"),
-                toggle_switch(
-                    "set-gyro",
-                    av.gyro_stabilization,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.av.gyro_stabilization =
-                            !this.ctrl.settings.av.gyro_stabilization;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_gyro_hint")),
+                av.gyro_stabilization,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.av.gyro_stabilization ^= true,
             ),
         ],
         tokens,

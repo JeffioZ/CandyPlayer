@@ -1,11 +1,11 @@
-//! Thread-safe `MpvPlaybackEngine` lifecycle, `--wid` attachment, and automatic `MockPlaybackEngine` fallback.
+//! Thread-safe `MpvPlaybackEngine` lifecycle, `--wid` attachment, diffed policy updates, and `MockPlaybackEngine` fallback.
 
 use crate::backend::{EngineTelemetry, MockPlaybackEngine, PlaybackEngine, RemoteStreamOptions};
 use crate::bluray::resolve_media_open_target;
-use crate::mpv::event_pump::drain_events_and_read_telemetry;
-use crate::mpv::ffi::{MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MpvApi, mpv_handle, to_cstring};
-#[cfg(not(target_os = "macos"))]
-use crate::mpv::ffi::MPV_FORMAT_INT64;
+use crate::mpv::event_pump::{TelemetryCache, drain_events_and_read_telemetry};
+use crate::mpv::ffi::{
+    MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MpvApi, mpv_handle, to_cstring,
+};
 #[cfg(target_os = "macos")]
 use crate::mpv::macos_gl::MacosGlRenderHost;
 use crate::mpv::render::{base_gpu_next_init_options, load_geek_engine_conf};
@@ -13,7 +13,8 @@ use crate::smart_policy::EnginePolicyPlan;
 use anyhow::{Context, Result};
 use candy_core::subtitle::font_stack::find_sandbox_fonts_dir;
 use parking_lot::Mutex;
-use std::ffi::{CString, c_char, c_double, c_int, c_void};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
@@ -30,6 +31,8 @@ pub struct MpvPlaybackEngine {
     #[cfg(target_os = "macos")]
     use_libmpv_vo: bool,
     handle: Mutex<RawHandlePtr>,
+    telemetry_cache: Mutex<TelemetryCache>,
+    applied_policy: Mutex<HashMap<String, String>>,
 }
 
 impl MpvPlaybackEngine {
@@ -39,7 +42,6 @@ impl MpvPlaybackEngine {
         if raw.is_null() {
             anyhow::bail!("mpv_create returned null");
         }
-        // RAII guard ensures `raw` is destroyed on any early `?` error before `MpvPlaybackEngine` takes ownership.
         struct HandleGuard<'a> {
             api: &'a MpvApi,
             raw: *mut mpv_handle,
@@ -79,13 +81,16 @@ impl MpvPlaybackEngine {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        let need_wid_option = !use_libmpv_vo;
         #[cfg(not(target_os = "macos"))]
-        if let Some(mut wid) = raw_wid {
-            let ck = to_cstring("wid")?;
+        let need_wid_option = true;
+
+        if need_wid_option && let Some(mut wid) = raw_wid {
             let rc = unsafe {
                 (api.set_option)(
                     guard.raw,
-                    ck.as_ptr(),
+                    c"wid".as_ptr(),
                     MPV_FORMAT_INT64,
                     (&mut wid as *mut i64).cast::<c_void>(),
                 )
@@ -93,11 +98,8 @@ impl MpvPlaybackEngine {
             api.check_err(rc, "set_option(wid)")?;
         }
 
-        // Use "warn" level to avoid flooding the mpv event queue with hundreds of verbose log events per second.
-        if let Ok(lvl) = to_cstring("warn") {
-            unsafe {
-                let _ = (api.request_log_messages)(guard.raw, lvl.as_ptr());
-            }
+        unsafe {
+            let _ = (api.request_log_messages)(guard.raw, c"warn".as_ptr());
         }
 
         let rc = unsafe { (api.initialize)(guard.raw) };
@@ -121,7 +123,22 @@ impl MpvPlaybackEngine {
             #[cfg(target_os = "macos")]
             use_libmpv_vo,
             handle: Mutex::new(RawHandlePtr(owned_raw)),
+            telemetry_cache: Mutex::new(TelemetryCache::default()),
+            applied_policy: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn set_prop_typed<T>(&self, name: &CStr, fmt: c_int, mut val: T, op: &str) -> Result<()> {
+        let guard = self.handle.lock();
+        let rc = unsafe {
+            (self.api.set_property)(
+                guard.0,
+                name.as_ptr(),
+                fmt,
+                (&mut val as *mut T).cast::<c_void>(),
+            )
+        };
+        self.api.check_err(rc, op)
     }
 
     fn run_cmd(&self, args: &[&str]) -> Result<()> {
@@ -156,7 +173,11 @@ impl PlaybackEngine for MpvPlaybackEngine {
     fn backend_name(&self) -> &'static str {
         #[cfg(target_os = "macos")]
         {
-            "libmpv (OpenGL CAOpenGLLayer / VideoToolbox)"
+            if self.use_libmpv_vo {
+                "libmpv (OpenGL CAOpenGLLayer / VideoToolbox)"
+            } else {
+                "libmpv (custom vo override)"
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -170,10 +191,7 @@ impl PlaybackEngine for MpvPlaybackEngine {
 
     fn attach_window_handle(&self, raw_wid: i64) -> Result<()> {
         #[cfg(target_os = "macos")]
-        {
-            if !self.use_libmpv_vo {
-                return Ok(());
-            }
+        if self.use_libmpv_vo {
             let mut gl_slot = self.macos_gl.lock();
             if let Some(gl) = gl_slot.as_ref() {
                 gl.attach_view(raw_wid);
@@ -186,39 +204,30 @@ impl PlaybackEngine for MpvPlaybackEngine {
                 };
                 *gl_slot = Some(gl);
             }
-            Ok(())
+            return Ok(());
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let mut wid = raw_wid;
-            let ck = to_cstring("wid")?;
-            let guard = self.handle.lock();
-            let rc = unsafe {
-                (self.api.set_property)(
-                    guard.0,
-                    ck.as_ptr(),
-                    MPV_FORMAT_INT64,
-                    (&mut wid as *mut i64).cast::<c_void>(),
-                )
-            };
-            self.api.check_err(rc, "set_property(wid)")
-        }
+        self.set_prop_typed(c"wid", MPV_FORMAT_INT64, raw_wid, "set_property(wid)")
     }
 
     fn load_media(&self, path: &Path, start_sec: f64) -> Result<()> {
-        // Mount sibling `Fonts/` directory in-memory for this session without polluting OS fonts
         let fonts_dir = find_sandbox_fonts_dir(path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let _ = self.set_property_str("sub-fonts-dir", &fonts_dir);
+        if let Err(e) = self.set_property_str("sub-fonts-dir", &fonts_dir) {
+            tracing::debug!("sub-fonts-dir skipped: {e}");
+        }
 
         let target = resolve_media_open_target(path);
         let _ = self.set_property_str("http-header-fields", "");
-        if start_sec.is_finite() && start_sec > 0.5 {
-            let _ = self.set_property_str("start", &format!("+{start_sec:.2}"));
+        let start_val = if start_sec.is_finite() && start_sec > 0.5 {
+            format!("+{start_sec:.2}")
         } else {
-            let _ = self.set_property_str("start", "none");
+            "none".into()
+        };
+        if let Err(e) = self.set_property_str("start", &start_val) {
+            tracing::debug!("start property skipped: {e}");
         }
+        self.telemetry_cache.lock().invalidate();
         self.run_cmd(&["loadfile", &target, "replace"])?;
         self.set_paused(false)
     }
@@ -229,64 +238,62 @@ impl PlaybackEngine for MpvPlaybackEngine {
         start_sec: f64,
         options: &RemoteStreamOptions,
     ) -> Result<()> {
-        let _ = self.set_property_str("sub-fonts-dir", "");
-        let _ = self.set_property_str("cache", "yes");
-        let _ = self.set_property_str(
-            "demuxer-max-bytes",
-            &options.demuxer_max_bytes.to_string(),
-        );
-        let _ = self.set_property_str(
-            "demuxer-max-back-bytes",
-            &options.demuxer_max_back_bytes.to_string(),
-        );
-        let _ = self.set_property_str("cache-secs", &options.cache_secs.to_string());
+        for (k, v) in [
+            ("sub-fonts-dir", String::new()),
+            ("cache", "yes".into()),
+            ("demuxer-max-bytes", options.demuxer_max_bytes.to_string()),
+            (
+                "demuxer-max-back-bytes",
+                options.demuxer_max_back_bytes.to_string(),
+            ),
+            ("cache-secs", options.cache_secs.to_string()),
+        ] {
+            if let Err(e) = self.set_property_str(k, &v) {
+                tracing::debug!("remote option {k} skipped: {e}");
+            }
+        }
 
         let sanitized_headers: Vec<String> = options
             .headers
             .iter()
             .filter_map(|(k, v)| {
                 if k.is_empty()
-                    || k.bytes().any(|b| b <= 0x1F || b == 0x7F || b == b':')
+                    || k.bytes().any(|b| b <= 0x20 || b == 0x7F || b == b':')
                     || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
                 {
                     return None;
                 }
                 let entry = format!("{k}: {v}");
-                // Use mpv `%len%` quoting so commas inside header values never split the list
                 Some(format!("%{}%{entry}", entry.len()))
             })
             .collect();
-        if sanitized_headers.is_empty() {
-            let _ = self.set_property_str("http-header-fields", "");
-        } else {
-            let _ = self.set_property_str("http-header-fields", &sanitized_headers.join(","));
+        let hdr_val = sanitized_headers.join(",");
+        if let Err(e) = self.set_property_str("http-header-fields", &hdr_val) {
+            tracing::debug!("http-header-fields skipped: {e}");
         }
 
-        if start_sec.is_finite() && start_sec > 0.5 {
-            let _ = self.set_property_str("start", &format!("+{start_sec:.2}"));
+        let start_val = if start_sec.is_finite() && start_sec > 0.5 {
+            format!("+{start_sec:.2}")
         } else {
-            let _ = self.set_property_str("start", "none");
-        }
+            "none".into()
+        };
+        let _ = self.set_property_str("start", &start_val);
+        self.telemetry_cache.lock().invalidate();
         self.run_cmd(&["loadfile", uri, "replace"])?;
         self.set_paused(false)
     }
 
     fn set_paused(&self, paused: bool) -> Result<()> {
-        let ck = to_cstring("pause")?;
-        let mut flag: c_int = i32::from(paused);
-        let guard = self.handle.lock();
-        let rc = unsafe {
-            (self.api.set_property)(
-                guard.0,
-                ck.as_ptr(),
-                MPV_FORMAT_FLAG,
-                (&mut flag as *mut c_int).cast::<c_void>(),
-            )
-        };
-        self.api.check_err(rc, "set_property(pause)")
+        self.set_prop_typed(
+            c"pause",
+            MPV_FORMAT_FLAG,
+            c_int::from(paused),
+            "set_property(pause)",
+        )
     }
 
     fn stop(&self) -> Result<()> {
+        self.telemetry_cache.lock().invalidate();
         self.run_cmd(&["stop"])
     }
 
@@ -294,8 +301,7 @@ impl PlaybackEngine for MpvPlaybackEngine {
         if !sec.is_finite() {
             return Ok(());
         }
-        let clamped = sec.max(0.0);
-        self.run_cmd(&["seek", &format!("{clamped:.3}"), "absolute+exact"])
+        self.run_cmd(&["seek", &format!("{:.3}", sec.max(0.0)), "absolute+exact"])
     }
 
     fn seek_relative(&self, delta_sec: f64) -> Result<()> {
@@ -314,64 +320,41 @@ impl PlaybackEngine for MpvPlaybackEngine {
     }
 
     fn set_volume(&self, volume_percent: u16) -> Result<()> {
-        let ck = to_cstring("volume")?;
-        let mut val: c_double = f64::from(volume_percent.min(500));
-        let guard = self.handle.lock();
-        let rc = unsafe {
-            (self.api.set_property)(
-                guard.0,
-                ck.as_ptr(),
-                MPV_FORMAT_DOUBLE,
-                (&mut val as *mut c_double).cast::<c_void>(),
-            )
-        };
-        self.api.check_err(rc, "set_property(volume)")
+        let val: c_double = f64::from(volume_percent.min(500));
+        self.set_prop_typed(c"volume", MPV_FORMAT_DOUBLE, val, "set_property(volume)")
     }
 
     fn set_muted(&self, muted: bool) -> Result<()> {
-        let ck = to_cstring("mute")?;
-        let mut flag: c_int = i32::from(muted);
-        let guard = self.handle.lock();
-        let rc = unsafe {
-            (self.api.set_property)(
-                guard.0,
-                ck.as_ptr(),
-                MPV_FORMAT_FLAG,
-                (&mut flag as *mut c_int).cast::<c_void>(),
-            )
-        };
-        self.api.check_err(rc, "set_property(mute)")
+        self.set_prop_typed(
+            c"mute",
+            MPV_FORMAT_FLAG,
+            c_int::from(muted),
+            "set_property(mute)",
+        )
     }
 
     fn set_speed(&self, speed: f64) -> Result<()> {
-        let ck = to_cstring("speed")?;
-        let mut val: c_double = if speed.is_finite() {
+        let val: c_double = if speed.is_finite() {
             speed.clamp(0.25, 4.0)
         } else {
             1.0
         };
-        let guard = self.handle.lock();
-        let rc = unsafe {
-            (self.api.set_property)(
-                guard.0,
-                ck.as_ptr(),
-                MPV_FORMAT_DOUBLE,
-                (&mut val as *mut c_double).cast::<c_void>(),
-            )
-        };
-        self.api.check_err(rc, "set_property(speed)")
+        self.set_prop_typed(c"speed", MPV_FORMAT_DOUBLE, val, "set_property(speed)")
     }
 
     fn select_audio_track(&self, track_id: i64) -> Result<()> {
+        self.telemetry_cache.lock().invalidate();
         self.set_property_str("aid", &track_id.to_string())
     }
 
     fn add_external_audio(&self, path: &Path) -> Result<()> {
+        self.telemetry_cache.lock().invalidate();
         let p = path.to_string_lossy();
         self.run_cmd(&["audio-add", &p, "select"])
     }
 
     fn select_subtitles(&self, primary: Option<i64>, secondary: Option<i64>) -> Result<()> {
+        self.telemetry_cache.lock().invalidate();
         let sid = primary
             .map(|id| id.to_string())
             .unwrap_or_else(|| "no".into());
@@ -383,14 +366,25 @@ impl PlaybackEngine for MpvPlaybackEngine {
     }
 
     fn add_external_subtitle(&self, path: &Path) -> Result<()> {
+        self.telemetry_cache.lock().invalidate();
         let p = path.to_string_lossy();
         self.run_cmd(&["sub-add", &p, "select"])
     }
 
+    /// Diffed policy application: sends only changed properties to prevent redundant VO/AO reinit & glitches.
     fn apply_policy(&self, plan: &EnginePolicyPlan) -> Result<()> {
+        let mut applied = self.applied_policy.lock();
         for (k, v) in &plan.mpv_properties {
-            if let Err(err) = self.set_property_str(k, v) {
-                tracing::warn!("mpv apply_policy skipped {k}={v}: {err}");
+            if applied.get(k).is_some_and(|prev| prev == v) {
+                continue;
+            }
+            match self.set_property_str(k, v) {
+                Ok(()) => {
+                    applied.insert(k.clone(), v.clone());
+                }
+                Err(err) => {
+                    tracing::warn!("mpv apply_policy skipped {k}={v}: {err}");
+                }
             }
         }
         Ok(())
@@ -418,7 +412,8 @@ impl PlaybackEngine for MpvPlaybackEngine {
 
     fn poll_telemetry(&self) -> EngineTelemetry {
         let guard = self.handle.lock();
-        unsafe { drain_events_and_read_telemetry(&self.api, guard.0) }
+        let mut cache = self.telemetry_cache.lock();
+        unsafe { drain_events_and_read_telemetry(&self.api, guard.0, &mut cache) }
     }
 }
 

@@ -1,9 +1,9 @@
-//! On-demand lazy dynamic FFI (`libloading`) for `libmediainfo` (`MediaInfoA_*`) with pure-Rust fallback report.
+//! On-demand lazy dynamic FFI (`libloading`) for `libmediainfo` (UTF-16 `MediaInfo_*` on Windows, `MediaInfoA_*` on Unix)
+//! with pure-Rust fallback report.
 
 use candy_core::audio_meta::tags::read_audio_metadata;
 use libloading::Library;
 use std::env;
-use std::ffi::{CStr, CString, c_char, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -13,14 +13,10 @@ static MEDIAINFO_LIB: OnceLock<Option<Library>> = OnceLock::new();
 fn load_mediainfo_lib() -> Option<&'static Library> {
     MEDIAINFO_LIB
         .get_or_init(|| {
-            let candidates: &[&str] = if cfg!(target_os = "windows") {
+            let rel_names: &[&str] = if cfg!(target_os = "windows") {
                 &["MediaInfo.dll", "libmediainfo-0.dll"]
             } else if cfg!(target_os = "macos") {
-                &[
-                    "libmediainfo.0.dylib",
-                    "libmediainfo.dylib",
-                    "/opt/homebrew/lib/libmediainfo.dylib",
-                ]
+                &["libmediainfo.0.dylib", "libmediainfo.dylib"]
             } else {
                 &["libmediainfo.so.0", "libmediainfo.so"]
             };
@@ -29,12 +25,17 @@ fn load_mediainfo_lib() -> Option<&'static Library> {
             if let Ok(exe) = env::current_exe()
                 && let Some(dir) = exe.parent()
             {
-                for name in candidates {
+                for name in rel_names {
                     search.push(dir.join(name));
                 }
             }
-            for name in candidates {
+            for name in rel_names {
                 search.push(PathBuf::from(name));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                search.push(PathBuf::from("/opt/homebrew/lib/libmediainfo.dylib"));
+                search.push(PathBuf::from("/usr/local/lib/libmediainfo.dylib"));
             }
             search
                 .into_iter()
@@ -53,9 +54,54 @@ pub fn inspect_mediainfo_report(path: &Path) -> String {
     build_fallback_report(path)
 }
 
+#[cfg(target_os = "windows")]
 fn try_native_mediainfo(path: &Path) -> Option<String> {
-    let lib = load_mediainfo_lib()?;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
 
+    let lib = load_mediainfo_lib()?;
+    unsafe {
+        let mi_new: unsafe extern "system" fn() -> *mut c_void = *lib.get(b"MediaInfo_New\0").ok()?;
+        let mi_open: unsafe extern "system" fn(*mut c_void, *const u16) -> usize =
+            *lib.get(b"MediaInfo_Open\0").ok()?;
+        let mi_inform: unsafe extern "system" fn(*mut c_void, usize) -> *const u16 =
+            *lib.get(b"MediaInfo_Inform\0").ok()?;
+        let mi_close: unsafe extern "system" fn(*mut c_void) = *lib.get(b"MediaInfo_Close\0").ok()?;
+        let mi_delete: unsafe extern "system" fn(*mut c_void) =
+            *lib.get(b"MediaInfo_Delete\0").ok()?;
+
+        let handle = mi_new();
+        if handle.is_null() {
+            return None;
+        }
+        let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let opened = mi_open(handle, wide_path.as_ptr());
+        let out = if opened != 0 {
+            let ptr = mi_inform(handle, 0);
+            let res = if ptr.is_null() {
+                None
+            } else {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)))
+            };
+            mi_close(handle);
+            res
+        } else {
+            None
+        };
+        mi_delete(handle);
+        out
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn try_native_mediainfo(path: &Path) -> Option<String> {
+    use std::ffi::{CStr, CString, c_char, c_void};
+
+    let lib = load_mediainfo_lib()?;
     unsafe {
         let mi_new: unsafe extern "C" fn() -> *mut c_void = *lib.get(b"MediaInfoA_New\0").ok()?;
         let mi_open: unsafe extern "C" fn(*mut c_void, *const c_char) -> usize =
@@ -72,23 +118,22 @@ fn try_native_mediainfo(path: &Path) -> Option<String> {
         if handle.is_null() {
             return None;
         }
-        if let Some(opt_fn) = mi_option
-            && let (Ok(k), Ok(v)) = (CString::new("CharSet"), CString::new("UTF-8"))
-        {
-            let _ = opt_fn(handle, k.as_ptr(), v.as_ptr());
+        if let Some(opt_fn) = mi_option {
+            let _ = opt_fn(handle, c"CharSet".as_ptr(), c"UTF-8".as_ptr());
         }
         let out = CString::new(path.to_string_lossy().as_ref())
             .ok()
             .and_then(|c_path| {
-                let opened = mi_open(handle, c_path.as_ptr());
-                if opened != 0 {
+                if mi_open(handle, c_path.as_ptr()) != 0 {
                     let ptr = mi_inform(handle, 0);
-                    (!ptr.is_null()).then(|| CStr::from_ptr(ptr).to_string_lossy().into_owned())
+                    let res =
+                        (!ptr.is_null()).then(|| CStr::from_ptr(ptr).to_string_lossy().into_owned());
+                    mi_close(handle);
+                    res
                 } else {
                     None
                 }
             });
-        mi_close(handle);
         mi_delete(handle);
         out
     }

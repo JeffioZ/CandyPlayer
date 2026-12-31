@@ -4,15 +4,14 @@ use crate::app_shell::PlayerShell;
 use crate::components::motion::{elevated_popover_shadow, is_reduced_motion, motion_duration};
 use crate::components::spinner::{SpinnerSize, spinner_arc};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled, Window, div,
+    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Styled, div,
     ease_out_quint, px,
 };
 
-pub fn render_canvas_loader(shell: &mut PlayerShell, window: &mut Window) -> Option<AnyElement> {
+pub fn render_canvas_loader(shell: &mut PlayerShell) -> Option<AnyElement> {
     if shell.ctrl.snapshot.mini_audio_mode || !shell.ctrl.loading_latch.is_visible() {
         return None;
     }
-    window.request_animation_frame();
     let tokens = shell.ctrl.tokens();
     let label = if shell.ctrl.snapshot.loading_subtitle.is_empty() {
         shell.ctrl.i18n.tr("loading_default").to_string()

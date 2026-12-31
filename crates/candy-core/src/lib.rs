@@ -9,3 +9,4 @@ pub mod playlist;
 pub mod state;
 pub mod storage;
 pub mod subtitle;
+pub mod util;

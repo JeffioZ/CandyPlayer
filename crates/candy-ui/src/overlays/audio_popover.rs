@@ -15,7 +15,7 @@ use crate::controller::ActivePopover;
 use candy_core::state::{AudioScene, ChannelMode, MediaKind};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, rgba,
+    Styled, div, px, rgba,
 };
 
 pub fn render_audio_popover(
@@ -63,100 +63,23 @@ pub fn render_audio_popover(
                 let tid = trk.id;
                 let selected = ctrl.snapshot.active_audio_id.unwrap_or(1) == tid;
                 let is_ext = trk.is_external;
-                let row_id = SharedString::from(format!("aud-trk-row-{idx}"));
-                list = list.child(
-                    div()
-                        .id(row_id)
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(9.0))
-                        .border_1()
-                        .border_color(if selected {
-                            tokens.selected_row_border
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .bg(if selected {
-                            tokens.selected_row_bg
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .cursor_pointer()
-                        .hover(move |s| if selected { s } else { s.bg(tokens.control_fill) })
-                        .active(|s| s.bg(tokens.row_pressed))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.ctrl.snapshot.active_audio_id = Some(tid);
-                                let _ = this.ctrl.engine.select_audio_track(tid);
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(13.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(tokens.fg_primary)
-                                        .child(trk.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(11.0))
-                                        .text_color(tokens.fg_secondary)
-                                        .child(trk.meta_summary.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(5.0))
-                                .border_1()
-                                .border_color(if is_ext {
-                                    tokens.accent_hdr_border
-                                } else {
-                                    tokens.border_subtle
-                                })
-                                .bg(if is_ext {
-                                    tokens.accent_hdr_bg
-                                } else {
-                                    tokens.control_fill
-                                })
-                                .text_size(px(11.0))
-                                .text_color(if is_ext {
-                                    tokens.accent_hdr
-                                } else {
-                                    tokens.fg_secondary
-                                })
-                                .child(if is_ext {
-                                    ctrl.i18n.tr("badge_external")
-                                } else {
-                                    ctrl.i18n.tr("badge_embedded")
-                                }
-                                .to_string()),
-                        ),
-                );
+                let badge = ctrl
+                    .i18n
+                    .tr(if is_ext { "badge_external" } else { "badge_embedded" })
+                    .to_string();
+                list = list.child(crate::components::popover_row::selectable_track_row(
+                    format!("aud-trk-row-{idx}"),
+                    trk.title.clone(),
+                    Some(trk.meta_summary.clone()),
+                    Some((badge, is_ext)),
+                    selected,
+                    tokens,
+                    cx.listener(move |this, _, _, cx| {
+                        this.ctrl.snapshot.active_audio_id = Some(tid);
+                        let _ = this.ctrl.engine.select_audio_track(tid);
+                        cx.notify();
+                    }),
+                ));
             }
         }
 
@@ -396,21 +319,7 @@ pub fn render_audio_popover(
         88.0,
         ctrl.popover_sibling_switch,
         is_closing,
-        div()
-            .id("audio-popover")
-            .w(px(376.0))
-            .px(px(14.0))
-            .pt(px(12.0))
-            .pb(px(14.0))
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(tokens.border_glass)
-            .bg(tokens.l2_popover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
+        crate::components::popover_row::popover_card("audio-popover", 376.0, tokens)
             .child(pill_tabs_full(
                 "audio-pop-tabs",
                 &[

@@ -63,8 +63,10 @@ pub fn build_smart_policy(
     // 3. HDR / Dolby Vision passthrough vs SDR perceptual dynamic tone-mapping (`bt.2446a`)
     //    Plus optional flicker-free SDR Gamma 2.2 PQ output on Windows HDR desktops to bypass DWM piecewise-sRGB washout.
     let hdr_passthrough = caps.display_hdr_enabled && !force_sdr_map_override;
-    let sdr_pq_gamma_fix =
-        caps.display_hdr_enabled && !source_is_hdr && settings.av.sdr_gamma_fix_on_hdr;
+    let sdr_pq_gamma_fix = caps.display_hdr_enabled
+        && !force_sdr_map_override
+        && !source_is_hdr
+        && settings.av.sdr_gamma_fix_on_hdr;
     if sdr_pq_gamma_fix {
         let sdr_peak = caps
             .sdr_white_level_nits
@@ -75,6 +77,7 @@ pub fn build_smart_policy(
         props.push(("target-trc".into(), "pq".into()));
         props.push(("target-prim".into(), "bt.2020".into()));
         props.push(("target-peak".into(), sdr_peak.to_string()));
+        props.push(("hdr-compute-peak".into(), "auto".into()));
         props.push(("inverse-tone-mapping".into(), "no".into()));
         props.push(("tone-mapping".into(), "auto".into()));
         props.push(("gamut-mapping-mode".into(), "perceptual".into()));
@@ -83,6 +86,8 @@ pub fn build_smart_policy(
         props.push(("target-colorspace-hint-mode".into(), "source".into()));
         props.push(("target-trc".into(), "auto".into()));
         props.push(("target-prim".into(), "auto".into()));
+        props.push(("hdr-compute-peak".into(), "auto".into()));
+        props.push(("inverse-tone-mapping".into(), "no".into()));
         props.push(("tone-mapping".into(), "auto".into()));
         props.push(("gamut-mapping-mode".into(), "auto".into()));
         if let Some(nits) = caps.max_luminance_nits.filter(|&n| n >= 400) {
@@ -91,11 +96,6 @@ pub fn build_smart_policy(
             props.push(("target-peak".into(), "auto".into()));
         }
     } else {
-        // On a Windows HDR display (`display_hdr_enabled == true`), `d3d11-output-csp=auto`
-        // keeps the DXGI swapchain in PQ/BT.2020 when `target-colorspace-hint=no`, which skips
-        // HDR->SDR tone-mapping. Hinting the explicit SDR target (`target-colorspace-hint=yes` +
-        // `target-colorspace-hint-mode=target` + `srgb`/`bt.709`/`203`) switches the swapchain to
-        // `G22_P709` via `SetColorSpace1` and forces libplacebo to run `bt.2446a` tone-mapping.
         props.push((
             "target-colorspace-hint".into(),
             if caps.display_hdr_enabled { "yes" } else { "no" }.into(),
@@ -105,6 +105,7 @@ pub fn build_smart_policy(
         props.push(("target-prim".into(), "bt.709".into()));
         props.push(("target-peak".into(), "203".into()));
         props.push(("hdr-compute-peak".into(), "yes".into()));
+        props.push(("inverse-tone-mapping".into(), "no".into()));
         props.push(("tone-mapping".into(), "bt.2446a".into()));
         props.push(("gamut-mapping-mode".into(), "perceptual".into()));
     }
@@ -194,10 +195,12 @@ pub fn build_smart_policy(
         VideoMode::Original => {
             props.push(("deband".into(), "no".into()));
             props.push(("scale".into(), "bilinear".into()));
+            props.push(("cscale".into(), "bilinear".into()));
         }
         VideoMode::Cinema => {
             props.push(("deband".into(), "yes".into()));
             props.push(("scale".into(), "spline36".into()));
+            props.push(("cscale".into(), "spline36".into()));
         }
         VideoMode::Anime4K => {
             props.push(("deband".into(), "yes".into()));

@@ -274,16 +274,17 @@ pub fn update_taskbar_state(
             return;
         };
 
-        let buttons = cached.build_thumb_buttons(state, has_prev_next);
         let state_changed = cached.last_state != Some(state);
         let nav_changed = cached.last_has_prev_next != Some(has_prev_next);
 
         unsafe {
             if !cached.thumbbar_added {
+                let buttons = cached.build_thumb_buttons(state, has_prev_next);
                 if taskbar.ThumbBarAddButtons(hwnd, &buttons).is_ok() {
                     cached.thumbbar_added = true;
                 }
             } else if state_changed || nav_changed {
+                let buttons = cached.build_thumb_buttons(state, has_prev_next);
                 let _ = taskbar.ThumbBarUpdateButtons(hwnd, &buttons);
             }
 
@@ -330,7 +331,7 @@ fn make_thumb_button(
     flags: windows::Win32::UI::Shell::THUMBBUTTONFLAGS,
 ) -> THUMBBUTTON {
     let mut tip_buf = [0u16; 260];
-    for (dst, src) in tip_buf.iter_mut().zip(tooltip.encode_utf16()) {
+    for (dst, src) in tip_buf[..259].iter_mut().zip(tooltip.encode_utf16()) {
         *dst = src;
     }
     THUMBBUTTON {

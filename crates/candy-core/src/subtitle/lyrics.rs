@@ -1,7 +1,9 @@
-//! Universal normalized lyrics engine: LRC (bilingual merge), ELRC, TTML, YRC, QRC (zlib), SRT/VTT, ASS, and untimed text.
+//! Universal normalized lyrics engine: LRC (bilingual merge & `[offset:]`), ELRC, TTML, YRC, QRC (zlib), SRT/VTT, ASS, and untimed text.
 
 use crate::subtitle::encoding::decode_text_smart;
-use crate::subtitle::lyrics_ext::{parse_ass_dialogue, parse_srt_vtt, parse_ttml, parse_yrc};
+use crate::subtitle::lyrics_ext::{
+    parse_ass_dialogue, parse_flexible_time_ms, parse_srt_vtt, parse_ttml, parse_yrc,
+};
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,19 +36,38 @@ pub struct LyricDocument {
 }
 
 const LYRIC_EXT_PRIORITY: &[&str] = &[
-    "ttml", "elrc", "yrc", "qrc", "lrc", "ass", "srt", "vtt", "txt",
+    "ttml", "elrc", "yrc", "qrc", "krc", "trc", "lrc", "ass", "srt", "vtt", "txt",
 ];
 
 pub fn find_companion_lyric_file(audio_path: &Path) -> Option<PathBuf> {
     let parent = audio_path.parent()?;
     let stem = audio_path.file_stem()?.to_str()?;
-    for ext in LYRIC_EXT_PRIORITY {
-        let candidate = parent.join(format!("{stem}.{ext}"));
-        if candidate.is_file() {
-            return Some(candidate);
+    let mut best: Option<(usize, PathBuf)> = None;
+    if let Ok(entries) = fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(f_stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !f_stem.eq_ignore_ascii_case(stem) {
+                continue;
+            }
+            let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if let Some(rank) = LYRIC_EXT_PRIORITY
+                .iter()
+                .position(|c| c.eq_ignore_ascii_case(ext))
+                && best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank)
+            {
+                best = Some((rank, p));
+            }
         }
     }
-    None
+    best.map(|(_, p)| p)
 }
 
 const MAX_LYRIC_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -63,10 +84,14 @@ pub fn load_lyrics_from_file(path: &Path) -> Option<LyricDocument> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if (ext == "qrc" || ext == "krc")
-        && let Some(decompressed) = try_decompress_zlib_payload(&raw)
-    {
-        return Some(parse_lyrics_str(&decompressed, &ext));
+    if ext == "qrc" || ext == "krc" {
+        if let Some(decompressed) = try_decompress_zlib_payload(&raw) {
+            return Some(parse_lyrics_str(&decompressed, &ext));
+        }
+        // Reject raw binary/encrypted KRC/QRC payloads instead of showing mojibake garbage.
+        if raw.iter().take(256).any(|&b| b == 0) {
+            return None;
+        }
     }
     let text = decode_text_smart(&raw);
     Some(parse_lyrics_str(&text, &ext))
@@ -106,7 +131,12 @@ pub fn parse_lyrics_str(raw: &str, format_hint: &str) -> LyricDocument {
             return doc;
         }
     }
-    if hint == "ass" || hint == "ssa" || trimmed.contains("Dialogue:") {
+    if hint == "ass"
+        || hint == "ssa"
+        || trimmed
+            .lines()
+            .any(|l| l.trim_start().get(..9).is_some_and(|p| p.eq_ignore_ascii_case("dialogue:")))
+    {
         let doc = parse_ass_dialogue(trimmed);
         if !doc.lines.is_empty() {
             return doc;
@@ -118,7 +148,6 @@ pub fn parse_lyrics_str(raw: &str, format_hint: &str) -> LyricDocument {
         return lrc_doc;
     }
 
-    // Graceful untimed plain-text fallback (never guess fake timestamps by line index!)
     let lines = trimmed
         .lines()
         .map(str::trim)
@@ -145,19 +174,48 @@ impl LyricDocument {
             return None;
         }
         let idx = self.lines.partition_point(|l| l.start_ms <= position_ms);
-        idx.checked_sub(1)
+        let active = idx.checked_sub(1)?;
+        // Respect explicit instrumental-break clear markers (`end_ms`) when next line hasn't started yet.
+        if let Some(end_ms) = self.lines[active].end_ms
+            && position_ms >= end_ms
+            && self.lines.get(active + 1).is_some_and(|next| next.start_ms > end_ms)
+        {
+            return None;
+        }
+        Some(active)
+    }
+}
+
+#[inline]
+fn apply_offset_ms(ms: u64, offset_ms: i64) -> u64 {
+    if offset_ms >= 0 {
+        ms.saturating_add(offset_ms as u64)
+    } else {
+        ms.saturating_sub(offset_ms.unsigned_abs())
     }
 }
 
 fn parse_lrc_or_elrc(text: &str) -> LyricDocument {
     let mut map: BTreeMap<u64, LyricLine> = BTreeMap::new();
+    let mut clear_markers: Vec<u64> = Vec::new();
     let mut has_word_sync = false;
     let mut has_bilingual = false;
+    let mut global_offset_ms: i64 = 0;
 
     for raw_line in text.lines().map(str::trim) {
         if !raw_line.starts_with('[') {
             continue;
         }
+        // Parse `[offset:+/-ms]` LRC header tag (positive shifts timestamps earlier per spec, or apply as signed offset).
+        if let Some(inner) = raw_line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+            && let Some((k, v)) = inner.split_once(':')
+            && k.trim().eq_ignore_ascii_case("offset")
+            && let Ok(off) = v.trim().parse::<i64>()
+        {
+            global_offset_ms = off.clamp(-60_000, 60_000);
+            continue;
+        }
+
         let mut rest = raw_line;
         let mut stamps = Vec::new();
         while let Some(after_open) = rest.strip_prefix('[') {
@@ -165,8 +223,10 @@ fn parse_lrc_or_elrc(text: &str) -> LyricDocument {
                 break;
             };
             let tag = &after_open[..close_idx];
-            if let Some(ms) = parse_mm_ss_ms(tag) {
-                stamps.push(ms);
+            if tag.contains(':')
+                && let Some(ms) = parse_flexible_time_ms(tag)
+            {
+                stamps.push(apply_offset_ms(ms, -global_offset_ms));
                 rest = &after_open[close_idx + 1..];
             } else {
                 break;
@@ -177,14 +237,29 @@ fn parse_lrc_or_elrc(text: &str) -> LyricDocument {
         }
         let body = rest.trim();
         if body.is_empty() {
+            clear_markers.extend(stamps);
             continue;
         }
-        let (clean_text, words) = parse_elrc_words(body, stamps[0]);
-        if !words.is_empty() {
+        let (clean_text, base_words) = parse_elrc_words(body, stamps[0], -global_offset_ms);
+        if !base_words.is_empty() {
             has_word_sync = true;
         }
 
+        let first_stamp = stamps[0];
         for ms in stamps {
+            let shifted_words = if base_words.is_empty() || ms == first_stamp {
+                base_words.clone()
+            } else {
+                let delta = ms as i128 - first_stamp as i128;
+                base_words
+                    .iter()
+                    .map(|w| LyricWordSpan {
+                        start_ms: (w.start_ms as i128 + delta).max(0) as u64,
+                        duration_ms: w.duration_ms,
+                        text: w.text.clone(),
+                    })
+                    .collect()
+            };
             if let Some(existing) = map.get_mut(&ms) {
                 if existing.translation.is_none() && clean_text != existing.text {
                     existing.translation = Some(clean_text.clone());
@@ -198,17 +273,24 @@ fn parse_lrc_or_elrc(text: &str) -> LyricDocument {
                         end_ms: None,
                         text: clean_text.clone(),
                         translation: None,
-                        words: words.clone(),
+                        words: shifted_words,
                     },
                 );
             }
         }
     }
 
+    clear_markers.sort_unstable();
     let mut lines: Vec<LyricLine> = map.into_values().collect();
     for i in 0..lines.len() {
+        let start = lines[i].start_ms;
+        let next_start = lines.get(i + 1).map(|n| n.start_ms);
+        let clear_after = clear_markers
+            .iter()
+            .copied()
+            .find(|&m| m > start && next_start.is_none_or(|ns| m < ns));
         if lines[i].end_ms.is_none() {
-            lines[i].end_ms = lines.get(i + 1).map(|n| n.start_ms);
+            lines[i].end_ms = clear_after.or(next_start);
         }
     }
     LyricDocument {
@@ -219,13 +301,15 @@ fn parse_lrc_or_elrc(text: &str) -> LyricDocument {
     }
 }
 
-fn parse_elrc_words(body: &str, line_start_ms: u64) -> (String, Vec<LyricWordSpan>) {
+fn parse_elrc_words(body: &str, line_start_ms: u64, offset_ms: i64) -> (String, Vec<LyricWordSpan>) {
     if !body.contains('<') || !body.contains('>') {
         return (body.to_string(), Vec::new());
     }
     let mut marks: Vec<(u64, String)> = Vec::new();
     let mut rem = body;
     let mut current_ts = line_start_ms;
+    let mut saw_elrc_tag = false;
+    let mut trailing_end_ts: Option<u64> = None;
 
     while let Some(open) = rem.find('<') {
         let prefix = &rem[..open];
@@ -239,22 +323,38 @@ fn parse_elrc_words(body: &str, line_start_ms: u64) -> (String, Vec<LyricWordSpa
         let after = &rem[open + 1..];
         if let Some(close) = after.find('>') {
             let tag = &after[..close];
-            if let Some(ts) = parse_mm_ss_ms(tag) {
-                current_ts = ts;
-                marks.push((current_ts, String::new()));
-                rem = &after[close + 1..];
+            if tag.contains(':')
+                && let Some(raw_ts) = parse_flexible_time_ms(tag)
+            {
+                current_ts = apply_offset_ms(raw_ts, offset_ms);
+                saw_elrc_tag = true;
+                let rest_after = &after[close + 1..];
+                if rest_after.is_empty() {
+                    trailing_end_ts = Some(current_ts);
+                } else {
+                    marks.push((current_ts, String::new()));
+                }
+                rem = rest_after;
                 continue;
             }
         }
-        break;
+        // Literal `<` not starting a valid `<mm:ss.xx>` tag: keep `<` and continue scanning.
+        if let Some(last) = marks.last_mut() {
+            last.1.push('<');
+        } else {
+            marks.push((current_ts, "<".to_string()));
+        }
+        rem = after;
     }
-    if !rem.is_empty()
-        && let Some(last) = marks.last_mut()
-    {
-        last.1.push_str(rem);
+    if !rem.is_empty() {
+        if let Some(last) = marks.last_mut() {
+            last.1.push_str(rem);
+        } else {
+            marks.push((current_ts, rem.to_string()));
+        }
     }
     marks.retain(|(_, w)| !w.is_empty());
-    if marks.len() < 2 {
+    if !saw_elrc_tag || marks.is_empty() {
         return (body.to_string(), Vec::new());
     }
 
@@ -264,6 +364,7 @@ fn parse_elrc_words(body: &str, line_start_ms: u64) -> (String, Vec<LyricWordSpa
         let next_ts = marks
             .get(i + 1)
             .map(|(t, _)| *t)
+            .or(trailing_end_ts)
             .unwrap_or_else(|| marks[i].0.saturating_add(350));
         spans.push(LyricWordSpan {
             start_ms: marks[i].0,
@@ -272,17 +373,6 @@ fn parse_elrc_words(body: &str, line_start_ms: u64) -> (String, Vec<LyricWordSpa
         });
     }
     (plain, spans)
-}
-
-fn parse_mm_ss_ms(tag: &str) -> Option<u64> {
-    let (m_str, sec_str) = tag.trim().split_once(':')?;
-    let mins: u64 = m_str.parse().ok()?;
-    let secs: f64 = sec_str.replace(',', ".").parse().ok()?;
-    if !secs.is_finite() || !(0.0..=1e12).contains(&secs) {
-        return None;
-    }
-    let min_ms = mins.checked_mul(60_000)?;
-    min_ms.checked_add((secs * 1000.0).round() as u64)
 }
 
 fn try_decompress_zlib_payload(raw: &[u8]) -> Option<String> {

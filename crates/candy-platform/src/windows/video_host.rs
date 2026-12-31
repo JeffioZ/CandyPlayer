@@ -41,19 +41,18 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect,
-    GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowRect, GWL_STYLE, HICON, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE,
-    LR_SHARED, LoadImageW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW,
-    SM_CMONITORS, SM_CXBORDER, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYBORDER, SW_HIDE,
-    SW_RESTORE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowLongPtrW,
-    SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_ENTERSIZEMOVE,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCLBUTTONDOWN,
-    WM_SETICON, WM_SIZE, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC, WS_BORDER,
-    WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_DLGFRAME, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowPlacement, GetWindowRect, GWL_STYLE,
+    HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed,
+    LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW,
+    RegisterClassW, SM_CMONITORS, SM_CXBORDER, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYBORDER,
+    SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
+    ShowWindow, WINDOWPLACEMENT, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_NCCALCSIZE,
+    WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC,
+    WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_DLGFRAME,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -382,7 +381,7 @@ impl DualLayerHdrHost {
                     (108.0 * scale).ceil() as i32
                 };
                 let rgn = CreateRectRgn(0, top_y, total_w, bot_y);
-                if SetWindowRgn(ui, Some(rgn), true) == 0 {
+                if !rgn.is_invalid() && SetWindowRgn(ui, Some(rgn), true) == 0 {
                     let _ = DeleteObject(rgn.into());
                 }
             } else if was_mini {
@@ -521,20 +520,106 @@ impl DualLayerHdrHost {
         }
     }
 
-    /// Return current outer window `(left, top)` in logical pixels (`dp`) when not maximized/minimized,
+    /// Return current client-area `(left, top)` in logical pixels (`dp`) when not maximized/minimized,
     /// matching GPUI `Bounds::new(point(px(x), px(y)), ...)` coordinates across all DPI scales.
     pub fn query_window_origin(&self) -> Option<(i32, i32)> {
         if self.is_zoomed_or_iconic() {
             return None;
         }
+        let (x, y, _, _) = self.query_window_geometry()?;
+        Some((x, y))
+    }
+
+    /// Return logical client `(x, y, width, height)` in GPUI display coordinates.
+    /// When maximized, returns the pre-maximize normal rect clamped to the current monitor's work area.
+    pub fn query_window_geometry(&self) -> Option<(i32, i32, u32, u32)> {
         let ui = HWND(self.ui_hwnd as *mut c_void);
-        let mut wr = RECT::default();
         unsafe {
-            GetWindowRect(ui, &mut wr).ok()?;
-            let scale = GetDpiForWindow(ui).max(96) as f32 / 96.0;
+            if IsIconic(ui).as_bool() {
+                return None;
+            }
+            let dpi = GetDpiForWindow(ui).max(96);
+            let scale = dpi as f32 / 96.0;
+
+            if !WORK_MAXIMIZED.load(Ordering::Acquire) && !IsZoomed(ui).as_bool() {
+                let mut cr = RECT::default();
+                GetClientRect(ui, &mut cr).ok()?;
+                let mut pt = POINT { x: 0, y: 0 };
+                let (px_l, px_t) = if ClientToScreen(ui, &mut pt).as_bool() {
+                    (pt.x, pt.y)
+                } else {
+                    let mut wr = RECT::default();
+                    GetWindowRect(ui, &mut wr).ok()?;
+                    (wr.left, wr.top)
+                };
+                let cw = (cr.right - cr.left).max(1);
+                let ch = (cr.bottom - cr.top).max(1);
+                let lw = (cw as f32 / scale).round().max(480.0) as u32;
+                let lh = (ch as f32 / scale).round().max(270.0) as u32;
+                return Some((
+                    (px_l as f32 / scale).round() as i32,
+                    (px_t as f32 / scale).round() as i32,
+                    lw,
+                    lh,
+                ));
+            }
+
+            // Maximized: recover normal restore rect, strip invisible DWM frame, and clamp inside current rcWork.
+            let hmon = MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return None;
+            }
+            let frame_pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+
+            let (raw_l, raw_t, raw_r, raw_b) = if WORK_MAXIMIZED.load(Ordering::Acquire) {
+                let sl = SAVED_MAX_L.load(Ordering::Relaxed);
+                let st = SAVED_MAX_T.load(Ordering::Relaxed);
+                let sr = SAVED_MAX_R.load(Ordering::Relaxed);
+                let sb = SAVED_MAX_B.load(Ordering::Relaxed);
+                if sr - sl > frame_pad * 2 + 200 && sb - st > frame_pad + 150 {
+                    (sl + frame_pad, st, sr - frame_pad, sb - frame_pad)
+                } else {
+                    return None;
+                }
+            } else {
+                let mut wp = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                GetWindowPlacement(ui, &mut wp).ok()?;
+                let nr = wp.rcNormalPosition;
+                if nr.right - nr.left > frame_pad * 2 + 200 && nr.bottom - nr.top > frame_pad + 150
+                {
+                    (
+                        nr.left + frame_pad,
+                        nr.top,
+                        nr.right - frame_pad,
+                        nr.bottom - frame_pad,
+                    )
+                } else {
+                    return None;
+                }
+            };
+
+            let min_w = (480.0 * scale).round() as i32;
+            let min_h = (270.0 * scale).round() as i32;
+            let raw_rect = RECT {
+                left: raw_l,
+                top: raw_t,
+                right: raw_r,
+                bottom: raw_b,
+            };
+            let (cl, ct, cw, ch) = clamp_rect_to_work(raw_rect, mi.rcWork, min_w, min_h);
             Some((
-                (wr.left as f32 / scale).round() as i32,
-                (wr.top as f32 / scale).round() as i32,
+                (cl as f32 / scale).round() as i32,
+                (ct as f32 / scale).round() as i32,
+                (cw as f32 / scale).round().max(480.0) as u32,
+                (ch as f32 / scale).round().max(270.0) as u32,
             ))
         }
     }
@@ -633,6 +718,10 @@ impl crate::video_host::VideoHost for DualLayerHdrHost {
 
     fn query_window_origin(&self) -> Option<(i32, i32)> {
         DualLayerHdrHost::query_window_origin(self)
+    }
+
+    fn query_window_geometry(&self) -> Option<(i32, i32, u32, u32)> {
+        DualLayerHdrHost::query_window_geometry(self)
     }
 
     fn query_window_center_px(&self) -> Option<(i32, i32)> {
@@ -830,6 +919,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
         }
         WM_ENTERSIZEMOVE | WM_SIZING => window_anim::cancel_geom_anim(hwnd),
         WM_EXITSIZEMOVE => window_anim::record_manual_size_move_exit(hwnd, AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed)),
+        WM_DISPLAYCHANGE => handle_display_change_clamp(hwnd),
         _ => {}
     }
 
@@ -946,7 +1036,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
                 && !IsZoomed(hwnd).as_bool()
                 && !FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed)
             {
-                let dpi = GetDpiForWindow(hwnd);
+                let dpi = GetDpiForWindow(hwnd).max(96);
                 let bx = GetSystemMetricsForDpi(SM_CXBORDER, dpi).max(1);
                 let by = GetSystemMetricsForDpi(SM_CYBORDER, dpi).max(1);
                 let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
@@ -958,7 +1048,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
     }
 
     match msg {
-        WM_WINDOWPOSCHANGED | WM_SIZE | WM_MOVE | WM_ACTIVATE => {
+        WM_WINDOWPOSCHANGED | WM_ACTIVATE => {
             sync_video_underlay_to_ui(hwnd);
         }
         WM_DESTROY => {
@@ -992,6 +1082,91 @@ unsafe extern "system" fn video_underlay_wndproc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+fn clamp_rect_to_work(
+    rect: RECT,
+    work: RECT,
+    min_w: i32,
+    min_h: i32,
+) -> (i32, i32, i32, i32) {
+    let work_w = (work.right - work.left).max(1);
+    let work_h = (work.bottom - work.top).max(1);
+    let eff_min_w = min_w.min(work_w);
+    let eff_min_h = min_h.min(work_h);
+    let mut w = (rect.right - rect.left).max(eff_min_w);
+    let mut h = (rect.bottom - rect.top).max(eff_min_h);
+    if w > work_w || h > work_h {
+        let scale = (work_w as f32 / w as f32).min(work_h as f32 / h as f32);
+        w = ((w as f32 * scale).round() as i32).clamp(eff_min_w, work_w);
+        h = ((h as f32 * scale).round() as i32).clamp(eff_min_h, work_h);
+    }
+    let nl = rect.left.clamp(work.left, (work.right - w).max(work.left));
+    let nt = rect.top.clamp(work.top, (work.bottom - h).max(work.top));
+    (nl, nt, w, h)
+}
+
+fn handle_display_change_clamp(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd).as_bool()
+            || !IsWindowVisible(hwnd).as_bool()
+            || FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed)
+            || AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let frame_pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+
+        if WORK_MAXIMIZED.load(Ordering::Acquire) {
+            let l = mi.rcWork.left - frame_pad;
+            let t = mi.rcWork.top;
+            let w = (mi.rcWork.right - mi.rcWork.left) + frame_pad * 2;
+            let h = (mi.rcWork.bottom - mi.rcWork.top) + frame_pad;
+            window_anim::schedule_outer_rect_resize(hwnd.0 as isize, l, t, w, h, 0);
+            return;
+        }
+        if IsZoomed(hwnd).as_bool() {
+            return;
+        }
+        let mut cur = RECT::default();
+        if GetWindowRect(hwnd, &mut cur).is_err() {
+            return;
+        }
+        let vis = RECT {
+            left: cur.left + frame_pad,
+            top: cur.top,
+            right: cur.right - frame_pad,
+            bottom: cur.bottom - frame_pad,
+        };
+        let out_of_bounds = vis.left < mi.rcWork.left
+            || vis.top < mi.rcWork.top
+            || vis.right > mi.rcWork.right
+            || vis.bottom > mi.rcWork.bottom;
+        if out_of_bounds {
+            let scale = dpi as f32 / 96.0;
+            let min_w = (480.0 * scale).round() as i32;
+            let min_h = (270.0 * scale).round() as i32;
+            let (cl, ct, cw, ch) = clamp_rect_to_work(vis, mi.rcWork, min_w, min_h);
+            window_anim::schedule_outer_rect_resize(
+                hwnd.0 as isize,
+                cl - frame_pad,
+                ct,
+                cw + frame_pad * 2,
+                ch + frame_pad,
+                0,
+            );
+        }
+    }
+}
+
 fn handle_toggle_work_maximize(hwnd: HWND) {
     unsafe {
         if IsZoomed(hwnd).as_bool() {
@@ -1000,6 +1175,16 @@ fn handle_toggle_work_maximize(hwnd: HWND) {
             sync_video_underlay_to_ui(hwnd);
             return;
         }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let has_mi = GetMonitorInfoW(hmon, &mut mi).as_bool();
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let frame_pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+
         if WORK_MAXIMIZED.load(Ordering::Acquire) {
             WORK_MAXIMIZED.store(false, Ordering::Release);
             let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
@@ -1013,24 +1198,59 @@ fn handle_toggle_work_maximize(hwnd: HWND) {
             let st = SAVED_MAX_T.load(Ordering::Relaxed);
             let sr = SAVED_MAX_R.load(Ordering::Relaxed);
             let sb = SAVED_MAX_B.load(Ordering::Relaxed);
-            let sw = (sr - sl).max(480);
-            let sh = (sb - st).max(270);
+            let (nl, nt, nw, nh) = if has_mi {
+                let scale = dpi as f32 / 96.0;
+                let min_w = (480.0 * scale).round() as i32;
+                let min_h = (270.0 * scale).round() as i32;
+                if sr - sl > frame_pad * 2 + 200 && sb - st > frame_pad + 150 {
+                    let vis = RECT {
+                        left: sl + frame_pad,
+                        top: st,
+                        right: sr - frame_pad,
+                        bottom: sb - frame_pad,
+                    };
+                    let (cl, ct, cw, ch) = clamp_rect_to_work(vis, mi.rcWork, min_w, min_h);
+                    (cl - frame_pad, ct, cw + frame_pad * 2, ch + frame_pad)
+                } else {
+                    let work_w = (mi.rcWork.right - mi.rcWork.left).max(min_w);
+                    let work_h = (mi.rcWork.bottom - mi.rcWork.top).max(min_h);
+                    let cw = ((work_w as f32 * 0.72).round() as i32).clamp(min_w, work_w);
+                    let ch = ((cw as f32 * 9.0 / 16.0).round() as i32).clamp(min_h, work_h);
+                    let cl = mi.rcWork.left + (work_w - cw) / 2;
+                    let ct = mi.rcWork.top + (work_h - ch) / 2;
+                    (cl - frame_pad, ct, cw + frame_pad * 2, ch + frame_pad)
+                }
+            } else {
+                (sl, st, (sr - sl).max(480), (sb - st).max(270))
+            };
             // Single-frame atomic SetWindowPos avoids multi-step D3D11 swapchain recreate edge flash!
-            window_anim::schedule_outer_rect_resize(hwnd.0 as isize, sl, st, sw, sh, 0);
+            window_anim::schedule_outer_rect_resize(hwnd.0 as isize, nl, nt, nw, nh, 0);
         } else {
             let mut cur = RECT::default();
             if GetWindowRect(hwnd, &mut cur).is_ok() {
-                SAVED_MAX_L.store(cur.left, Ordering::Relaxed);
-                SAVED_MAX_T.store(cur.top, Ordering::Relaxed);
-                SAVED_MAX_R.store(cur.right, Ordering::Relaxed);
-                SAVED_MAX_B.store(cur.bottom, Ordering::Relaxed);
+                if has_mi {
+                    let scale = dpi as f32 / 96.0;
+                    let min_w = (480.0 * scale).round() as i32;
+                    let min_h = (270.0 * scale).round() as i32;
+                    let vis = RECT {
+                        left: cur.left + frame_pad,
+                        top: cur.top,
+                        right: cur.right - frame_pad,
+                        bottom: cur.bottom - frame_pad,
+                    };
+                    let (cl, ct, cw, ch) = clamp_rect_to_work(vis, mi.rcWork, min_w, min_h);
+                    SAVED_MAX_L.store(cl - frame_pad, Ordering::Relaxed);
+                    SAVED_MAX_T.store(ct, Ordering::Relaxed);
+                    SAVED_MAX_R.store(cl + cw + frame_pad, Ordering::Relaxed);
+                    SAVED_MAX_B.store(ct + ch + frame_pad, Ordering::Relaxed);
+                } else {
+                    SAVED_MAX_L.store(cur.left, Ordering::Relaxed);
+                    SAVED_MAX_T.store(cur.top, Ordering::Relaxed);
+                    SAVED_MAX_R.store(cur.right, Ordering::Relaxed);
+                    SAVED_MAX_B.store(cur.bottom, Ordering::Relaxed);
+                }
             }
-            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            if has_mi {
                 WORK_MAXIMIZED.store(true, Ordering::Release);
                 let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
                 let _ = DwmSetWindowAttribute(
@@ -1040,9 +1260,6 @@ fn handle_toggle_work_maximize(hwnd: HWND) {
                     size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
                 );
                 // Compensate Win11 invisible DWM resize frame so visible edges sit 0px flush with rcWork.
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                let frame_pad =
-                    GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
                 let l = mi.rcWork.left - frame_pad;
                 let t = mi.rcWork.top;
                 let w = (mi.rcWork.right - mi.rcWork.left) + frame_pad * 2;

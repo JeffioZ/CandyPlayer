@@ -7,7 +7,7 @@ use crate::controller::AppController;
 use gpui::{
     AnimationExt as _, AnyElement, Context, Div, ElementId, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, div, point, px, rgba,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, div, point, px,
 };
 
 pub fn scroll_handle_to_pointer_y(handle: &ScrollHandle, pointer_y: f32) {
@@ -22,8 +22,8 @@ pub fn scroll_handle_to_pointer_y(handle: &ScrollHandle, pointer_y: f32) {
     handle.set_offset(point(px(0.0), px(-rel_y * cur_max)));
 }
 
-fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    let t = t.clamp(0.0, 1.0);
+pub(crate) fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
     Rgba {
         r: a.r + (b.r - a.r) * t,
         g: a.g + (b.g - a.g) * t,
@@ -66,8 +66,6 @@ pub fn with_vertical_scrollbar(
 }
 
 /// Render only the dedicated right-edge scrollbar lane (`None` when `max_offset.y <= 1.5px`).
-/// Supports smooth spring expand/color shift on hover & drag, click-to-jump, drag-to-scroll,
-/// and native mouse-wheel scrolling directly over the scrollbar lane.
 pub fn render_scrollbar_gutter(
     gutter_id: impl Into<ElementId>,
     handle: &ScrollHandle,
@@ -75,23 +73,28 @@ pub fn render_scrollbar_gutter(
     cx: &mut Context<PlayerShell>,
 ) -> Option<AnyElement> {
     let max_y = f32::from(handle.max_offset().y);
-    if max_y <= 1.5 {
+    if !max_y.is_finite() || max_y <= 1.5 {
         return None;
     }
     let bounds = handle.bounds();
     let raw_viewport_h = f32::from(bounds.size.height);
-    if raw_viewport_h <= 1.0 {
+    if !raw_viewport_h.is_finite() || raw_viewport_h <= 1.0 {
         return None;
     }
     let viewport_h = raw_viewport_h.max(40.0);
     let total_h = (viewport_h + max_y).max(viewport_h + 1.0);
     let thumb_ratio = (viewport_h / total_h).clamp(0.12, 0.92);
-    let scrolled_y = (-f32::from(handle.offset().y)).clamp(0.0, max_y);
+    let raw_off = -f32::from(handle.offset().y);
+    let scrolled_y = if raw_off.is_finite() {
+        raw_off.clamp(0.0, max_y)
+    } else {
+        0.0
+    };
     let scroll_ratio = (scrolled_y / max_y).clamp(0.0, 1.0);
-    // Compute explicit pixel heights so max_h-only scroll containers never collapse relative % to min_h(24px).
     let track_h = (viewport_h - 8.0).max(24.0);
     let thumb_h = (track_h * thumb_ratio).clamp(24.0, track_h);
-    let top_spacer_px = ((track_h - thumb_h) * scroll_ratio).clamp(0.0, (track_h - thumb_h).max(0.0));
+    let top_spacer_px =
+        ((track_h - thumb_h) * scroll_ratio).clamp(0.0, (track_h - thumb_h).max(0.0));
 
     let id: ElementId = gutter_id.into();
     let key = SharedString::from(format!("sb-{id:?}"));
@@ -115,6 +118,7 @@ pub fn render_scrollbar_gutter(
     let key_for_hover = key.clone();
     let key_for_down = key.clone();
     let key_for_up = key.clone();
+    let key_for_move = key.clone();
 
     Some(
         div()
@@ -172,9 +176,11 @@ pub fn render_scrollbar_gutter(
             )
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if ev.pressed_button == Some(MouseButton::Left) {
-                    scroll_handle_to_pointer_y(&handle_for_move, f32::from(ev.position.y));
-                    cx.notify();
-                } else if this.ctrl.active_scrollbar.is_some() {
+                    if this.ctrl.active_scrollbar.as_ref() == Some(&key_for_move) {
+                        scroll_handle_to_pointer_y(&handle_for_move, f32::from(ev.position.y));
+                        cx.notify();
+                    }
+                } else if this.ctrl.active_scrollbar.as_ref() == Some(&key_for_move) {
                     this.ctrl.active_scrollbar = None;
                     this.ctrl.active_scrollbar_handle = None;
                     cx.notify();
@@ -193,27 +199,4 @@ pub fn render_scrollbar_gutter(
             )
             .into_any_element(),
     )
-}
-
-pub fn dark_scrollbar_indicator(scroll_ratio: f32, viewport_ratio: f32) -> AnyElement {
-    let thumb_h = viewport_ratio.clamp(0.12, 1.0);
-    if thumb_h >= 0.99 {
-        return div().into_any_element();
-    }
-    let top_offset = (scroll_ratio.clamp(0.0, 1.0) * (1.0 - thumb_h)).clamp(0.0, 0.88);
-    div()
-        .w(px(3.0))
-        .h_full()
-        .py(px(4.0))
-        .flex()
-        .flex_col()
-        .child(div().w_full().h(gpui::relative(top_offset)))
-        .child(
-            div()
-                .w(px(3.0))
-                .h(gpui::relative(thumb_h))
-                .rounded(px(999.0))
-                .bg(rgba(0xc7daff42)),
-        )
-        .into_any_element()
 }

@@ -1,4 +1,4 @@
-//! Shared Settings group & card primitives obeying `user_global` UI layout iron laws:
+//! Shared Settings group, card, and declarative toggle/pill row primitives obeying `user_global` UI layout iron laws:
 //! - Group heading sits closer to its card below (`mb: 6px`) than the card above (`mt: 14px`)
 //! - Rows span 100% card width (`px: 16px`), outer card clips corners cleanly without nested row border fights.
 
@@ -10,8 +10,11 @@ pub mod tab_general;
 pub mod tab_hotkeys;
 pub mod tab_playback;
 
+use crate::app_shell::PlayerShell;
+use crate::components::pill_group::pill_group;
+use crate::components::switch::toggle_switch;
 use crate::theme::tokens::ThemeTokens;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
 pub fn settings_group(
     title: impl Into<String>,
@@ -144,4 +147,62 @@ pub fn settings_row_with_hint_dim(
         )
         .child(div().flex_shrink_0().child(control))
         .into_any_element()
+}
+
+/// Declarative toggle row: wraps `toggle_switch`, runs `on_toggle`, atomically saves `config.toml`, and notifies.
+#[allow(clippy::too_many_arguments)]
+pub fn settings_toggle_row(
+    id: &'static str,
+    label: impl Into<String>,
+    hint: Option<&str>,
+    checked: bool,
+    disabled: bool,
+    tokens: ThemeTokens,
+    cx: &mut Context<PlayerShell>,
+    on_toggle: impl Fn(&mut PlayerShell) + 'static,
+) -> AnyElement {
+    let sw = toggle_switch(
+        id,
+        checked,
+        disabled,
+        tokens,
+        cx.listener(move |this, _, _, cx| {
+            on_toggle(this);
+            let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+            cx.notify();
+        }),
+    );
+    match hint {
+        Some(h) => settings_row_with_hint_dim(label, h, disabled, sw, tokens),
+        None => settings_row(label, disabled, sw, tokens),
+    }
+}
+
+/// Declarative segmented pill row: wraps `pill_group`, runs `on_select`, atomically saves `config.toml`, and notifies.
+#[allow(clippy::too_many_arguments)]
+pub fn settings_pill_row<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    label: impl Into<String>,
+    hint: Option<&str>,
+    options: &[(T, &str)],
+    active: T,
+    tokens: ThemeTokens,
+    cx: &mut Context<PlayerShell>,
+    on_select: impl Fn(&mut PlayerShell, T) + 'static,
+) -> AnyElement {
+    let seg = pill_group(
+        id,
+        options,
+        active,
+        tokens,
+        cx.listener(move |this, val: &T, _, cx| {
+            on_select(this, *val);
+            let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+            cx.notify();
+        }),
+    );
+    match hint {
+        Some(h) => settings_row_with_hint(label, h, seg, tokens),
+        None => settings_row(label, false, seg, tokens),
+    }
 }

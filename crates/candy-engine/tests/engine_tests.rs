@@ -451,6 +451,68 @@ fn smart_policy_sdr_gamma_fix_uses_pq_only_for_sdr_on_hdr_display() {
     assert!(hdr_passthrough.should_dim_hdr_ui);
 }
 
+#[test]
+fn regression_overhaul_engine_edge_cases() {
+    use candy_engine::deferred::DeferredPlaybackEngine;
+
+    // 1. force_sdr_map_override must override sdr_gamma_fix_on_hdr and reset cscale / inverse-tone-mapping
+    let mut settings = Settings::default();
+    settings.av.sdr_gamma_fix_on_hdr = true;
+    let hdr_display = DisplayCapabilities {
+        display_hdr_enabled: true,
+        max_luminance_nits: Some(1000),
+        ..Default::default()
+    };
+    let forced = build_smart_policy(
+        &settings,
+        hdr_display,
+        false,
+        2,
+        false,
+        false,
+        true, // force_sdr_map_override
+        VideoMode::Original,
+        AudioScene::Original,
+        ChannelMode::Auto,
+    );
+    assert!(forced.mpv_properties.iter().any(|(k, v)| k == "target-trc" && v == "srgb"));
+    assert!(forced.mpv_properties.iter().any(|(k, v)| k == "cscale" && v == "bilinear"));
+    assert!(
+        forced
+            .mpv_properties
+            .iter()
+            .any(|(k, v)| k == "inverse-tone-mapping" && v == "no")
+    );
+
+    // 2. Blu-ray vs DVD .iso detection via ISO9660/UDF header sniffing
+    let tmp = std::env::temp_dir().join(format!("candy_iso_sniff_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let dvd_iso = tmp.join("movie_dvd.iso");
+    let mut dvd_bytes = vec![0u8; 4096];
+    dvd_bytes[2048..2056].copy_from_slice(b"VIDEO_TS");
+    fs::write(&dvd_iso, &dvd_bytes).unwrap();
+    assert!(resolve_media_open_target(&dvd_iso).starts_with("dvd://longest/"));
+
+    let bd_iso = tmp.join("movie_bd.iso");
+    let mut bd_bytes = vec![0u8; 4096];
+    bd_bytes[2048..2052].copy_from_slice(b"BDMV");
+    fs::write(&bd_iso, &bd_bytes).unwrap();
+    assert!(resolve_media_open_target(&bd_iso).starts_with("bd://longest/"));
+
+    // 3. DeferredPlaybackEngine queues commands without dropping during async warmup
+    let deferred = DeferredPlaybackEngine::spawn(None, None);
+    deferred.set_volume(75).unwrap();
+    deferred.set_speed(1.5).unwrap();
+    deferred.seek_relative(5.0).unwrap();
+    deferred.select_audio_track(1).unwrap();
+    deferred.select_subtitles(Some(1), None).unwrap();
+    let _ = deferred.poll_telemetry();
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_live_libmpv_opengl_render_context_smoke() {

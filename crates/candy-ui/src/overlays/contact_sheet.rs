@@ -19,7 +19,7 @@ pub fn render_contact_sheet_window_content(
     let tokens = ctrl.tokens();
     let grid = ctrl.contact_sheet_grid;
     let busy = ctrl.contact_sheet_exporting;
-    let stamps = plan_contact_sheet_timestamps(ctrl.snapshot.duration_sec.max(120.0), grid as usize);
+    let stamps = plan_contact_sheet_timestamps(ctrl.snapshot.duration_sec.max(30.0), grid as usize);
 
     // 578px inner width (`620 - 2px border - 40px padding`): symmetric fill with 6px gaps + DPI slack.
     let tile_w = match grid {

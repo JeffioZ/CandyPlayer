@@ -3,66 +3,55 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
-use crate::components::pill_group::pill_group;
 use crate::components::switch::toggle_switch;
-use crate::settings::{settings_group, settings_row, settings_row_with_hint};
+use crate::settings::{settings_group, settings_pill_row, settings_row_with_hint};
 use candy_core::config::settings::{DecodeStrategy, GpuPreference, Settings};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 use std::time::{Duration, Instant};
 
-pub fn render_tab_advanced(
-    shell: &PlayerShell,
-    cx: &mut Context<PlayerShell>,
-) -> AnyElement {
+pub fn render_tab_advanced(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyElement {
     let ctrl = &shell.ctrl;
     let i18n = &ctrl.i18n;
     let adv = &ctrl.settings.advanced;
     let tokens = ctrl.tokens();
     let gpu_count = ctrl.cached_gpus.as_ref().map_or(1, Vec::len);
 
-    let mut hw_rows = vec![settings_row(
+    let mut hw_rows = vec![settings_pill_row(
+        "set-hwdec-seg",
         i18n.tr("set_hwdec"),
-        false,
-        pill_group(
-            "set-hwdec-seg",
-            &[
-                (DecodeStrategy::AutoHardwareZeroCopy, "自动硬解"),
-                (DecodeStrategy::ForceSoftware, "强制软解"),
-            ],
-            adv.decode_strategy,
-            tokens,
-            cx.listener(|this, &ds, _, cx| {
-                this.ctrl.settings.advanced.decode_strategy = ds;
-                this.ctrl.snapshot.hwdec_active = ds == DecodeStrategy::AutoHardwareZeroCopy;
-                this.ctrl.apply_engine_smart_policy();
-                let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                cx.notify();
-            }),
-        ),
+        None,
+        &[
+            (DecodeStrategy::AutoHardwareZeroCopy, "自动硬解"),
+            (DecodeStrategy::ForceSoftware, "强制软解"),
+        ],
+        adv.decode_strategy,
         tokens,
+        cx,
+        |this, ds| {
+            this.ctrl.settings.advanced.decode_strategy = ds;
+            this.ctrl.snapshot.hwdec_active = ds == DecodeStrategy::AutoHardwareZeroCopy;
+            this.ctrl.apply_engine_smart_policy();
+        },
     )];
 
     // Single-GPU machines automatically hide Multi-GPU scheduling option (PROPOSAL.md Section 三.2)
     if gpu_count > 1 {
-        hw_rows.push(settings_row(
+        hw_rows.push(settings_pill_row(
+            "set-gpu-pref",
             i18n.tr("set_gpu_pref"),
-            false,
-            pill_group(
-                "set-gpu-pref",
-                &[
-                    (GpuPreference::Auto, "自动"),
-                    (GpuPreference::Integrated, "集显省电"),
-                    (GpuPreference::Discrete, "独显性能"),
-                ],
-                adv.gpu_preference,
-                tokens,
-                cx.listener(|this, &gp, _, cx| {
-                    this.ctrl.settings.advanced.gpu_preference = gp;
-                    let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                    cx.notify();
-                }),
-            ),
+            None,
+            &[
+                (GpuPreference::Auto, "自动"),
+                (GpuPreference::Integrated, "集显省电"),
+                (GpuPreference::Discrete, "独显性能"),
+            ],
+            adv.gpu_preference,
             tokens,
+            cx,
+            |this, gp| {
+                this.ctrl.settings.advanced.gpu_preference = gp;
+                this.ctrl.apply_engine_smart_policy();
+            },
         ));
     }
 
@@ -82,21 +71,10 @@ pub fn render_tab_advanced(
                     tokens,
                     false,
                     false,
-                    move |_, _, _| {
+                    cx.listener(move |this, _, _, _| {
                         let _ = std::fs::create_dir_all(&log_dir);
-                        #[cfg(target_os = "windows")]
-                        {
-                            let _ = std::process::Command::new("explorer").arg(&log_dir).spawn();
-                        }
-                        #[cfg(target_os = "macos")]
-                        {
-                            let _ = std::process::Command::new("open").arg(&log_dir).spawn();
-                        }
-                        #[cfg(all(unix, not(target_os = "macos")))]
-                        {
-                            let _ = std::process::Command::new("xdg-open").arg(&log_dir).spawn();
-                        }
-                    },
+                        let _ = this.ctrl.platform.open_directory(&log_dir);
+                    }),
                 )
             }))
             .child(toggle_switch(
@@ -107,8 +85,7 @@ pub fn render_tab_advanced(
                 cx.listener(|this, _, _, cx| {
                     let next = !this.ctrl.logger.is_enabled();
                     this.ctrl.logger.set_enabled(next);
-                    this.ctrl.settings.advanced.debug_logging = next;
-                    let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                    this.ctrl.mutate_settings(|s| s.advanced.debug_logging = next);
                     cx.notify();
                 }),
             ))
@@ -135,7 +112,7 @@ pub fn render_tab_advanced(
                     cx.listener(|this, _, _, cx| {
                         let _ = this.ctrl.cache.clear_all();
                         this.ctrl.cached_cache_bytes = Some(0);
-                        this.ctrl.playlist_thumbs.clear();
+                        this.ctrl.clear_cached_thumb_images();
                         this.ctrl.thumb_loading.clear();
                         this.ctrl.show_hud("已清理本地缩略图与元数据缓存", None, false);
                         cx.notify();

@@ -13,6 +13,19 @@ pub enum GyroTrackKind {
     AppleQuickTimeIMU,
 }
 
+fn read_chunk(file: &mut File, buf: &mut [u8]) -> usize {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    filled
+}
+
 /// Lightweight container header + tail scan for CAMM / GPMF / IMU fourcc markers (covers tail `moov` atoms).
 pub fn probe_gyro_metadata(path: &Path) -> GyroTrackKind {
     let Ok(mut file) = File::open(path) else {
@@ -20,7 +33,7 @@ pub fn probe_gyro_metadata(path: &Path) -> GyroTrackKind {
     };
     const CHUNK: usize = 256 * 1024;
     let mut buf = vec![0u8; CHUNK];
-    let n = file.read(&mut buf).unwrap_or(0);
+    let n = read_chunk(&mut file, &mut buf);
     if let Some(kind) = detect_gyro_in_slice(&buf[..n]) {
         return kind;
     }
@@ -30,7 +43,7 @@ pub fn probe_gyro_metadata(path: &Path) -> GyroTrackKind {
         && len > CHUNK as u64
         && file.seek(SeekFrom::End(-(CHUNK as i64))).is_ok()
     {
-        let tail_n = file.read(&mut buf).unwrap_or(0);
+        let tail_n = read_chunk(&mut file, &mut buf);
         if let Some(kind) = detect_gyro_in_slice(&buf[..tail_n]) {
             return kind;
         }

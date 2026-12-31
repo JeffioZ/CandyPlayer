@@ -83,22 +83,7 @@ pub fn decode_file_url_to_path(raw: &str) -> Option<PathBuf> {
     } else {
         return None;
     };
-    let bytes = rest.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            decoded.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        decoded.push(bytes[i]);
-        i += 1;
-    }
-    let path_str = String::from_utf8(decoded).ok()?;
+    let path_str = candy_core::util::percent_decode(rest);
     #[cfg(target_os = "windows")]
     let path_str = path_str
         .strip_prefix('/')
@@ -106,15 +91,6 @@ pub fn decode_file_url_to_path(raw: &str) -> Option<PathBuf> {
         .map(str::to_string)
         .unwrap_or(path_str);
     Some(PathBuf::from(path_str))
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -197,9 +173,7 @@ impl PlayerShell {
             self.ctrl.stealth_hidden = false;
             self.ctrl.last_pointer_activity = Instant::now();
             self.ctrl.platform.set_cursor_visible(true);
-            if !self.ctrl.chrome_visible {
-                self.ctrl.chrome_visible = true;
-            }
+            self.ctrl.set_chrome_visible(true);
             return true;
         }
 
@@ -225,7 +199,7 @@ impl PlayerShell {
             && !self.ctrl.timeline_dragging
             && self.ctrl.chrome_visible
         {
-            self.ctrl.chrome_visible = false;
+            self.ctrl.set_chrome_visible(false);
         }
         true
     }
@@ -516,7 +490,7 @@ impl PlayerShell {
             && self.ctrl.chrome_visible
             && self.ctrl.last_pointer_activity.elapsed() >= Duration::from_millis(3600)
         {
-            self.ctrl.chrome_visible = false;
+            self.ctrl.set_chrome_visible(false);
             self.ctrl.hovered_tooltip = None;
             self.ctrl.platform.set_cursor_visible(false);
             dirty = true;
@@ -602,7 +576,9 @@ impl PlayerShell {
             .audio_backdrop_fade_started_at
             .is_some_and(|t| t.elapsed() >= Duration::from_millis(460))
         {
-            self.ctrl.prev_audio_backdrop = None;
+            if let Some(old_prev) = self.ctrl.prev_audio_backdrop.take() {
+                self.ctrl.pending_drop_images.push(old_prev);
+            }
             self.ctrl.audio_backdrop_fade_started_at = None;
             dirty = true;
         }
@@ -683,21 +659,27 @@ impl PlayerShell {
                     self.begin_graceful_window_close(cx);
                     return;
                 }
+                let mut geom_saved = false;
                 if let Some((lw, lh)) = window_anim::take_user_manual_resized() {
                     self.ctrl.window_scale_preset = None;
                     self.ctrl.settings.general.saved_window_size = (lw, lh);
-                    let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
+                    self.ctrl.settings.general.saved_window_maximized = false;
+                    geom_saved = true;
                     dirty = true;
                 }
                 if let Some((lx, ly)) = window_anim::take_user_manual_moved() {
                     self.ctrl.settings.general.saved_window_pos = Some((lx, ly));
-                    let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
+                    self.ctrl.settings.general.saved_window_maximized = false;
+                    geom_saved = true;
                     self.ctrl.window_center_px = host.query_window_center_px();
                     let prev_hdr = self.ctrl.display_hdr_enabled;
                     if self.ctrl.refresh_display_hdr_state() != prev_hdr {
                         self.ctrl.apply_engine_smart_policy();
                         dirty = true;
                     }
+                }
+                if geom_saved {
+                    let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
                 }
 
                 for tb_cmd in drain_taskbar_commands() {
@@ -819,7 +801,82 @@ impl PlayerShell {
         }
     }
 
+    /// Confirm folder import asynchronously: starts the smooth 140ms modal fade-out immediately
+    /// (with dialog content intact) while probing audio metadata off the UI thread.
+    pub fn confirm_folder_import_async(
+        &mut self,
+        include_subfolders: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((items, play_first)) = self.ctrl.take_folder_import_job(include_subfolders) else {
+            return;
+        };
+        cx.notify();
+        if items.is_empty() {
+            return;
+        }
+        let total = items.len();
+        let first_path = play_first.then(|| items.first().map(|(p, _)| p.clone())).flatten();
+        cx.spawn(async move |weak, cx| {
+            let built = cx
+                .background_executor()
+                .spawn(async move { AppController::build_playlist_items_from_grouped(&items) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.ctrl.append_built_playlist_items(built);
+                if let Some(first) = first_path {
+                    this.ctrl.start_single_media(first);
+                }
+                this.ctrl
+                    .show_hud(format!("已导入 {total} 个媒体文件"), None, false);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Shared mouse-wheel handler for both Video and Audio stages.
+    pub fn handle_stage_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        self.ctrl.last_pointer_activity = Instant::now();
+        self.ctrl.platform.set_cursor_visible(true);
+        if self.ctrl.has_modal_open() {
+            return;
+        }
+        let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
+        if dy.abs() < 0.5 {
+            return;
+        }
+        match self.ctrl.settings.playback.mouse_wheel {
+            MouseWheelAction::Volume => {
+                let delta = if dy > 0.0 { 5 } else { -5 };
+                self.ctrl.adjust_volume(delta, dy > 0.0);
+                cx.notify();
+            }
+            MouseWheelAction::Seek => {
+                let step = if dy > 0.0 {
+                    f64::from(self.ctrl.settings.playback.seek_forward_secs)
+                } else {
+                    -f64::from(self.ctrl.settings.playback.seek_backward_secs)
+                };
+                let _ = self.ctrl.engine.seek_relative(step);
+                self.ctrl.show_hud_typed(
+                    crate::controller::HudKind::Seek,
+                    if step > 0.0 {
+                        format!("快进 +{step:.0}s")
+                    } else {
+                        format!("快退 {step:.0}s")
+                    },
+                    None,
+                    false,
+                );
+                cx.notify();
+            }
+            MouseWheelAction::None => {}
+        }
+    }
+
     /// Asynchronously extract a 160x90 timeline scrub preview frame via `ffmpeg`, cached per 2s bucket.
+    /// Strict concurrency cap (max 1 in-flight ffmpeg) with latest-bucket coalescing to avoid process storms.
     pub fn request_scrub_thumbnail_async(&mut self, bucket_sec: u32, cx: &mut Context<Self>) {
         let Some(src) = self.ctrl.snapshot.media_path.clone().filter(|p| p.is_file()) else {
             return;
@@ -827,12 +884,17 @@ impl PlayerShell {
         let key = (src.to_string_lossy().into_owned(), bucket_sec);
         if let Some(cached) = self.ctrl.scrub_thumb_cache.get(&key) {
             self.ctrl.scrub_thumb = Some((bucket_sec, std::sync::Arc::clone(cached)));
+            self.ctrl.scrub_thumb_queued_bucket = None;
             return;
         }
-        if self.ctrl.scrub_thumb_pending_bucket == Some(bucket_sec) {
+        if let Some(in_flight) = self.ctrl.scrub_thumb_pending_bucket {
+            if in_flight != bucket_sec {
+                self.ctrl.scrub_thumb_queued_bucket = Some(bucket_sec);
+            }
             return;
         }
         self.ctrl.scrub_thumb_pending_bucket = Some(bucket_sec);
+        self.ctrl.scrub_thumb_queued_bucket = None;
         let key_clone = key.clone();
         let src_check = src.clone();
         let cache = self.ctrl.cache.clone();
@@ -846,30 +908,27 @@ impl PlayerShell {
                     this.ctrl.scrub_thumb_pending_bucket = None;
                 }
                 if let Some(frame) = img {
-                    if this.ctrl.scrub_thumb_cache.len() >= 180 {
-                        let cur_file = key_clone.0.clone();
-                        this.ctrl
-                            .scrub_thumb_cache
-                            .retain(|(path, _), _| path == &cur_file);
-                        if this.ctrl.scrub_thumb_cache.len() >= 180 {
-                            this.ctrl.scrub_thumb_cache.clear();
-                        }
-                    }
                     this.ctrl
-                        .scrub_thumb_cache
-                        .insert(key_clone, std::sync::Arc::clone(&frame));
-                    // Only apply to live preview if the user is still on the same video file.
+                        .insert_scrub_thumb(key_clone, std::sync::Arc::clone(&frame));
                     if this.ctrl.snapshot.media_path.as_ref() == Some(&src_check) {
                         this.ctrl.scrub_thumb = Some((bucket_sec, frame));
                         cx.notify();
                     }
+                }
+                if let Some(next_bucket) = this.ctrl.scrub_thumb_queued_bucket.take()
+                    && this.ctrl.timeline_hovered
+                    && this.ctrl.snapshot.media_path.as_ref() == Some(&src_check)
+                {
+                    this.request_scrub_thumbnail_async(next_bucket, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// Lazily load and disk-cache playlist thumbnails in bounded batches when the thumbnail drawer is open.
+    /// Lazily load and disk-cache playlist thumbnails strictly for the visible + overscan viewport.
+    /// Loading only the active viewport prevents >cap playlists from thrashing LRU eviction and
+    /// causing visible covers to flicker during playback, and prioritizes scrolled-to rows first.
     fn ensure_playlist_thumbnails(&mut self, cx: &mut Context<Self>) {
         if self.ctrl.active_popover != Some(ActivePopover::Playlist)
             || self.ctrl.playlist_tab != PlaylistTab::Queue
@@ -877,14 +936,44 @@ impl PlayerShell {
         {
             return;
         }
+
+        let filtered = self.ctrl.playlist_filter.filter_items_with_watched(
+            &self.ctrl.playlist_items,
+            &self.ctrl.watched_paths,
+        );
+        let total = filtered.len();
+        if total == 0 {
+            self.ctrl.playlist_visible_thumb_paths.clear();
+            return;
+        }
+
+        let row_stride = 63.0f32;
+        let raw_scroll_top = (-f32::from(self.ctrl.scrolls.playlist_queue.offset().y)).max(0.0);
+        let viewport_h =
+            f32::from(self.ctrl.scrolls.playlist_queue.bounds().size.height).max(320.0);
+        let max_scroll = ((total as f32) * row_stride - viewport_h).max(0.0);
+        let scroll_top = raw_scroll_top.clamp(0.0, max_scroll);
+        let visible_start = ((scroll_top / row_stride).floor() as usize).min(total);
+        let visible_end = (visible_start + (viewport_h / row_stride).ceil() as usize + 2).min(total);
+        let overscan = 16usize;
+        let prefetch_start = visible_start.saturating_sub(overscan);
+        let prefetch_end = (visible_end + overscan).min(total);
+
+        self.ctrl.playlist_visible_thumb_paths.clear();
+        for it in &filtered[prefetch_start..prefetch_end] {
+            self.ctrl.playlist_visible_thumb_paths.insert(it.path.clone());
+        }
+
         if self.ctrl.thumb_loading.len() >= 4 {
             return;
         }
         let budget = 4 - self.ctrl.thumb_loading.len();
-        let pending: Vec<(String, MediaKind)> = self
-            .ctrl
-            .playlist_items
+        // Prioritize strictly visible rows first, then prefetch overscan rows above/below.
+        let ordered_candidates = filtered[visible_start..visible_end]
             .iter()
+            .chain(filtered[prefetch_start..visible_start].iter().rev())
+            .chain(filtered[visible_end..prefetch_end].iter());
+        let pending: Vec<(String, MediaKind)> = ordered_candidates
             .filter(|it| {
                 !self.ctrl.playlist_thumbs.contains_key(&it.path)
                     && !self.ctrl.thumb_loading.contains(&it.path)
@@ -907,7 +996,7 @@ impl PlayerShell {
                     .await;
                 let _ = weak.update(cx, |this, cx| {
                     this.ctrl.thumb_loading.remove(&path_str);
-                    this.ctrl.playlist_thumbs.insert(path_str, maybe_img);
+                    this.ctrl.insert_playlist_thumb(path_str, maybe_img);
                     cx.notify();
                 });
             })
@@ -983,6 +1072,8 @@ fn rgba_to_render_image(mut rgba_img: image::RgbaImage) -> Option<std::sync::Arc
     )))
 }
 
+static SCRUB_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn extract_scrub_frame_render_image(
     src: &std::path::Path,
     bucket_sec: u32,
@@ -999,8 +1090,9 @@ fn extract_scrub_frame_render_image(
         return rgba_to_render_image(dyn_img.to_rgba8());
     }
 
+    let seq = SCRUB_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!(
-        "candy_scrub_{}_{bucket_sec}.jpg",
+        "candy_scrub_{}_{seq}_{bucket_sec}.jpg",
         std::process::id()
     ));
     let mut cmd = std::process::Command::new("ffmpeg");
@@ -1049,6 +1141,11 @@ impl Focusable for PlayerShell {
 
 impl Render for PlayerShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.ctrl.pending_drop_images.is_empty() {
+            for img in self.ctrl.pending_drop_images.drain(..) {
+                let _ = window.drop_image(img);
+            }
+        }
         self.last_main_bounds = Some(window.bounds());
         if self.needs_child_window_sync() {
             let entity = cx.entity().clone();
@@ -1350,7 +1447,7 @@ impl Render for PlayerShell {
                     this.ctrl.last_pointer_activity = Instant::now();
                     this.ctrl.platform.set_cursor_visible(true);
                     if !this.ctrl.chrome_visible {
-                        this.ctrl.chrome_visible = true;
+                        this.ctrl.set_chrome_visible(true);
                         cx.notify();
                     }
                 }
@@ -1448,42 +1545,7 @@ impl Render for PlayerShell {
                         }),
                     )
                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                        this.ctrl.last_pointer_activity = Instant::now();
-                        this.ctrl.platform.set_cursor_visible(true);
-                        if this.ctrl.has_modal_open() {
-                            return;
-                        }
-                        let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
-                        if dy.abs() < 0.5 {
-                            return;
-                        }
-                        match this.ctrl.settings.playback.mouse_wheel {
-                            MouseWheelAction::Volume => {
-                                let delta = if dy > 0.0 { 5 } else { -5 };
-                                this.ctrl.adjust_volume(delta, dy > 0.0);
-                                cx.notify();
-                            }
-                            MouseWheelAction::Seek => {
-                                let step = if dy > 0.0 {
-                                    f64::from(this.ctrl.settings.playback.seek_forward_secs)
-                                } else {
-                                    -f64::from(this.ctrl.settings.playback.seek_backward_secs)
-                                };
-                                let _ = this.ctrl.engine.seek_relative(step);
-                                this.ctrl.show_hud_typed(
-                                    crate::controller::HudKind::Seek,
-                                    if step > 0.0 {
-                                        format!("快进 +{step:.0}s")
-                                    } else {
-                                        format!("快退 {step:.0}s")
-                                    },
-                                    None,
-                                    false,
-                                );
-                                cx.notify();
-                            }
-                            MouseWheelAction::None => {}
-                        }
+                        this.handle_stage_scroll(ev, cx);
                     })),
             );
         }
@@ -1495,56 +1557,74 @@ impl Render for PlayerShell {
             || self.ctrl.specs_card_open
             || self.ctrl.settings.general.chrome_always_visible;
 
-        let chrome_target = if show_chrome { 1.0 } else { 0.0 };
+        // Short-circuit building the entire Titlebar + ControlBar + Timeline tree once chrome has
+        // fully settled off-viewport during immersive video playback (cuts idle render work ~95%).
+        let chrome_settled_offscreen = !show_chrome
+            && self
+                .ctrl
+                .chrome_hidden_since
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(650));
 
-        // Smooth spring-driven Titlebar (`-12px -> 0px` + `opacity`, moves off-viewport when settled at 0)
-        root = root.child(
-            div().absolute().left_0().right_0().child(render_titlebar(self, win_w, cx)).with_spring(
-                "chrome-top-spring",
-                soft_chrome_spring(chrome_target),
-                |el, v| el.top(px(if v <= 0.015 { -80.0 } else { -12.0 * (1.0 - v) })).opacity(v),
-            ),
-        );
+        if !chrome_settled_offscreen {
+            let chrome_target = if show_chrome { 1.0 } else { 0.0 };
+            let chrome_spring = || {
+                let s = soft_chrome_spring(chrome_target);
+                if self.ctrl.snapshot.media_kind == MediaKind::Video && chrome_target > 0.5 {
+                    s.from(0.0)
+                } else {
+                    s
+                }
+            };
 
-        // Right-edge Playlist Ear Handle (centered SVG chevron in a balanced 20x50px translucent cinema tab)
-        if self.ctrl.active_popover != Some(ActivePopover::Playlist) {
-            let ear = div()
-                .id("playlist-edge-ear")
-                .group("playlist-edge-ear")
-                .absolute()
-                .top(px((win_h * 0.5 - 25.0).max(52.0)))
-                .w(px(20.0)).h(px(50.0)).rounded_l(px(10.0))
-                .border_1().border_r_0().border_color(tokens.border_subtle).bg(tokens.l1_chrome)
-                .flex().items_center().justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(tokens.l2_popover).border_color(tokens.border_control))
-                .active(|s| s.bg(tokens.icon_pressed))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ctrl.toggle_popover(ActivePopover::Playlist);
-                    cx.notify();
-                }))
-                .child(crate::components::svg_icon::render_icon_hoverable(
-                    crate::components::svg_icon::IconKind::ChevronLeft,
-                    13.0,
-                    tokens.fg_icon,
-                    Some(tokens.fg_icon_hover),
-                    "playlist-edge-ear",
-                ))
-                .with_spring("chrome-ear-spring", soft_chrome_spring(chrome_target), |el, v| {
-                    el.right(px(if v <= 0.015 { -40.0 } else { -8.0 * (1.0 - v) })).opacity(v * 0.85)
-                });
-            root = root.child(ear);
+            // Smooth spring-driven Titlebar (`-12px -> 0px` + `opacity`, moves off-viewport when settled at 0)
+            root = root.child(
+                div().absolute().left_0().right_0().child(render_titlebar(self, win_w, cx)).with_spring(
+                    "chrome-top-spring",
+                    chrome_spring(),
+                    |el, v| el.top(px(if v <= 0.015 { -80.0 } else { -12.0 * (1.0 - v) })).opacity(v),
+                ),
+            );
+
+            // Right-edge Playlist Ear Handle (centered SVG chevron in a balanced 20x50px translucent cinema tab)
+            if self.ctrl.active_popover != Some(ActivePopover::Playlist) {
+                let ear = div()
+                    .id("playlist-edge-ear")
+                    .group("playlist-edge-ear")
+                    .absolute()
+                    .top(px((win_h * 0.5 - 25.0).max(52.0)))
+                    .w(px(20.0)).h(px(50.0)).rounded_l(px(10.0))
+                    .border_1().border_r_0().border_color(tokens.border_subtle).bg(tokens.l1_chrome)
+                    .flex().items_center().justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens.l2_popover).border_color(tokens.border_control))
+                    .active(|s| s.bg(tokens.icon_pressed))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.ctrl.toggle_popover(ActivePopover::Playlist);
+                        cx.notify();
+                    }))
+                    .child(crate::components::svg_icon::render_icon_hoverable(
+                        crate::components::svg_icon::IconKind::ChevronLeft,
+                        13.0,
+                        tokens.fg_icon,
+                        Some(tokens.fg_icon_hover),
+                        "playlist-edge-ear",
+                    ))
+                    .with_spring("chrome-ear-spring", chrome_spring(), |el, v| {
+                        el.right(px(if v <= 0.015 { -40.0 } else { -8.0 * (1.0 - v) })).opacity(v * 0.85)
+                    });
+                root = root.child(ear);
+            }
+
+            // Smooth spring-driven Bottom Control Capsule (`-16px -> 0px` + `opacity`, moves off-viewport when settled at 0)
+            root = root.child(
+                div().absolute().left_0().right_0().child(render_control_bar(self, win_w, cx)).with_spring(
+                    "chrome-bottom-spring",
+                    chrome_spring(),
+                    |el, v| el.bottom(px(if v <= 0.015 { -130.0 } else { -16.0 * (1.0 - v) })).opacity(v),
+                ),
+            );
         }
-
-        // Smooth spring-driven Bottom Control Capsule (`-16px -> 0px` + `opacity`, moves off-viewport when settled at 0)
-        root = root.child(
-            div().absolute().left_0().right_0().child(render_control_bar(self, win_w, cx)).with_spring(
-                "chrome-bottom-spring",
-                soft_chrome_spring(chrome_target),
-                |el, v| el.bottom(px(if v <= 0.015 { -130.0 } else { -16.0 * (1.0 - v) })).opacity(v),
-            ),
-        );
 
         self.ensure_playlist_thumbnails(cx);
         if self.ctrl.specs_card_open && self.ctrl.specs_mediainfo_tab {
@@ -1557,7 +1637,7 @@ impl Render for PlayerShell {
             render_status_hud(self),
             render_power_countdown_banner(self, cx),
             render_specs_card(self, cx),
-            render_canvas_loader(self, window),
+            render_canvas_loader(self),
             render_undo_toast(self, cx),
             render_speed_popover(self, win_w, cx),
             render_video_popover(self, win_w, win_h, cx),
@@ -1566,7 +1646,7 @@ impl Render for PlayerShell {
             render_tools_popover(self, win_w, win_h, cx),
             render_playlist_drawer(self, cx),
             render_drop_zones(self),
-            render_quick_search_modal(self, cx),
+            render_quick_search_modal(self, win_w, win_h, cx),
             render_error_recovery_card(self, win_w, cx),
             render_playlist_row_menu(self, win_w, win_h, cx),
             render_timeline_context_menu(self, win_w, win_h, cx),

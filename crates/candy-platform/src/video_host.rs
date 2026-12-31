@@ -6,36 +6,60 @@ use std::sync::Arc;
 /// Unified OS window/surface host interface for embedding `libmpv` underneath or inside the UI window.
 pub trait VideoHost: Send + Sync {
     /// Native window handle (`HWND` on Windows, `NSView*` on macOS) passed to `libmpv --wid`.
-    fn video_wid(&self) -> Option<i64>;
+    fn video_wid(&self) -> Option<i64> {
+        None
+    }
     /// Native top-level UI window handle (`HWND` on Windows, `NSView*` on macOS).
-    fn ui_window_raw(&self) -> Option<isize>;
+    fn ui_window_raw(&self) -> Option<isize> {
+        None
+    }
     /// Show or hide the underlying video rendering layer (hidden on Empty/Audio stages).
-    fn set_video_layer_active(&self, active: bool);
+    fn set_video_layer_active(&self, _active: bool) {}
     /// Cloak or uncloak the OS window completely (zero border/shadow) for Stealth Mode / Boss Key while preserving geometry for cursor re-entry.
     fn set_stealth_cloaked(&self, _cloaked: bool) {}
     /// Synchronize the underlying video surface bounds after UI window resize (needed on macOS child NSWindow).
     fn sync_video_bounds(&self) {}
     /// Toggle OS fullscreen window chrome (e.g., Win11 rounded corners/borders).
-    fn set_fullscreen_chrome(&self, fullscreen: bool);
+    fn set_fullscreen_chrome(&self, _fullscreen: bool) {}
     /// Synchronize floating Mini Music Bar window geometry/clipping.
-    fn sync_mini_audio_window(&self, mini_active: bool, lyrics_open: bool, playlist_open: bool);
+    fn sync_mini_audio_window(&self, _mini_active: bool, _lyrics_open: bool, _playlist_open: bool) {}
     /// Start an OS-synchronized window drag operation.
-    fn begin_synchronized_drag(&self);
+    fn begin_synchronized_drag(&self) {}
     /// Pin or unpin the window above normal desktop windows.
-    fn set_always_on_top(&self, topmost: bool);
+    fn set_always_on_top(&self, _topmost: bool) {}
     /// Check whether the OS cursor currently resides inside the player window.
-    fn is_cursor_inside_window(&self) -> bool;
+    fn is_cursor_inside_window(&self) -> bool {
+        true
+    }
     /// Query `(client_w, client_h, work_max_w, work_max_h, dpi_scale)` for smart aspect-fit sizing.
-    fn query_client_and_work_metrics(&self) -> Option<(i32, i32, i32, i32, f32)>;
-    fn is_zoomed_or_iconic(&self) -> bool;
-    fn is_iconic(&self) -> bool;
-    fn is_maximized(&self) -> bool;
-    fn toggle_maximize(&self);
-    fn query_window_origin(&self) -> Option<(i32, i32)>;
+    fn query_client_and_work_metrics(&self) -> Option<(i32, i32, i32, i32, f32)> {
+        None
+    }
+    fn is_zoomed_or_iconic(&self) -> bool {
+        false
+    }
+    fn is_iconic(&self) -> bool {
+        false
+    }
+    fn is_maximized(&self) -> bool {
+        false
+    }
+    fn toggle_maximize(&self) {}
+    fn query_window_origin(&self) -> Option<(i32, i32)> {
+        None
+    }
+    /// Return logical client `(x, y, width, height)` in GPUI display coordinates for geometry persistence.
+    /// When the window is maximized, implementations return the normal (restored) geometry clamped to the
+    /// current monitor's work area when available, and `None` when minimized.
+    fn query_window_geometry(&self) -> Option<(i32, i32, u32, u32)> {
+        None
+    }
     /// Return current outer window center `(x, y)` in physical screen pixels for multi-monitor HDR matching.
-    fn query_window_center_px(&self) -> Option<(i32, i32)>;
-    fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool);
-    fn request_graceful_close(&self);
+    fn query_window_center_px(&self) -> Option<(i32, i32)> {
+        None
+    }
+    fn resize_client_centered(&self, _target_cw: i32, _target_ch: i32, _restore_if_zoomed: bool) {}
+    fn request_graceful_close(&self) {}
 }
 
 /// Bind a platform-native video host to the given raw UI window handle (`HWND` / `NSView*`).
@@ -94,40 +118,4 @@ pub fn set_topmost_raw(ui_window_raw: isize, topmost: bool) {
 /// Headless/fallback no-op host for unsupported platforms and tests.
 pub struct FallbackVideoHost;
 
-impl VideoHost for FallbackVideoHost {
-    fn video_wid(&self) -> Option<i64> {
-        None
-    }
-    fn ui_window_raw(&self) -> Option<isize> {
-        None
-    }
-    fn set_video_layer_active(&self, _active: bool) {}
-    fn set_fullscreen_chrome(&self, _fullscreen: bool) {}
-    fn sync_mini_audio_window(&self, _mini: bool, _lyrics: bool, _playlist: bool) {}
-    fn begin_synchronized_drag(&self) {}
-    fn set_always_on_top(&self, _topmost: bool) {}
-    fn is_cursor_inside_window(&self) -> bool {
-        true
-    }
-    fn query_client_and_work_metrics(&self) -> Option<(i32, i32, i32, i32, f32)> {
-        None
-    }
-    fn is_zoomed_or_iconic(&self) -> bool {
-        false
-    }
-    fn is_iconic(&self) -> bool {
-        false
-    }
-    fn is_maximized(&self) -> bool {
-        false
-    }
-    fn toggle_maximize(&self) {}
-    fn query_window_origin(&self) -> Option<(i32, i32)> {
-        None
-    }
-    fn query_window_center_px(&self) -> Option<(i32, i32)> {
-        None
-    }
-    fn resize_client_centered(&self, _w: i32, _h: i32, _restore: bool) {}
-    fn request_graceful_close(&self) {}
-}
+impl VideoHost for FallbackVideoHost {}

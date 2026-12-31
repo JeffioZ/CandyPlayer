@@ -145,12 +145,13 @@ pub fn render_folder_import_window_content(
                 )),
         );
 
+    let busy = pending.confirmed;
     let footer = modal_footer_bar(
         ghost_button(
             "folder-imp-cancel-btn",
             ctrl.i18n.tr("action_cancel"),
             tokens,
-            false,
+            busy,
             cx.listener(|this, _, _, cx| {
                 this.ctrl.close_child_window(ChildWindowKind::FolderImport);
                 cx.notify();
@@ -168,10 +169,9 @@ pub fn render_folder_import_window_content(
                     ctrl.i18n.tr_fmt("folder_import_direct_fmt", &[("n", &d_s)]),
                     tokens,
                     false,
-                    false,
+                    busy,
                     cx.listener(|this, _, _, cx| {
-                        this.ctrl.confirm_folder_import(false);
-                        cx.notify();
+                        this.confirm_folder_import_async(false, cx);
                     }),
                 )
             }))
@@ -182,10 +182,9 @@ pub fn render_folder_import_window_content(
                     ctrl.i18n.tr_fmt("folder_import_all_fmt", &[("n", &t_s)])
                 },
                 tokens,
-                false,
+                busy,
                 cx.listener(|this, _, _, cx| {
-                    this.ctrl.confirm_folder_import(true);
-                    cx.notify();
+                    this.confirm_folder_import_async(true, cx);
                 }),
             ))
             .into_any_element(),

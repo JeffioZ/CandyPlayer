@@ -6,24 +6,29 @@ use image::{Rgb, RgbImage};
 /// Minimum BT.709 average luma required to accept a sampled thumbnail frame (skips pitch-black intros & fades).
 pub const MIN_NON_BLACK_LUMA: f32 = 18.0;
 
-/// Compute BT.709 average luma (`0.0..=255.0`) across an RGB frame using fast strided sampling.
+/// Compute BT.709 average luma (`0.0..=255.0`) across an RGB frame using fast anti-aliased strided sampling.
 pub fn compute_average_luma_rgb(img: &RgbImage) -> f32 {
     let raw = img.as_raw();
     let pixel_count = raw.len() / 3;
     if pixel_count == 0 {
         return 0.0;
     }
-    let stride = (pixel_count / 4096).max(1);
+    let mut stride = (pixel_count / 4096).max(1);
+    let w = img.width() as usize;
+    // Avoid vertical column aliasing when `width` is divisible by `stride`.
+    if stride > 1 && w > 0 && w.is_multiple_of(stride) {
+        stride += 1;
+    }
+    let step = stride * 3;
     let mut sum = 0.0f64;
     let mut sampled = 0usize;
     let mut idx = 0usize;
     while idx + 2 < raw.len() {
-        let r = f64::from(raw[idx]);
-        let g = f64::from(raw[idx + 1]);
-        let b = f64::from(raw[idx + 2]);
-        sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        sum += 0.2126 * f64::from(raw[idx])
+            + 0.7152 * f64::from(raw[idx + 1])
+            + 0.0722 * f64::from(raw[idx + 2]);
         sampled += 1;
-        idx += stride * 3;
+        idx += step;
     }
     if sampled == 0 {
         0.0
@@ -51,7 +56,8 @@ pub fn plan_contact_sheet_timestamps(duration_sec: f64, grid_dim: usize) -> Vec<
         .collect()
 }
 
-/// Compose `grid_dim x grid_dim` (`3x3`, `4x4`, `5x5`) RGB thumbnails onto a Mineral Cobalt dark contact sheet.
+/// Compose `grid_dim x grid_dim` (`3x3`, `4x4`, `5x5`) RGB thumbnails onto a Mineral Cobalt dark contact sheet
+/// using row-wise `copy_from_slice` blits.
 pub fn compose_contact_sheet(
     tiles: &[RgbImage],
     grid_dim: u32,
@@ -84,25 +90,30 @@ pub fn compose_contact_sheet(
         .ok_or_else(|| anyhow::anyhow!("contact sheet output height exceeds safe limit"))?;
     let mut canvas = RgbImage::from_pixel(out_w, out_h, Rgb([11, 14, 20]));
 
+    let dst_stride = out_w as usize * 3;
+    let dst_raw = canvas.as_mut();
     if include_header_band {
-        for y in 0..header_h {
-            for x in 0..out_w {
-                canvas.put_pixel(x, y, Rgb([18, 22, 30]));
-            }
+        let header_bytes = header_h as usize * dst_stride;
+        for px in dst_raw[..header_bytes].as_chunks_mut::<3>().0 {
+            *px = [18, 22, 30];
         }
     }
 
     for (idx, tile) in tiles.iter().take((grid_dim * grid_dim) as usize).enumerate() {
         let col = (idx as u32) % grid_dim;
         let row = (idx as u32) / grid_dim;
-        let ox = pad + col * (tile_w + pad);
-        let oy = header_h + pad + row * (tile_h + pad);
-        let max_w = tile.width().min(tile_w);
-        let max_h = tile.height().min(tile_h);
-        for ty in 0..max_h {
-            for tx in 0..max_w {
-                canvas.put_pixel(ox + tx, oy + ty, *tile.get_pixel(tx, ty));
-            }
+        let ox = (pad + col * (tile_w + pad)) as usize;
+        let oy = (header_h + pad + row * (tile_h + pad)) as usize;
+        let copy_w = tile.width().min(tile_w) as usize;
+        let copy_h = tile.height().min(tile_h) as usize;
+        let src_stride = tile.width() as usize * 3;
+        let row_bytes = copy_w * 3;
+        let src_raw = tile.as_raw();
+        for ty in 0..copy_h {
+            let src_off = ty * src_stride;
+            let dst_off = (oy + ty) * dst_stride + ox * 3;
+            dst_raw[dst_off..dst_off + row_bytes]
+                .copy_from_slice(&src_raw[src_off..src_off + row_bytes]);
         }
     }
 

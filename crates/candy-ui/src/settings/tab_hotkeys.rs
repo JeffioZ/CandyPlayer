@@ -215,6 +215,7 @@ pub fn render_tab_hotkeys(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
                     this.ctrl.recording_hotkey_action = Some(action);
                     this.ctrl.hotkey_conflict_notice = None;
                     cx.notify();

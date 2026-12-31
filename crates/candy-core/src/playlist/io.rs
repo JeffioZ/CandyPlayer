@@ -1,6 +1,7 @@
 //! Multi-format playlist import & export (`.m3u/.m3u8`, PotPlayer `.dpl`, VLC `.xspf`, `.pls`, `.cue`, `.wpl/.asx`).
 
 use crate::subtitle::encoding::decode_text_smart;
+use crate::util::{percent_decode, resolve_xml_general_ref, xml_escape, xml_unescape};
 use anyhow::Result;
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -98,19 +99,31 @@ pub fn export_xspf(entries: &[ImportedEntry]) -> String {
 
 fn resolve_entry_path(raw: &str, base_dir: &Path) -> String {
     let trimmed = raw.trim().trim_matches('"');
-    if trimmed.contains("://") && !trimmed.starts_with("file://") {
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_file_scheme = trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"));
+    if trimmed.contains("://") && !has_file_scheme {
         return trimmed.to_string();
     }
-    let cleaned = if let Some(rest) = trimmed.strip_prefix("file:///") {
+    let cleaned = if has_file_scheme {
+        let rest = &trimmed[7..];
+        let rest = rest
+            .strip_prefix('/')
+            .or_else(|| {
+                rest.get(..10)
+                    .filter(|p| p.eq_ignore_ascii_case("localhost/"))
+                    .map(|_| &rest[10..])
+            })
+            .unwrap_or(rest);
         let decoded = percent_decode(rest);
-        // On Windows `file:///C:/foo` -> `C:/foo`; on Unix `file:///Users/foo` -> `/Users/foo`.
-        if decoded.as_bytes().get(1) == Some(&b':') {
+        if decoded.as_bytes().get(1) == Some(&b':') || decoded.starts_with('/') {
             decoded
         } else {
             format!("/{decoded}")
         }
-    } else if let Some(rest) = trimmed.strip_prefix("file://") {
-        percent_decode(rest)
     } else {
         trimmed.to_string()
     };
@@ -122,54 +135,30 @@ fn resolve_entry_path(raw: &str, base_dir: &Path) -> String {
     }
 }
 
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
 fn parse_m3u(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
     let mut out = Vec::new();
     let mut pending_meta: Option<(Option<f64>, Option<String>)> = None;
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(rest) = line.strip_prefix("#EXTINF:") {
             let (dur_s, title_s) = rest.split_once(',').unwrap_or((rest, ""));
+            // Handle extended IPTV `#EXTINF:120 tvg-id="x",Title` by taking only the leading numeric token.
             let dur = dur_s
-                .trim()
-                .parse::<f64>()
-                .ok()
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f64>().ok())
                 .filter(|&d| d.is_finite() && d >= 0.0);
             let title = (!title_s.trim().is_empty()).then(|| title_s.trim().to_string());
             pending_meta = Some((dur, title));
         } else if !line.starts_with('#') {
             let (duration_sec, title) = pending_meta.take().unwrap_or((None, None));
-            out.push(ImportedEntry {
-                path_or_url: resolve_entry_path(line, base_dir),
-                title,
-                duration_sec,
-            });
+            let path_or_url = resolve_entry_path(line, base_dir);
+            if !path_or_url.is_empty() {
+                out.push(ImportedEntry {
+                    path_or_url,
+                    title,
+                    duration_sec,
+                });
+            }
         }
     }
     out
@@ -191,7 +180,7 @@ fn parse_dpl(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
             duration_sec: None,
         });
         match key {
-            "file" => entry.path_or_url = resolve_entry_path(val, base_dir),
+            "file" if !val.trim().is_empty() => entry.path_or_url = resolve_entry_path(val, base_dir),
             "title" => entry.title = Some(val.to_string()),
             "duration2" => {
                 entry.duration_sec = val
@@ -215,7 +204,10 @@ fn parse_pls(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
         if let Some((k, v)) = line.split_once('=') {
             let kl = k.trim().to_ascii_lowercase();
             if let Some(num) = kl.strip_prefix("file").and_then(|n| n.parse().ok()) {
-                files.insert(num, resolve_entry_path(v, base_dir));
+                let p = resolve_entry_path(v, base_dir);
+                if !p.is_empty() {
+                    files.insert(num, p);
+                }
             } else if let Some(num) = kl.strip_prefix("title").and_then(|n| n.parse().ok()) {
                 titles.insert(num, v.trim().to_string());
             }
@@ -233,9 +225,9 @@ fn parse_pls(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
 
 fn parse_xspf(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
     let mut out = Vec::new();
     let mut current_tag = String::new();
+    let mut buf = String::new();
     let mut loc: Option<String> = None;
     let mut title: Option<String> = None;
 
@@ -247,18 +239,39 @@ fn parse_xspf(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
                     loc = None;
                     title = None;
                 }
+                buf.clear();
                 current_tag = name;
             }
             Ok(Event::Text(t)) => {
-                let val = xml_unescape(t.as_ref());
-                if current_tag == "location" {
-                    loc = Some(resolve_entry_path(&val, base_dir));
-                } else if current_tag == "title" {
-                    title = Some(val);
+                if current_tag == "location" || current_tag == "title" {
+                    buf.push_str(t.as_ref());
+                }
+            }
+            Ok(Event::CData(c)) => {
+                if current_tag == "location" || current_tag == "title" {
+                    buf.push_str(c.as_ref());
+                }
+            }
+            Ok(Event::GeneralRef(g)) => {
+                if (current_tag == "location" || current_tag == "title")
+                    && let Some(resolved) = resolve_xml_general_ref(&g)
+                {
+                    buf.push_str(&resolved);
                 }
             }
             Ok(Event::End(e)) => {
-                if e.local_name().as_ref().eq_ignore_ascii_case("track")
+                let tag = e.local_name();
+                if tag.as_ref().eq_ignore_ascii_case("location") {
+                    let val = buf.trim();
+                    if !val.is_empty() {
+                        loc = Some(resolve_entry_path(val, base_dir));
+                    }
+                } else if tag.as_ref().eq_ignore_ascii_case("title") {
+                    let val = buf.trim();
+                    if !val.is_empty() {
+                        title = Some(val.to_string());
+                    }
+                } else if tag.as_ref().eq_ignore_ascii_case("track")
                     && let Some(path_or_url) = loc.take()
                 {
                     out.push(ImportedEntry {
@@ -267,6 +280,7 @@ fn parse_xspf(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
                         duration_sec: None,
                     });
                 }
+                buf.clear();
                 current_tag.clear();
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -292,11 +306,14 @@ fn parse_wpl_asx(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
                             || k.as_ref().eq_ignore_ascii_case("href")
                         {
                             let val = xml_unescape(&attr.value);
-                            out.push(ImportedEntry {
-                                path_or_url: resolve_entry_path(&val, base_dir),
-                                title: None,
-                                duration_sec: None,
-                            });
+                            let path_or_url = resolve_entry_path(&val, base_dir);
+                            if !path_or_url.is_empty() {
+                                out.push(ImportedEntry {
+                                    path_or_url,
+                                    title: None,
+                                    duration_sec: None,
+                                });
+                            }
                         }
                     }
                 }
@@ -332,19 +349,4 @@ fn parse_cue(text: &str, base_dir: &Path) -> Vec<ImportedEntry> {
         }
     }
     out
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-fn xml_unescape(s: &str) -> String {
-    s.replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
 }
