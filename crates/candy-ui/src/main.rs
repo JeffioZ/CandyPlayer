@@ -4,7 +4,7 @@ use candy_core::{
     config::{
         DataPaths,
         keymaps::KeymapTable,
-        settings::{Settings, compute_default_window_logical_size},
+        settings::{LogicalWorkArea, Settings, resolve_restored_window_geometry},
     },
     logging::LogController, storage::db::LibraryDb,
 };
@@ -23,7 +23,7 @@ fn main() {
         .spawn(CadenceAuraState::prewarm_static_frame);
 
     let paths = DataPaths::resolve();
-    let settings = Settings::load_or_default(&paths.config_toml);
+    let mut settings = Settings::load_or_default(&paths.config_toml);
     if !settings.general.allow_multi_instance && !candy_platform::acquire_single_instance_lock() {
         return;
     }
@@ -47,30 +47,8 @@ fn main() {
         let _ = platform.apply_file_associations(&settings.associations.selected_extensions);
     }
     let cli_media: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
+    let fallback_monitors = platform.enumerate_monitors();
 
-    let monitors = platform.enumerate_monitors();
-    let default_size = monitors
-        .iter()
-        .find(|m| m.is_primary)
-        .or_else(|| monitors.first())
-        .map(|m| {
-            let s = m.scale_factor.clamp(1.0, 4.0);
-            let ww = (m.work_area.right - m.work_area.left) as f32 / s;
-            let wh = (m.work_area.bottom - m.work_area.top) as f32 / s;
-            compute_default_window_logical_size(ww, wh)
-        })
-        .unwrap_or((1152.0, 648.0));
-
-    let has_saved_size = settings.general.saved_window_size.0 >= 640
-        && settings.general.saved_window_size.1 >= 380;
-    let (init_w, init_h) = if settings.general.remember_window_geometry && has_saved_size {
-        (
-            settings.general.saved_window_size.0.clamp(640, 2800) as f32,
-            settings.general.saved_window_size.1.clamp(380, 1600) as f32,
-        )
-    } else {
-        default_size
-    };
     let app = gpui_platform::application();
     app.on_open_urls(|urls| {
         candy_ui::app_shell::push_pending_open_urls(urls);
@@ -88,33 +66,76 @@ fn main() {
             }
         })
         .detach();
-        let bounds = if settings.general.remember_window_geometry
-            && let Some((sx, sy)) = settings.general.saved_window_pos
-        {
-            // Require meaningful visible intersection (>= 200x120 px) with a currently connected monitor's work area;
-            // if the previously saved monitor was unplugged, fall back cleanly to centered primary monitor.
-            let iw = init_w as i32;
-            let ih = init_h as i32;
-            let visible_on_connected = monitors.iter().any(|m| {
-                let s = m.scale_factor.clamp(1.0, 4.0);
-                let wl = (m.work_area.left as f32 / s).round() as i32;
-                let wt = (m.work_area.top as f32 / s).round() as i32;
-                let wr = (m.work_area.right as f32 / s).round() as i32;
-                let wb = (m.work_area.bottom as f32 / s).round() as i32;
-                let ov_w = (sx + iw).min(wr) - sx.max(wl);
-                let ov_h = (sy + ih).min(wb) - sy.max(wt);
-                ov_w >= 200 && ov_h >= 120
-            });
-            if visible_on_connected {
-                Bounds::new(gpui::point(px(sx as f32), px(sy as f32)), size(px(init_w), px(init_h)))
-            } else {
-                Bounds::centered(None, size(px(init_w), px(init_h)), cx)
-            }
+
+        // Prefer GPUI's own display work areas so restored coordinates and `display_id` match
+        // `gpui_platform_windows` / `gpui_platform_macos` DPI scaling 1:1.
+        let gpui_displays = cx.displays();
+        let primary_display_id = cx.primary_display().map(|d| d.id());
+        let work_areas: Vec<LogicalWorkArea> = if !gpui_displays.is_empty() {
+            gpui_displays
+                .iter()
+                .enumerate()
+                .map(|(idx, d)| {
+                    let vb = d.visible_bounds();
+                    LogicalWorkArea {
+                        left: f32::from(vb.origin.x),
+                        top: f32::from(vb.origin.y),
+                        width: f32::from(vb.size.width),
+                        height: f32::from(vb.size.height),
+                        is_primary: primary_display_id
+                            .map(|pid| pid == d.id())
+                            .unwrap_or(idx == 0),
+                    }
+                })
+                .collect()
         } else {
-            Bounds::centered(None, size(px(init_w), px(init_h)), cx)
+            fallback_monitors
+                .iter()
+                .map(|m| {
+                    let s = m.scale_factor.clamp(1.0, 4.0);
+                    LogicalWorkArea {
+                        left: m.work_area.left as f32 / s,
+                        top: m.work_area.top as f32 / s,
+                        width: (m.work_area.right - m.work_area.left) as f32 / s,
+                        height: (m.work_area.bottom - m.work_area.top) as f32 / s,
+                        is_primary: m.is_primary,
+                    }
+                })
+                .collect()
         };
+
+        let restored = resolve_restored_window_geometry(&settings.general, &work_areas);
+        let target_display_id = restored
+            .monitor_index
+            .and_then(|idx| gpui_displays.get(idx).map(|d| d.id()))
+            .or(primary_display_id);
+
+        // Self-heal persisted off-screen/oversized bounds immediately so stale unplugged-display
+        // coordinates cannot survive even if the user immediately maximizes or exits.
+        if settings.general.remember_window_geometry && restored.clamped {
+            settings.general.saved_window_pos = Some((
+                restored.left.round() as i32,
+                restored.top.round() as i32,
+            ));
+            settings.general.saved_window_size = (
+                restored.width.round().max(480.0) as u32,
+                restored.height.round().max(270.0) as u32,
+            );
+            let _ = settings.save_atomic(&paths.config_toml);
+        }
+
+        let bounds = if restored.centered && gpui_displays.is_empty() {
+            Bounds::centered(target_display_id, size(px(restored.width), px(restored.height)), cx)
+        } else {
+            Bounds::new(
+                gpui::point(px(restored.left), px(restored.top)),
+                size(px(restored.width), px(restored.height)),
+            )
+        };
+        let restore_maximized = restored.restore_maximized;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: target_display_id,
             titlebar: Some(TitlebarOptions {
                 title: Some("CandyPlayer".into()),
                 appears_transparent: true,
@@ -164,11 +185,20 @@ fn main() {
                     ctrl.chrome_visible = cursor_in || ctrl.settings.general.chrome_always_visible;
                 }
             }
-            window.defer(cx, |win, _| win.activate_window());
+            let host_for_max = restore_maximized.then(|| video_host.clone()).flatten();
+            window.defer(cx, move |win, _| {
+                win.activate_window();
+                if let Some(host) = host_for_max {
+                    host.toggle_maximize();
+                }
+            });
             let shell = cx.new(|cx| PlayerShell::new(ctrl, video_host, main_hwnd, cx));
             let shell_for_close = shell.clone();
             window.on_window_should_close(cx, move |_win, cx| {
                 shell_for_close.update(cx, |s, _| {
+                    if !s.ctrl.close_fade_pump_started {
+                        s.capture_window_geometry_for_exit();
+                    }
                     let _ = s.ctrl.engine.set_volume(0);
                     let _ = s.ctrl.engine.set_paused(true);
                     s.ctrl.on_app_shutdown();

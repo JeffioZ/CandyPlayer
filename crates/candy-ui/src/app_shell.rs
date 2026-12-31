@@ -659,21 +659,27 @@ impl PlayerShell {
                     self.begin_graceful_window_close(cx);
                     return;
                 }
+                let mut geom_saved = false;
                 if let Some((lw, lh)) = window_anim::take_user_manual_resized() {
                     self.ctrl.window_scale_preset = None;
                     self.ctrl.settings.general.saved_window_size = (lw, lh);
-                    let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
+                    self.ctrl.settings.general.saved_window_maximized = false;
+                    geom_saved = true;
                     dirty = true;
                 }
                 if let Some((lx, ly)) = window_anim::take_user_manual_moved() {
                     self.ctrl.settings.general.saved_window_pos = Some((lx, ly));
-                    let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
+                    self.ctrl.settings.general.saved_window_maximized = false;
+                    geom_saved = true;
                     self.ctrl.window_center_px = host.query_window_center_px();
                     let prev_hdr = self.ctrl.display_hdr_enabled;
                     if self.ctrl.refresh_display_hdr_state() != prev_hdr {
                         self.ctrl.apply_engine_smart_policy();
                         dirty = true;
                     }
+                }
+                if geom_saved {
+                    let _ = self.ctrl.settings.save_atomic(&self.ctrl.paths.config_toml);
                 }
 
                 for tb_cmd in drain_taskbar_commands() {

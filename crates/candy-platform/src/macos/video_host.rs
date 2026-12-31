@@ -642,11 +642,25 @@ impl VideoHost for MacVideoHost {
     }
 
     fn query_window_origin(&self) -> Option<(i32, i32)> {
+        if self.is_zoomed_or_iconic() {
+            return None;
+        }
+        let (x, y, _, _) = self.query_window_geometry()?;
+        Some((x, y))
+    }
+
+    fn query_window_geometry(&self) -> Option<(i32, i32, u32, u32)> {
+        if self.is_zoomed_or_iconic() {
+            return None;
+        }
         unsafe {
             let ui_win = window_from_ns_view(self.ui_view_raw)?;
             let frame: CGRect = msg_send![ui_win, frame];
             let primary_h = primary_screen_height_pt();
-            Some(appkit_rect_to_top_left_origin(frame, primary_h))
+            let (x, y) = appkit_rect_to_top_left_origin(frame, primary_h);
+            let w = frame.size.width.round().max(480.0) as u32;
+            let h = frame.size.height.round().max(270.0) as u32;
+            Some((x, y, w, h))
         }
     }
 

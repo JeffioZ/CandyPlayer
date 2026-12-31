@@ -143,6 +143,7 @@ pub struct GeneralSettings {
     pub remember_window_geometry: bool,
     pub saved_window_size: (u32, u32),
     pub saved_window_pos: Option<(i32, i32)>,
+    pub saved_window_maximized: bool,
     pub pin_mode: PinMode,
     pub edge_snap: bool,
     pub chrome_always_visible: bool,
@@ -162,6 +163,7 @@ impl Default for GeneralSettings {
             remember_window_geometry: true,
             saved_window_size: (0, 0),
             saved_window_pos: None,
+            saved_window_maximized: false,
             pin_mode: PinMode::Off,
             edge_snap: true,
             chrome_always_visible: false,
@@ -486,4 +488,195 @@ pub fn compute_default_window_logical_size(work_w: f32, work_h: f32) -> (f32, f3
         return ((floored_h * (16.0 / 9.0)).round(), floored_h);
     }
     (snapped_w, snapped_h)
+}
+
+/// Logical work area of a connected display (matching GPUI `PlatformDisplay::visible_bounds()`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogicalWorkArea {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub is_primary: bool,
+}
+
+/// Safe, clamped startup window geometry guaranteed to sit 100% inside a connected monitor's work area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RestoredWindowGeometry {
+    pub monitor_index: Option<usize>,
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub centered: bool,
+    pub clamped: bool,
+    pub restore_maximized: bool,
+}
+
+/// Fit a requested logical window size `(req_w, req_h)` strictly within `(work_w, work_h)`,
+/// preserving aspect ratio when shrinking an oversized window (e.g. after unplugging a 4K display).
+fn clamp_logical_size_to_work_area(req_w: f32, req_h: f32, work_w: f32, work_h: f32) -> (f32, f32) {
+    let max_w = work_w.max(320.0);
+    let max_h = work_h.max(200.0);
+    let min_w = 480.0_f32.min(max_w);
+    let min_h = 270.0_f32.min(max_h);
+    let mut w = req_w.clamp(min_w, 3840.0);
+    let mut h = req_h.clamp(min_h, 2160.0);
+    if w > max_w || h > max_h {
+        let scale = (max_w / w).min(max_h / h);
+        w = (w * scale).round().clamp(min_w, max_w);
+        h = (h * scale).round().clamp(min_h, max_h);
+    }
+    (w, h)
+}
+
+/// Resolve startup window bounds from persisted `GeneralSettings` against currently connected displays.
+///
+/// Guarantees:
+/// - The resolved `(width, height)` never exceeds the chosen monitor's logical work area.
+/// - All four edges `[left, left + width]` × `[top, top + height]` sit strictly inside that monitor's work area.
+/// - If the previously saved monitor was unplugged (saved center outside all monitors and <50% area visible),
+///   falls back cleanly to centered placement on the primary monitor.
+pub fn resolve_restored_window_geometry(
+    general: &GeneralSettings,
+    monitors: &[LogicalWorkArea],
+) -> RestoredWindowGeometry {
+    let primary_idx = monitors
+        .iter()
+        .position(|m| m.is_primary)
+        .or_else(|| (!monitors.is_empty()).then_some(0));
+
+    let Some(p_idx) = primary_idx else {
+        let (w, h) = (1152.0, 648.0);
+        return RestoredWindowGeometry {
+            monitor_index: None,
+            left: 0.0,
+            top: 0.0,
+            width: w,
+            height: h,
+            centered: true,
+            clamped: false,
+            restore_maximized: false,
+        };
+    };
+
+    let primary = monitors[p_idx];
+    let (def_w, def_h) = compute_default_window_logical_size(primary.width, primary.height);
+    let (def_w, def_h) = clamp_logical_size_to_work_area(def_w, def_h, primary.width, primary.height);
+
+    if !general.remember_window_geometry {
+        return RestoredWindowGeometry {
+            monitor_index: Some(p_idx),
+            left: (primary.left + (primary.width - def_w) * 0.5).round(),
+            top: (primary.top + (primary.height - def_h) * 0.5).round(),
+            width: def_w,
+            height: def_h,
+            centered: true,
+            clamped: false,
+            restore_maximized: false,
+        };
+    }
+
+    let has_saved_size = general.saved_window_size.0 >= 480 && general.saved_window_size.1 >= 270;
+    let req_w = if has_saved_size {
+        general.saved_window_size.0.clamp(480, 3840) as f32
+    } else {
+        def_w
+    };
+    let req_h = if has_saved_size {
+        general.saved_window_size.1.clamp(270, 2160) as f32
+    } else {
+        def_h
+    };
+    let restore_maximized = general.saved_window_maximized;
+
+    if let Some((sx, sy)) = general.saved_window_pos {
+        let sx_f = sx as f32;
+        let sy_f = sy as f32;
+        let cx = sx_f + req_w * 0.5;
+        let cy = sy_f + req_h * 0.5;
+        let saved_area = (req_w * req_h).max(1.0);
+
+        // Pick the connected monitor that contains the saved window's center (preferred),
+        // or overlaps at least 50% of its area.
+        let mut best: Option<(usize, bool, f32)> = None;
+        for (idx, m) in monitors.iter().enumerate() {
+            if !m.width.is_finite() || !m.height.is_finite() || m.width <= 0.0 || m.height <= 0.0 {
+                continue;
+            }
+            let mr = m.left + m.width;
+            let mb = m.top + m.height;
+            let ov_w = ((sx_f + req_w).min(mr) - sx_f.max(m.left)).max(0.0);
+            let ov_h = ((sy_f + req_h).min(mb) - sy_f.max(m.top)).max(0.0);
+            let ov_area = ov_w * ov_h;
+            let center_inside = cx >= m.left && cx <= mr && cy >= m.top && cy <= mb;
+            let half_visible = ov_area >= saved_area * 0.5 && ov_w >= 200.0 && ov_h >= 120.0;
+            if center_inside || half_visible {
+                let better = match best {
+                    None => true,
+                    Some((_, best_center, best_area)) => {
+                        (center_inside && !best_center)
+                            || (center_inside == best_center && ov_area > best_area)
+                    }
+                };
+                if better {
+                    best = Some((idx, center_inside, ov_area));
+                }
+            }
+        }
+
+        if let Some((m_idx, _, _)) = best {
+            let m = monitors[m_idx];
+            let (w, h) = clamp_logical_size_to_work_area(req_w, req_h, m.width, m.height);
+            let max_left = (m.left + m.width - w).max(m.left);
+            let max_top = (m.top + m.height - h).max(m.top);
+            let left = sx_f.clamp(m.left, max_left).round();
+            let top = sy_f.clamp(m.top, max_top).round();
+            let clamped = (left - sx_f).abs() > 1.0
+                || (top - sy_f).abs() > 1.0
+                || (w - req_w).abs() > 1.0
+                || (h - req_h).abs() > 1.0;
+            return RestoredWindowGeometry {
+                monitor_index: Some(m_idx),
+                left,
+                top,
+                width: w,
+                height: h,
+                centered: false,
+                clamped,
+                restore_maximized,
+            };
+        }
+
+        // Saved monitor was unplugged (or window sat mostly off-screen): rescue onto primary monitor centered.
+        let (w, h) = if req_w > primary.width || req_h > primary.height {
+            (def_w, def_h)
+        } else {
+            clamp_logical_size_to_work_area(req_w, req_h, primary.width, primary.height)
+        };
+        return RestoredWindowGeometry {
+            monitor_index: Some(p_idx),
+            left: (primary.left + (primary.width - w) * 0.5).round(),
+            top: (primary.top + (primary.height - h) * 0.5).round(),
+            width: w,
+            height: h,
+            centered: true,
+            clamped: true,
+            restore_maximized,
+        };
+    }
+
+    // No saved position yet: center clamped size on primary monitor.
+    let (w, h) = clamp_logical_size_to_work_area(req_w, req_h, primary.width, primary.height);
+    let clamped = (w - req_w).abs() > 1.0 || (h - req_h).abs() > 1.0;
+    RestoredWindowGeometry {
+        monitor_index: Some(p_idx),
+        left: (primary.left + (primary.width - w) * 0.5).round(),
+        top: (primary.top + (primary.height - h) * 0.5).round(),
+        width: w,
+        height: h,
+        centered: true,
+        clamped,
+        restore_maximized,
+    }
 }

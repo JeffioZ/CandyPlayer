@@ -15,8 +15,9 @@ use parking_lot::Mutex;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::core::BOOL;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -205,7 +206,6 @@ pub fn record_manual_size_move_exit(ui: HWND, is_mini_mode: bool) {
             return;
         }
         let mut cr = RECT::default();
-        let mut wr = RECT::default();
         let dpi = GetDpiForWindow(ui).max(96) as f32;
         let scale = dpi / 96.0;
         let mut ev = MANUAL_EVENTS.lock();
@@ -216,11 +216,20 @@ pub fn record_manual_size_move_exit(ui: HWND, is_mini_mode: bool) {
                 ev.resized = Some((lw as u32, lh as u32));
             }
         }
-        if GetWindowRect(ui, &mut wr).is_ok() {
+        let mut origin = POINT { x: 0, y: 0 };
+        if ClientToScreen(ui, &mut origin).as_bool() {
             ev.moved = Some((
-                (wr.left as f32 / scale).round() as i32,
-                (wr.top as f32 / scale).round() as i32,
+                (origin.x as f32 / scale).round() as i32,
+                (origin.y as f32 / scale).round() as i32,
             ));
+        } else {
+            let mut wr = RECT::default();
+            if GetWindowRect(ui, &mut wr).is_ok() {
+                ev.moved = Some((
+                    (wr.left as f32 / scale).round() as i32,
+                    (wr.top as f32 / scale).round() as i32,
+                ));
+            }
         }
     }
 }

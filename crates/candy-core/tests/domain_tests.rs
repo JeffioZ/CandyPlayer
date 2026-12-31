@@ -647,3 +647,96 @@ fn regression_overhaul_core_edge_cases() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn window_geometry_restoration_clamps_unplugged_oversized_and_maximized_states() {
+    use candy_core::config::settings::{
+        GeneralSettings, LogicalWorkArea, resolve_restored_window_geometry,
+    };
+
+    let laptop = LogicalWorkArea {
+        left: 0.0,
+        top: 0.0,
+        width: 1280.0,
+        height: 680.0,
+        is_primary: true,
+    };
+    let external_right = LogicalWorkArea {
+        left: 1280.0,
+        top: 0.0,
+        width: 1920.0,
+        height: 1040.0,
+        is_primary: false,
+    };
+
+    // 1. Saved on unplugged 4K external monitor (which was primary at 0,0) with oversized dimensions 1800x1050:
+    //    must shrink proportionally to fit inside 1280x680 laptop work area with ALL 4 edges on screen.
+    let g1 = GeneralSettings {
+        remember_window_geometry: true,
+        saved_window_size: (1800, 1050),
+        saved_window_pos: Some((200, 100)),
+        saved_window_maximized: false,
+        ..Default::default()
+    };
+    let r1 = resolve_restored_window_geometry(&g1, &[laptop]);
+    assert!(r1.clamped);
+    assert!(r1.left >= laptop.left && r1.left + r1.width <= laptop.left + laptop.width);
+    assert!(r1.top >= laptop.top && r1.top + r1.height <= laptop.top + laptop.height);
+    assert!(r1.width <= laptop.width && r1.height <= laptop.height);
+
+    // 2. Saved partially off-screen right/bottom (only top-left 380x230 corner inside laptop screen):
+    //    must clamp completely inside 1280x680 rather than leaving the right/bottom off-screen.
+    let g2 = GeneralSettings {
+        remember_window_geometry: true,
+        saved_window_size: (1152, 648),
+        saved_window_pos: Some((900, 450)),
+        saved_window_maximized: false,
+        ..Default::default()
+    };
+    let r2 = resolve_restored_window_geometry(&g2, &[laptop]);
+    assert!(r2.clamped);
+    assert!(r2.left >= laptop.left && r2.left + r2.width <= laptop.left + laptop.width);
+    assert!(r2.top >= laptop.top && r2.top + r2.height <= laptop.top + laptop.height);
+
+    // 3. Saved completely on unplugged right external monitor -> rescued & centered on laptop primary.
+    let g3 = GeneralSettings {
+        remember_window_geometry: true,
+        saved_window_size: (1152, 648),
+        saved_window_pos: Some((1500, 120)),
+        saved_window_maximized: false,
+        ..Default::default()
+    };
+    let r3 = resolve_restored_window_geometry(&g3, &[laptop]);
+    assert!(r3.centered);
+    assert!(r3.clamped);
+    assert_eq!(r3.monitor_index, Some(0));
+    assert_eq!((r3.left, r3.top, r3.width, r3.height), (64.0, 16.0, 1152.0, 648.0));
+
+    // 4. Saved maximized state is preserved while still clamping normal restore bounds onto laptop.
+    let g4 = GeneralSettings {
+        remember_window_geometry: true,
+        saved_window_size: (1920, 1080),
+        saved_window_pos: Some((1600, 100)),
+        saved_window_maximized: true,
+        ..Default::default()
+    };
+    let r4 = resolve_restored_window_geometry(&g4, &[laptop]);
+    assert!(r4.restore_maximized);
+    assert!(r4.clamped);
+    assert!(r4.left >= laptop.left && r4.left + r4.width <= laptop.left + laptop.width);
+    assert!(r4.top >= laptop.top && r4.top + r4.height <= laptop.top + laptop.height);
+
+    // 5. External monitor still connected -> restores exact coordinates on secondary monitor index 1.
+    let g5 = GeneralSettings {
+        remember_window_geometry: true,
+        saved_window_size: (1280, 720),
+        saved_window_pos: Some((1500, 120)),
+        saved_window_maximized: false,
+        ..Default::default()
+    };
+    let r5 = resolve_restored_window_geometry(&g5, &[laptop, external_right]);
+    assert_eq!(r5.monitor_index, Some(1));
+    assert!(!r5.clamped);
+    assert_eq!((r5.left, r5.top, r5.width, r5.height), (1500.0, 120.0, 1280.0, 720.0));
+}
+
+

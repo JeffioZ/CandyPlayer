@@ -114,17 +114,32 @@ impl PlayerShell {
         self.ctrl.show_hud(msg, None, false);
     }
 
+    pub fn capture_window_geometry_for_exit(&mut self) {
+        if !self.ctrl.settings.general.remember_window_geometry
+            || self.ctrl.is_fullscreen
+            || self.ctrl.snapshot.mini_audio_mode
+        {
+            return;
+        }
+        let Some(host) = &self.video_host else {
+            return;
+        };
+        if host.is_iconic() {
+            return;
+        }
+        self.ctrl.settings.general.saved_window_maximized = host.is_maximized();
+        if let Some((x, y, w, h)) = host.query_window_geometry() {
+            self.ctrl.settings.general.saved_window_pos = Some((x, y));
+            self.ctrl.settings.general.saved_window_size = (w, h);
+        }
+    }
+
     pub fn begin_graceful_window_close(&mut self, cx: &mut Context<Self>) {
         if self.ctrl.close_fade_pump_started {
             return;
         }
         self.ctrl.close_fade_pump_started = true;
-        if let Some(host) = &self.video_host
-            && !self.ctrl.is_fullscreen
-            && let Some(pos) = host.query_window_origin()
-        {
-            self.ctrl.settings.general.saved_window_pos = Some(pos);
-        }
+        self.capture_window_geometry_for_exit();
         let _ = self.ctrl.engine.set_volume(0);
         let _ = self.ctrl.engine.set_paused(true);
         if let Some(host) = &self.video_host {
