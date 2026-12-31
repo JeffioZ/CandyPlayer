@@ -7,6 +7,8 @@ use oldwin_targets as _;
 
 mod app;
 mod backdrop;
+#[cfg(target_family = "windows")]
+mod combase_compat;
 mod demo_tracks;
 mod theme;
 mod video_layer;

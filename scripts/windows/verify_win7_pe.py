@@ -23,6 +23,7 @@ IMAGE_SUBSYSTEM_WINDOWS_CUI = 3
 FORBIDDEN_DLL_PREFIXES = (
     "api-ms-win-crt-",
     "api-ms-win-core-synch-l1-2-",
+    "api-ms-win-core-com-",
     "api-ms-win-core-path-",
     "api-ms-win-core-winrt-",
     "ext-ms-win-",
@@ -33,6 +34,7 @@ FORBIDDEN_DLL_PREFIXES = (
 FORBIDDEN_DLLS = {
     "ucrtbase.dll",
     "bcryptprimitives.dll",
+    "combase.dll",
     "dcomp.dll",
     "d3d12.dll",
     "shcore.dll",
