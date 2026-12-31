@@ -224,23 +224,18 @@ impl CandyWin7App {
         }
     }
 
-    /// Returns `(state_code: 0=idle, 1=playing, 2=paused, progress_0_1)` for Win7+ `ITaskbarList3`.
+    /// Returns `(state_code: 0=idle, 1=playing, 2=paused, position_sec, duration_sec)` for Win7+ `ITaskbarList3`.
     #[cfg(target_family = "windows")]
-    pub fn taskbar_progress_state(&self) -> (u8, f32) {
+    pub fn taskbar_progress_state(&self) -> (u8, f64, f64) {
         if self.state.current_index.is_none() || self.state.stage_mode == StageMode::Empty {
-            return (0, 0.0);
+            return (0, 0.0, 0.0);
         }
         let dur = self.state.active_duration_sec();
         let pos = self.state.active_position_sec();
-        let pct = if dur > 0.1 {
-            (pos / dur).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
         if self.state.active_paused() {
-            (2, pct)
+            (2, pos, dur)
         } else {
-            (1, pct)
+            (1, pos, dur)
         }
     }
 

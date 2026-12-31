@@ -23,7 +23,9 @@ use candy_engine::mpv::client::MpvPlaybackEngine;
 #[cfg(target_family = "windows")]
 use candy_platform::windows::display_gpu::enumerate_win32_monitors;
 #[cfg(target_family = "windows")]
-use candy_platform::windows::taskbar::{TaskbarPlaybackState, update_taskbar_progress};
+use candy_platform::TaskbarPlaybackState;
+#[cfg(target_family = "windows")]
+use candy_platform::windows::taskbar::update_taskbar_progress;
 #[cfg(target_family = "windows")]
 use candy_platform::windows::video_host::{DualLayerHdrHost, apply_dark_rounded_chrome};
 use egui::{ViewportCommand, ViewportId, ViewportInfo};
@@ -446,13 +448,13 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
     #[cfg(target_family = "windows")]
     if rt.last_taskbar_sync.elapsed() >= Duration::from_millis(250) {
         rt.last_taskbar_sync = Instant::now();
-        let (state, progress) = rt.app.taskbar_progress_state();
+        let (state, pos, dur) = rt.app.taskbar_progress_state();
         let tb_state = match state {
             0 => TaskbarPlaybackState::Idle,
             1 => TaskbarPlaybackState::Playing,
             _ => TaskbarPlaybackState::Paused,
         };
-        update_taskbar_progress(rt.hwnd_raw, tb_state, progress);
+        update_taskbar_progress(rt.hwnd_raw, tb_state, pos, dur);
     }
 }
 
