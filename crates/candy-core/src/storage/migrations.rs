@@ -108,6 +108,8 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
             );
             INSERT OR REPLACE INTO media_fts_map (path, fts_rowid)
                 SELECT path, rowid FROM media_fts;
+            DELETE FROM media_fts
+                WHERE rowid NOT IN (SELECT fts_rowid FROM media_fts_map);
             "#,
         )?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;

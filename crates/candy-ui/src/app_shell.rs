@@ -1501,12 +1501,20 @@ impl Render for PlayerShell {
 
         if !chrome_settled_offscreen {
             let chrome_target = if show_chrome { 1.0 } else { 0.0 };
+            let chrome_spring = || {
+                let s = soft_chrome_spring(chrome_target);
+                if self.ctrl.snapshot.media_kind == MediaKind::Video && chrome_target > 0.5 {
+                    s.from(0.0)
+                } else {
+                    s
+                }
+            };
 
             // Smooth spring-driven Titlebar (`-12px -> 0px` + `opacity`, moves off-viewport when settled at 0)
             root = root.child(
                 div().absolute().left_0().right_0().child(render_titlebar(self, win_w, cx)).with_spring(
                     "chrome-top-spring",
-                    soft_chrome_spring(chrome_target),
+                    chrome_spring(),
                     |el, v| el.top(px(if v <= 0.015 { -80.0 } else { -12.0 * (1.0 - v) })).opacity(v),
                 ),
             );
@@ -1536,7 +1544,7 @@ impl Render for PlayerShell {
                         Some(tokens.fg_icon_hover),
                         "playlist-edge-ear",
                     ))
-                    .with_spring("chrome-ear-spring", soft_chrome_spring(chrome_target), |el, v| {
+                    .with_spring("chrome-ear-spring", chrome_spring(), |el, v| {
                         el.right(px(if v <= 0.015 { -40.0 } else { -8.0 * (1.0 - v) })).opacity(v * 0.85)
                     });
                 root = root.child(ear);
@@ -1546,7 +1554,7 @@ impl Render for PlayerShell {
             root = root.child(
                 div().absolute().left_0().right_0().child(render_control_bar(self, win_w, cx)).with_spring(
                     "chrome-bottom-spring",
-                    soft_chrome_spring(chrome_target),
+                    chrome_spring(),
                     |el, v| el.bottom(px(if v <= 0.015 { -130.0 } else { -16.0 * (1.0 - v) })).opacity(v),
                 ),
             );

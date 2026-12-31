@@ -186,10 +186,17 @@ fn main() {
                 }
             }
             let host_for_max = restore_maximized.then(|| video_host.clone()).flatten();
-            window.defer(cx, move |win, _| {
+            window.defer(cx, move |win, cx| {
                 win.activate_window();
                 if let Some(host) = host_for_max {
-                    host.toggle_maximize();
+                    // `activate_window()` on Windows enqueues `set_window_placement()` onto GPUI's
+                    // FIFO foreground executor; spawning `toggle_maximize()` onto the same executor
+                    // guarantees `SetWindowPlacement` completes before `WM_CANDY_TOGGLE_MAXIMIZE` fires.
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            host.toggle_maximize();
+                        })
+                        .detach();
                 }
             });
             let shell = cx.new(|cx| PlayerShell::new(ctrl, video_host, main_hwnd, cx));
