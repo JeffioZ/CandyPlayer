@@ -68,6 +68,11 @@ unsafe extern "C" {
 /// Acquire an exclusive non-blocking advisory lock in `$TMPDIR/candyplayer.instance.lock`.
 /// Returns `false` if another CandyPlayer process already holds the lock.
 pub fn try_acquire_single_instance_lock() -> bool {
+    let slot = SINGLE_INSTANCE_LOCK.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock();
+    if guard.is_some() {
+        return true;
+    }
     let lock_path = std::env::temp_dir().join("candyplayer.instance.lock");
     let Ok(file) = OpenOptions::new()
         .create(true)
@@ -84,8 +89,7 @@ pub fn try_acquire_single_instance_lock() -> bool {
         return false;
     }
 
-    let slot = SINGLE_INSTANCE_LOCK.get_or_init(|| Mutex::new(None));
-    *slot.lock() = Some(file);
+    *guard = Some(file);
     true
 }
 
@@ -128,6 +132,10 @@ pub fn read_battery_status() -> BatteryStatus {
 /// Pure-Rust parser for `pmset -g batt` output.
 pub fn parse_pmset_batt(text: &str) -> BatteryStatus {
     let mut status = BatteryStatus::default();
+    let header_ac_power = text
+        .lines()
+        .next()
+        .is_some_and(|first| first.to_ascii_lowercase().contains("ac power"));
     for line in text.lines() {
         if !line.contains("InternalBattery") {
             continue;
@@ -135,15 +143,19 @@ pub fn parse_pmset_batt(text: &str) -> BatteryStatus {
         status.has_battery = true;
         let lower = line.to_ascii_lowercase();
         let tokens: Vec<&str> = lower.split(';').map(str::trim).collect();
-        let is_discharging = tokens.iter().any(|t| *t == "discharging" || t.starts_with("discharging "));
+        let is_discharging = tokens
+            .iter()
+            .any(|t| *t == "discharging" || t.starts_with("discharging "));
         status.is_charging = !is_discharging
-            && (tokens.iter().any(|t| {
-                *t == "charging"
-                    || *t == "charged"
-                    || *t == "finishing charge"
-                    || t.starts_with("charging ")
-                    || t.starts_with("finishing charge")
-            }) || lower.contains("ac power"));
+            && (header_ac_power
+                || tokens.iter().any(|t| {
+                    *t == "charging"
+                        || *t == "charged"
+                        || *t == "finishing charge"
+                        || t.starts_with("charging ")
+                        || t.starts_with("finishing charge")
+                })
+                || lower.contains("ac power"));
 
         if let Some(pct_pos) = line.find('%') {
             let before = &line[..pct_pos];
@@ -161,7 +173,6 @@ pub fn parse_pmset_batt(text: &str) -> BatteryStatus {
             }
         }
 
-        // Parse remaining time like `4:32 remaining`
         if let Some(rem_idx) = lower.find(" remaining") {
             let prefix = &line[..rem_idx];
             if let Some(token) = prefix.split_whitespace().last()
@@ -177,11 +188,5 @@ pub fn parse_pmset_batt(text: &str) -> BatteryStatus {
 }
 
 pub fn local_clock_hhmm() -> String {
-    let Ok(out) = Command::new("/bin/date").arg("+%H:%M").output() else {
-        return String::new();
-    };
-    if !out.status.success() {
-        return String::new();
-    }
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    crate::posix_local_clock_hhmm()
 }

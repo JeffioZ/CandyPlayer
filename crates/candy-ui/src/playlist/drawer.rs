@@ -309,6 +309,20 @@ pub fn render_playlist_drawer(
                                 .iter()
                                 .all(|it| it.media_kind == candy_core::state::MediaKind::Audio));
 
+                    let multi_drag_payload = (ctrl.playlist_selected.len() > 1).then(|| {
+                        let paths: Vec<String> = ctrl
+                            .playlist_items
+                            .iter()
+                            .filter(|i| ctrl.playlist_selected.contains(&i.path))
+                            .map(|i| i.path.clone())
+                            .collect();
+                        let n_s = paths.len().to_string();
+                        crate::playlist::DragPlaylistPayload {
+                            paths,
+                            label: ctrl.i18n.tr_fmt("pl_move_n_fmt", &[("n", &n_s)]),
+                        }
+                    });
+
                     for (idx, item) in filtered
                         .into_iter()
                         .enumerate()
@@ -317,19 +331,10 @@ pub fn render_playlist_drawer(
                     {
                         let is_cur = item.path == active_path;
                         let is_sel = ctrl.playlist_selected.contains(&item.path);
-                        let drag_payload = if is_sel && ctrl.playlist_selected.len() > 1 {
-                            let paths: Vec<String> = ctrl
-                                .playlist_items
-                                .iter()
-                                .filter(|i| ctrl.playlist_selected.contains(&i.path))
-                                .map(|i| i.path.clone())
-                                .collect();
-                            let count = paths.len();
-                            let n_s = count.to_string();
-                            crate::playlist::DragPlaylistPayload {
-                                paths,
-                                label: ctrl.i18n.tr_fmt("pl_move_n_fmt", &[("n", &n_s)]),
-                            }
+                        let drag_payload = if is_sel
+                            && let Some(multi) = &multi_drag_payload
+                        {
+                            multi.clone()
                         } else {
                             crate::playlist::DragPlaylistPayload {
                                 paths: vec![item.path.clone()],

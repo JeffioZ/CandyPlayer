@@ -8,15 +8,13 @@ use crate::components::button::secondary_button;
 use crate::components::media_cover::{CoverArtKind, render_default_cover};
 use crate::components::svg_icon::{IconKind, render_icon_hoverable};
 use candy_core::audio_meta::cover::CoverSource;
-use candy_core::config::settings::MouseWheelAction;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, BoxShadow, Context, ImageSource, InteractiveElement,
     IntoElement, MouseButton, ObjectFit, ParentElement, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled,
-    StyledImage as _, div, ease_out_quint, hsla, img, point, px,
+    StatefulInteractiveElement, Styled, StyledImage as _, div, ease_out_quint, hsla, img, point,
+    px,
 };
 use std::sync::Arc;
-use std::time::Instant;
 
 pub fn render_audio_album_stage(
     shell: &PlayerShell,
@@ -323,42 +321,7 @@ pub fn render_audio_album_stage(
                 .items_center()
                 .justify_center()
                 .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                    this.ctrl.last_pointer_activity = Instant::now();
-                    this.ctrl.platform.set_cursor_visible(true);
-                    if this.ctrl.has_modal_open() {
-                        return;
-                    }
-                    let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
-                    if dy.abs() < 0.5 {
-                        return;
-                    }
-                    match this.ctrl.settings.playback.mouse_wheel {
-                        MouseWheelAction::Volume => {
-                            let delta = if dy > 0.0 { 5 } else { -5 };
-                            this.ctrl.adjust_volume(delta, dy > 0.0);
-                            cx.notify();
-                        }
-                        MouseWheelAction::Seek => {
-                            let step = if dy > 0.0 {
-                                f64::from(this.ctrl.settings.playback.seek_forward_secs)
-                            } else {
-                                -f64::from(this.ctrl.settings.playback.seek_backward_secs)
-                            };
-                            let _ = this.ctrl.engine.seek_relative(step);
-                            this.ctrl.show_hud_typed(
-                                crate::controller::HudKind::Seek,
-                                if step > 0.0 {
-                                    format!("快进 +{step:.0}s")
-                                } else {
-                                    format!("快退 {step:.0}s")
-                                },
-                                None,
-                                false,
-                            );
-                            cx.notify();
-                        }
-                        MouseWheelAction::None => {}
-                    }
+                    this.handle_stage_scroll(ev, cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Left,

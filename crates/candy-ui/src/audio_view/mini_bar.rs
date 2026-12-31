@@ -221,9 +221,12 @@ pub fn render_mini_audio_bar(
     let scrub_ratio = |x: Pixels, cell: &Rc<Cell<Option<Bounds<Pixels>>>>| -> Option<f32> {
         let b = cell.get()?;
         let w = f32::from(b.size.width).max(1.0);
-        Some(((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0))
+        Some(crate::components::slider::clamp_unit_f32(
+            (f32::from(x) - f32::from(b.origin.x)) / w,
+        ))
     };
 
+    const MINI_SCRUB_DRAG_ID: &str = "mini-scrub";
     let progress_scrubber = div()
         .id("mini-progress-scrubber")
         .group("mini-scrub")
@@ -240,6 +243,7 @@ pub fn render_mini_audio_bar(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
+                crate::components::slider::begin_slider_drag(MINI_SCRUB_DRAG_ID);
                 if let Some(r) = scrub_ratio(ev.position.x, &down_scrub) {
                     let target = f64::from(r) * this.ctrl.snapshot.duration_sec;
                     let _ = this.ctrl.engine.seek_absolute(target);
@@ -248,14 +252,21 @@ pub fn render_mini_audio_bar(
                 }
             }),
         )
+        .on_mouse_up(MouseButton::Left, |_, _, _| {
+            crate::components::slider::end_slider_drag(MINI_SCRUB_DRAG_ID);
+        })
         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-            if ev.pressed_button == Some(MouseButton::Left)
-                && let Some(r) = scrub_ratio(ev.position.x, &move_scrub)
-            {
-                let target = f64::from(r) * this.ctrl.snapshot.duration_sec;
-                let _ = this.ctrl.engine.seek_absolute(target);
-                this.ctrl.snapshot.position_sec = target;
-                cx.notify();
+            if ev.pressed_button == Some(MouseButton::Left) {
+                if crate::components::slider::is_slider_dragging(MINI_SCRUB_DRAG_ID)
+                    && let Some(r) = scrub_ratio(ev.position.x, &move_scrub)
+                {
+                    let target = f64::from(r) * this.ctrl.snapshot.duration_sec;
+                    let _ = this.ctrl.engine.seek_absolute(target);
+                    this.ctrl.snapshot.position_sec = target;
+                    cx.notify();
+                }
+            } else {
+                crate::components::slider::end_slider_drag(MINI_SCRUB_DRAG_ID);
             }
         }))
         .child(

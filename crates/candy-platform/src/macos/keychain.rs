@@ -71,7 +71,15 @@ pub fn parse_security_generic_password(stdout: &str, stderr: &str) -> Option<(St
     for line in stdout.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("\"acct\"<blob>=") {
-            username = Some(rest.trim_matches('"').to_string());
+            let val = rest.trim();
+            if let Some(hex_and_rest) = val.strip_prefix("0x") {
+                let hex_str = hex_and_rest.split_whitespace().next().unwrap_or("");
+                if let Some(decoded) = decode_hex_utf8(hex_str) {
+                    username = Some(decoded);
+                    break;
+                }
+            }
+            username = Some(val.trim_matches('"').to_string());
             break;
         }
     }

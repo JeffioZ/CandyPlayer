@@ -1,12 +1,11 @@
 //! Audited factory defaults (`Settings::default()`) and atomic `config.toml` persistence.
 
 use crate::associations::FORMAT_CATALOG;
-use crate::config::atomic_write_bytes;
 use crate::config::keymaps::KeymapPreset;
+use crate::config::{atomic_write_bytes, load_toml_or_backup_default};
 use crate::state::{OsdStyle, PinMode};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -65,14 +64,15 @@ pub fn detect_os_locale_tag() -> String {
             return String::from_utf16_lossy(&buf[..(len as usize - 1)]);
         }
     }
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(var)
-            && !val.trim().is_empty()
-        {
-            return val.split('.').next().unwrap_or(&val).to_string();
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LC_CTYPE"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("C") && !trimmed.eq_ignore_ascii_case("POSIX") {
+                return trimmed.split('.').next().unwrap_or(trimmed).to_string();
+            }
         }
     }
-    "zh-CN".to_string()
+    "en-US".to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -235,13 +235,11 @@ impl Default for PlaybackSettings {
 pub fn default_screenshot_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     if let Ok(profile) = std::env::var("USERPROFILE") {
-        let p = PathBuf::from(profile).join("Pictures").join("CandyPlayer");
-        return p;
+        return PathBuf::from(profile).join("Pictures").join("CandyPlayer");
     }
     #[cfg(not(target_os = "windows"))]
     if let Ok(home) = std::env::var("HOME") {
-        let p = PathBuf::from(home).join("Pictures").join("CandyPlayer");
-        return p;
+        return PathBuf::from(home).join("Pictures").join("CandyPlayer");
     }
     std::env::temp_dir().join("CandyPlayer")
 }
@@ -335,41 +333,70 @@ pub struct Settings {
 }
 
 impl Settings {
+    fn sanitize(&mut self) {
+        self.playback.volume_percent = self.playback.volume_percent.min(100);
+        self.playback.seek_forward_secs = self.playback.seek_forward_secs.clamp(1, 300);
+        self.playback.seek_backward_secs = self.playback.seek_backward_secs.clamp(1, 300);
+        self.playback.hold_right_speed = if self.playback.hold_right_speed.is_finite() {
+            self.playback.hold_right_speed.clamp(0.5, 8.0)
+        } else {
+            2.0
+        };
+        self.av.subtitle_font_size_px = self.av.subtitle_font_size_px.clamp(10, 96);
+        self.av.lyric_font_size_px = self.av.lyric_font_size_px.clamp(10, 96);
+    }
+
     pub fn load_or_default(path: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Self::default();
-        };
-        let mut parsed: Self = match toml::from_str(&raw) {
-            Ok(s) => s,
-            Err(err) => {
-                tracing::warn!(
-                    "Failed to parse config ({}): {err}; backing up corrupt file",
-                    path.display()
-                );
-                let bak = path.with_extension("toml.bak");
-                let _ = fs::copy(path, bak);
-                Self::default()
-            }
-        };
-        parsed.playback.volume_percent = parsed.playback.volume_percent.min(100);
-        parsed.playback.seek_forward_secs = parsed.playback.seek_forward_secs.clamp(1, 300);
-        parsed.playback.seek_backward_secs = parsed.playback.seek_backward_secs.clamp(1, 300);
+        let mut parsed: Self = load_toml_or_backup_default(path, "config");
+        parsed.sanitize();
         parsed
     }
 
     pub fn save_atomic(&self, path: &Path) -> Result<()> {
         let mut sanitized = self.clone();
-        sanitized.playback.volume_percent = sanitized.playback.volume_percent.min(100);
-        sanitized.playback.seek_forward_secs = sanitized.playback.seek_forward_secs.clamp(1, 300);
-        sanitized.playback.seek_backward_secs = sanitized.playback.seek_backward_secs.clamp(1, 300);
+        sanitized.sanitize();
         let serialized = toml::to_string_pretty(&sanitized)?;
         atomic_write_bytes(path, serialized.as_bytes())
     }
 }
 
+fn clamp_proportional_px(
+    mut w: f64,
+    mut h: f64,
+    min_w: f64,
+    min_h: f64,
+    max_w: f64,
+    max_h: f64,
+) -> (i32, i32, bool) {
+    let mut clamped_ceiling = false;
+    if w < min_w || h < min_h {
+        let up = (min_w / w).max(min_h / h);
+        w *= up;
+        h *= up;
+    }
+    if w > max_w || h > max_h {
+        let down = (max_w / w).min(max_h / h);
+        w *= down;
+        h *= down;
+        clamped_ceiling = true;
+    }
+    (
+        w.round().clamp(min_w, max_w) as i32,
+        h.round().clamp(min_h, max_h) as i32,
+        clamped_ceiling,
+    )
+}
+
+#[inline]
+fn clean_dpi_scale(dpi_scale: f32) -> f64 {
+    if dpi_scale.is_finite() {
+        f64::from(dpi_scale.clamp(1.0, 4.0))
+    } else {
+        1.0
+    }
+}
+
 /// Compute target physical client `(width, height)` on media open/switch with 0px black-bar proportional clamping.
-/// - Oversized 4K/8K videos are proportionally capped to `85%` of `work_max_cw × work_max_ch` so the window never overflows or swallows the whole desktop.
-/// - Small or vertical clips narrower than `480×270` logical dp are proportionally upscaled to preserve exact aspect ratio.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_auto_video_client_px(
     mode: OpenWindowBehavior,
@@ -383,48 +410,27 @@ pub fn compute_auto_video_client_px(
     if mode == OpenWindowBehavior::KeepWindow || video_w < 64 || video_h < 64 {
         return None;
     }
-    let scale = if dpi_scale.is_finite() {
-        dpi_scale.clamp(1.0, 4.0) as f64
-    } else {
-        1.0
-    };
+    let scale = clean_dpi_scale(dpi_scale);
     let min_w = (480.0 * scale).round();
     let min_h = (270.0 * scale).round();
-    let max_w = ((work_max_cw as f64) * 0.85).round().max(min_w);
-    let max_h = ((work_max_ch as f64) * 0.85).round().max(min_h);
+    let max_w = (f64::from(work_max_cw) * 0.85).round().max(min_w);
+    let max_h = (f64::from(work_max_ch) * 0.85).round().max(min_h);
 
-    let vw = f64::from(video_w);
-    let vh = f64::from(video_h);
+    let (vw, vh) = (f64::from(video_w), f64::from(video_h));
     let aspect = (vw / vh).clamp(0.15, 6.0);
-
-    let (mut w, mut h) = match mode {
+    let (w, h) = match mode {
         OpenWindowBehavior::FitVideo => (vw, vh),
         OpenWindowBehavior::FitAspect => {
-            let base_w = (cur_cw as f64).clamp(min_w, max_w);
+            let base_w = f64::from(cur_cw).clamp(min_w, max_w);
             (base_w, base_w / aspect)
         }
         OpenWindowBehavior::KeepWindow => unreachable!(),
     };
-
-    if w < min_w || h < min_h {
-        let up = (min_w / w).max(min_h / h);
-        w *= up;
-        h *= up;
-    }
-    if w > max_w || h > max_h {
-        let down = (max_w / w).min(max_h / h);
-        w *= down;
-        h *= down;
-    }
-
-    Some((
-        w.round().clamp(min_w, max_w) as i32,
-        h.round().clamp(min_h, max_h) as i32,
-    ))
+    let (rw, rh, _) = clamp_proportional_px(w, h, min_w, min_h, max_w, max_h);
+    Some((rw, rh))
 }
 
 /// Compute target physical client `(width, height, hit_screen_ceiling)` for explicit `0.5x / 1.0x / 1.5x / 2.0x` preset clicks.
-/// Explicit manual scaling allows up to `94%` of monitor work area while preserving exact video aspect ratio.
 pub fn compute_manual_scaled_client_px(
     factor: f32,
     video_w: u32,
@@ -433,11 +439,7 @@ pub fn compute_manual_scaled_client_px(
     work_max_ch: i32,
     dpi_scale: f32,
 ) -> (i32, i32, bool) {
-    let scale = if dpi_scale.is_finite() {
-        dpi_scale.clamp(1.0, 4.0) as f64
-    } else {
-        1.0
-    };
+    let scale = clean_dpi_scale(dpi_scale);
     let factor = if factor.is_finite() && factor > 0.0 {
         f64::from(factor)
     } else {
@@ -445,42 +447,18 @@ pub fn compute_manual_scaled_client_px(
     };
     let min_w = (420.0 * scale).round();
     let min_h = (236.0 * scale).round();
-    let max_w = ((work_max_cw as f64) * 0.94).round().max(min_w);
-    let max_h = ((work_max_ch as f64) * 0.94).round().max(min_h);
+    let max_w = (f64::from(work_max_cw) * 0.94).round().max(min_w);
+    let max_h = (f64::from(work_max_ch) * 0.94).round().max(min_h);
 
     let (base_w, base_h) = if video_w >= 64 && video_h >= 64 {
         (f64::from(video_w), f64::from(video_h))
     } else {
         (1152.0 * scale, 648.0 * scale)
     };
-
-    let mut w = base_w * factor;
-    let mut h = base_h * factor;
-    let mut clamped_ceiling = false;
-
-    if w < min_w || h < min_h {
-        let up = (min_w / w).max(min_h / h);
-        w *= up;
-        h *= up;
-    }
-    if w > max_w || h > max_h {
-        let down = (max_w / w).min(max_h / h);
-        w *= down;
-        h *= down;
-        clamped_ceiling = true;
-    }
-
-    (
-        w.round().clamp(min_w, max_w) as i32,
-        h.round().clamp(min_h, max_h) as i32,
-        clamped_ceiling,
-    )
+    clamp_proportional_px(base_w * factor, base_h * factor, min_w, min_h, max_w, max_h)
 }
 
 /// Compute adaptive default logical window size `(width, height)` for a monitor's logical work area.
-/// - Targets exact `16:9` cinema ratio sized to ~64% of logical work height (`504..=810` dp),
-///   clamped to `<= 80%` width and `<= 82%` height, with a `768×432` floor.
-/// - Snaps height to multiples of `18` so `width = height * 16 / 9` is an exact integer multiple of `32`.
 pub fn compute_default_window_logical_size(work_w: f32, work_h: f32) -> (f32, f32) {
     let ww = if work_w.is_finite() && work_w >= 640.0 {
         work_w
@@ -495,15 +473,12 @@ pub fn compute_default_window_logical_size(work_w: f32, work_h: f32) -> (f32, f3
 
     let mut h = (wh * 0.64).clamp(504.0, 810.0);
     let w = h * (16.0 / 9.0);
-
     let max_w = (ww * 0.80).max(768.0);
     let max_h = (wh * 0.82).max(432.0);
     if w > max_w || h > max_h {
-        let down = (max_w / w).min(max_h / h);
-        h *= down;
+        h *= (max_w / w).min(max_h / h);
     }
 
-    // Snap height to nearest 18dp step (min 432dp -> 768x432) so 16:9 width is exact integer multiple of 32dp.
     let snapped_h = ((h / 18.0).round() * 18.0).clamp(432.0, 810.0);
     let snapped_w = (snapped_h * (16.0 / 9.0)).round();
     if snapped_w > max_w || snapped_h > max_h {

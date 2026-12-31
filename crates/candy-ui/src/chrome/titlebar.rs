@@ -119,7 +119,11 @@ pub fn render_titlebar(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    this.ctrl.specs_card_open = !this.ctrl.specs_card_open;
+                    if this.ctrl.specs_card_open {
+                        this.ctrl.close_specs_card();
+                    } else {
+                        this.ctrl.specs_card_open = true;
+                    }
                     cx.notify();
                 }),
             )
@@ -198,7 +202,7 @@ pub fn render_titlebar(
             } else {
                 ctrl.i18n.tr("pin_window").to_string()
             },
-            Some("T"),
+            Some(if cfg!(target_os = "macos") { "Cmd+T" } else { "Ctrl+T" }),
             true,
             pin_toggle_icon_btn(
                 "titlebar-pin-btn",
@@ -251,98 +255,41 @@ pub fn render_titlebar(
     {
         let is_max = shell.video_host.as_ref().is_some_and(|h| h.is_maximized());
         right = right
-            .child(
-                div()
-                    .w(px(1.0))
-                    .h(px(14.0))
-                    .mx(px(2.0))
-                    .bg(tokens.border_glass),
-            )
+            .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(tokens.border_glass))
             .child(with_tip(
                 "win-min-btn",
                 "最小化".into(),
                 None,
                 true,
-                div()
-                    .id("win-min-btn")
-                    .group("win-min-btn")
-                    .w(px(30.0))
-                    .h(px(30.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(rgba(0x00000000))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tokens.icon_hover))
-                    .active(|s| {
-                        s.bg(tokens.icon_pressed)
-                            .border_color(tokens.border_control_pressed)
-                            .shadow(crate::components::motion::pressed_inset_shadow())
-                            .pt(px(2.5))
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    // Trigger on mouse-up (`on_click`) so GPUI clears `.active()` BEFORE Win32 minimizes the window!
-                    .on_click(cx.listener(|this, _, win, cx| {
+                win_caption_btn(
+                    "win-min-btn",
+                    IconKind::Minimize,
+                    11.0,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, win, cx| {
                         cx.stop_propagation();
                         this.minimize_host(win);
-                    }))
-                    .child(crate::components::svg_icon::render_icon_hoverable(
-                        IconKind::Minimize,
-                        11.0,
-                        tokens.fg_icon,
-                        Some(tokens.fg_icon_hover),
-                        "win-min-btn",
-                    ))
-                    .into_any_element(),
+                    }),
+                ),
                 cx,
             ))
             .child(with_tip(
                 "win-max-btn",
-                if is_max {
-                    "还原窗口".into()
-                } else {
-                    "最大化".into()
-                },
+                if is_max { "还原窗口" } else { "最大化" }.into(),
                 None,
                 true,
-                div()
-                    .id("win-max-btn")
-                    .group("win-max-btn")
-                    .w(px(30.0))
-                    .h(px(30.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(rgba(0x00000000))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tokens.icon_hover))
-                    .active(|s| {
-                        s.bg(tokens.icon_pressed)
-                            .border_color(tokens.border_control_pressed)
-                            .shadow(crate::components::motion::pressed_inset_shadow())
-                            .pt(px(2.5))
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, win, cx| {
+                win_caption_btn(
+                    "win-max-btn",
+                    if is_max { IconKind::Restore } else { IconKind::Maximize },
+                    11.0,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, win, cx| {
                         cx.stop_propagation();
                         this.maximize_host(win);
-                    }))
-                    .child(crate::components::svg_icon::render_icon_hoverable(
-                        if is_max {
-                            IconKind::Restore
-                        } else {
-                            IconKind::Maximize
-                        },
-                        11.0,
-                        tokens.fg_icon,
-                        Some(tokens.fg_icon_hover),
-                        "win-max-btn",
-                    ))
-                    .into_any_element(),
+                    }),
+                ),
                 cx,
             ))
             .child(with_tip(
@@ -350,35 +297,17 @@ pub fn render_titlebar(
                 "关闭".into(),
                 Some("Alt+F4"),
                 true,
-                div()
-                    .id("win-close-btn")
-                    .group("win-close-btn")
-                    .w(px(30.0))
-                    .h(px(30.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tokens.danger_surface))
-                    .active(|s| {
-                        s.bg(tokens.danger_surface_active)
-                            .shadow(crate::components::motion::pressed_inset_shadow())
-                            .pt(px(2.5))
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                win_caption_btn(
+                    "win-close-btn",
+                    IconKind::Close,
+                    12.0,
+                    true,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.begin_graceful_window_close(cx);
-                    }))
-                    .child(crate::components::svg_icon::render_icon_hoverable(
-                        IconKind::Close,
-                        12.0,
-                        tokens.fg_icon,
-                        Some(tokens.fg_icon_hover),
-                        "win-close-btn",
-                    ))
-                    .into_any_element(),
+                    }),
+                ),
                 cx,
             ));
     }
@@ -472,4 +401,52 @@ pub fn render_titlebar(
 
 fn this_is_hdr(ctrl: &crate::controller::AppController) -> bool {
     ctrl.snapshot.certification.is_hdr_active && ctrl.effective_hdr_passthrough()
+}
+
+#[cfg(target_os = "windows")]
+fn win_caption_btn(
+    id: &'static str,
+    icon: IconKind,
+    icon_px: f32,
+    danger: bool,
+    tokens: crate::theme::tokens::ThemeTokens,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let mut btn = div()
+        .id(id)
+        .group(id)
+        .w(px(30.0))
+        .h(px(30.0))
+        .rounded(px(8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer();
+    btn = if danger {
+        btn.hover(|s| s.bg(tokens.danger_surface)).active(|s| {
+            s.bg(tokens.danger_surface_active)
+                .shadow(crate::components::motion::pressed_inset_shadow())
+                .pt(px(2.5))
+        })
+    } else {
+        btn.border_1()
+            .border_color(rgba(0x00000000))
+            .hover(|s| s.bg(tokens.icon_hover))
+            .active(|s| {
+                s.bg(tokens.icon_pressed)
+                    .border_color(tokens.border_control_pressed)
+                    .shadow(crate::components::motion::pressed_inset_shadow())
+                    .pt(px(2.5))
+            })
+    };
+    btn.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .child(crate::components::svg_icon::render_icon_hoverable(
+            icon,
+            icon_px,
+            tokens.fg_icon,
+            Some(tokens.fg_icon_hover),
+            id,
+        ))
+        .into_any_element()
 }

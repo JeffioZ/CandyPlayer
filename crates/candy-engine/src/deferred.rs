@@ -1,8 +1,7 @@
 //! Non-blocking background `libmpv-2` warmup proxy for `<80ms` cold window startup.
 //!
-//! Loading a ~120 MB `libmpv-2.dll` and initializing `vo=gpu-next` D3D11 contexts synchronously on the UI thread
-//! delays first-frame window presentation by 1–2 seconds. `DeferredPlaybackEngine` lets the UI paint Frame 1
-//! immediately while initializing `libmpv` on a background thread and replaying any early CLI/drag-drop commands.
+//! Uses a strict ordered command queue drained completely BEFORE transitioning to `Ready`,
+//! eliminating command-reordering races and ensuring no warmup commands are silently dropped.
 
 use crate::backend::{EngineTelemetry, PlaybackEngine, RemoteStreamOptions};
 use crate::mpv::client::create_best_engine;
@@ -13,60 +12,58 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Default)]
-struct PendingCommands {
-    wid: Option<i64>,
-    policy: Option<EnginePolicyPlan>,
-    volume: Option<u16>,
-    muted: Option<bool>,
-    speed: Option<f64>,
-    media: Option<(PathBuf, f64)>,
-    remote_media: Option<(String, f64, RemoteStreamOptions)>,
-    paused: Option<bool>,
-    ext_subs: Vec<PathBuf>,
-    ext_audios: Vec<PathBuf>,
-    props: Vec<(String, String)>,
+enum QueuedCmd {
+    AttachWid(i64),
+    LoadMedia(PathBuf, f64),
+    LoadRemote(String, f64, RemoteStreamOptions),
+    SetPaused(bool),
+    Stop,
+    SeekAbs(f64),
+    SeekRel(f64),
+    FrameStep(bool),
+    SetVolume(u16),
+    SetMuted(bool),
+    SetSpeed(f64),
+    SelectAudio(i64),
+    AddExternalAudio(PathBuf),
+    SelectSubtitles(Option<i64>, Option<i64>),
+    AddExternalSubtitle(PathBuf),
+    ApplyPolicy(Box<EnginePolicyPlan>),
+    SetPropertyStr(String, String),
 }
 
-impl PendingCommands {
-    fn replay_into(&self, engine: &dyn PlaybackEngine) {
-        if let Some(wid) = self.wid {
-            let _ = engine.attach_window_handle(wid);
-        }
-        if let Some(plan) = &self.policy {
-            let _ = engine.apply_policy(plan);
-        }
-        for (k, v) in &self.props {
-            let _ = engine.set_property_str(k, v);
-        }
-        if let Some(vol) = self.volume {
-            let _ = engine.set_volume(vol);
-        }
-        if let Some(m) = self.muted {
-            let _ = engine.set_muted(m);
-        }
-        if let Some(spd) = self.speed {
-            let _ = engine.set_speed(spd);
-        }
-        if let Some((path, start_sec)) = &self.media {
-            let _ = engine.load_media(path, *start_sec);
-        } else if let Some((uri, start_sec, opts)) = &self.remote_media {
-            let _ = engine.load_remote_uri(uri, *start_sec, opts);
-        }
-        for sub in &self.ext_subs {
-            let _ = engine.add_external_subtitle(sub);
-        }
-        for aud in &self.ext_audios {
-            let _ = engine.add_external_audio(aud);
-        }
-        if let Some(paused) = self.paused {
-            let _ = engine.set_paused(paused);
+impl QueuedCmd {
+    fn replay(self, engine: &dyn PlaybackEngine) {
+        let res = match self {
+            Self::AttachWid(w) => engine.attach_window_handle(w),
+            Self::LoadMedia(p, s) => engine.load_media(&p, s),
+            Self::LoadRemote(u, s, o) => engine.load_remote_uri(&u, s, &o),
+            Self::SetPaused(p) => engine.set_paused(p),
+            Self::Stop => engine.stop(),
+            Self::SeekAbs(s) => engine.seek_absolute(s),
+            Self::SeekRel(d) => engine.seek_relative(d),
+            Self::FrameStep(f) => engine.frame_step(f),
+            Self::SetVolume(v) => engine.set_volume(v),
+            Self::SetMuted(m) => engine.set_muted(m),
+            Self::SetSpeed(s) => engine.set_speed(s),
+            Self::SelectAudio(id) => engine.select_audio_track(id),
+            Self::AddExternalAudio(p) => engine.add_external_audio(&p),
+            Self::SelectSubtitles(p, s) => engine.select_subtitles(p, s),
+            Self::AddExternalSubtitle(p) => engine.add_external_subtitle(&p),
+            Self::ApplyPolicy(plan) => engine.apply_policy(&plan),
+            Self::SetPropertyStr(k, v) => engine.set_property_str(&k, &v),
+        };
+        if let Err(err) = res {
+            tracing::warn!("DeferredPlaybackEngine replay command failed: {err}");
         }
     }
 }
 
 enum EngineSlot {
-    WarmingUp(Box<PendingCommands>),
+    WarmingUp {
+        queue: Vec<QueuedCmd>,
+        has_media_request: bool,
+    },
     Ready(Arc<dyn PlaybackEngine>),
 }
 
@@ -78,36 +75,53 @@ pub struct DeferredPlaybackEngine {
 impl DeferredPlaybackEngine {
     pub fn spawn(raw_wid: Option<i64>, engine_conf_path: Option<PathBuf>) -> Arc<Self> {
         let proxy = Arc::new(Self {
-            slot: Mutex::new(EngineSlot::WarmingUp(Box::default())),
+            slot: Mutex::new(EngineSlot::WarmingUp {
+                queue: Vec::new(),
+                has_media_request: false,
+            }),
             eager_wake: Condvar::new(),
         });
         let weak_proxy = Arc::downgrade(&proxy);
         let spawn_res = std::thread::Builder::new()
             .name("candy-mpv-warmup".into())
             .spawn(move || {
-                // Yield 260ms so GPUI presents Frame 1 without contending on Windows's process-wide
-                // PE Loader Lock (`LdrpLoaderLock`) during the 120 MB `libmpv-2.dll` load—unless
-                // media was already requested via CLI / file association!
+                // Yield 260ms so GPUI presents Frame 1 without contending on Windows's PE loader lock
+                // unless media was already requested via CLI / file association.
                 if let Some(strong) = weak_proxy.upgrade() {
                     let mut guard = strong.slot.lock();
-                    if matches!(&*guard, EngineSlot::WarmingUp(p) if p.media.is_none() && p.remote_media.is_none()) {
+                    if matches!(
+                        &*guard,
+                        EngineSlot::WarmingUp {
+                            has_media_request: false,
+                            ..
+                        }
+                    ) {
                         let _ = strong
                             .eager_wake
                             .wait_for(&mut guard, Duration::from_millis(260));
                     }
                 }
                 let live = create_best_engine(raw_wid, engine_conf_path.as_deref());
+                // Drain queued commands completely BEFORE atomically switching slot to `Ready`,
+                // so newly arriving commands can NEVER execute out-of-order ahead of queued ones.
                 if let Some(strong) = weak_proxy.upgrade() {
-                    let pending = {
-                        let mut guard = strong.slot.lock();
-                        let prev = std::mem::replace(&mut *guard, EngineSlot::Ready(Arc::clone(&live)));
-                        match prev {
-                            EngineSlot::WarmingUp(p) => Some(p),
-                            EngineSlot::Ready(_) => None,
+                    loop {
+                        let batch = {
+                            let mut guard = strong.slot.lock();
+                            match &mut *guard {
+                                EngineSlot::WarmingUp { queue, .. } if !queue.is_empty() => {
+                                    std::mem::take(queue)
+                                }
+                                EngineSlot::WarmingUp { .. } => {
+                                    *guard = EngineSlot::Ready(Arc::clone(&live));
+                                    break;
+                                }
+                                EngineSlot::Ready(_) => break,
+                            }
+                        };
+                        for cmd in batch {
+                            cmd.replay(live.as_ref());
                         }
-                    };
-                    if let Some(p) = pending {
-                        p.replay_into(live.as_ref());
                     }
                 }
             });
@@ -122,23 +136,28 @@ impl DeferredPlaybackEngine {
     fn ready_engine(&self) -> Option<Arc<dyn PlaybackEngine>> {
         match &*self.slot.lock() {
             EngineSlot::Ready(e) => Some(Arc::clone(e)),
-            EngineSlot::WarmingUp(_) => None,
+            EngineSlot::WarmingUp { .. } => None,
         }
     }
 
-    /// Atomically either return the ready engine (outside lock) or enqueue a mutation into `WarmingUp`.
-    /// Eliminates TOCTOU command drops between `ready_engine()` and `slot.lock()`.
-    fn dispatch_or_queue<F, Q>(&self, run_ready: F, queue: Q) -> Result<()>
+    fn dispatch<F, Q>(&self, run_ready: F, build_cmd: Q, wake: bool) -> Result<()>
     where
         F: FnOnce(&dyn PlaybackEngine) -> Result<()>,
-        Q: FnOnce(&mut PendingCommands),
+        Q: FnOnce() -> QueuedCmd,
     {
         let ready = {
             let mut guard = self.slot.lock();
             match &mut *guard {
                 EngineSlot::Ready(e) => Some(Arc::clone(e)),
-                EngineSlot::WarmingUp(p) => {
-                    queue(p);
+                EngineSlot::WarmingUp {
+                    queue,
+                    has_media_request,
+                } => {
+                    queue.push(build_cmd());
+                    if wake {
+                        *has_media_request = true;
+                        self.eager_wake.notify_all();
+                    }
                     None
                 }
             }
@@ -162,23 +181,18 @@ impl PlaybackEngine for DeferredPlaybackEngine {
     }
 
     fn attach_window_handle(&self, raw_wid: i64) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.attach_window_handle(raw_wid),
-            |p| p.wid = Some(raw_wid),
+            || QueuedCmd::AttachWid(raw_wid),
+            false,
         )
     }
 
     fn load_media(&self, path: &Path, start_sec: f64) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.load_media(path, start_sec),
-            |p| {
-                p.media = Some((path.to_path_buf(), start_sec));
-                p.remote_media = None;
-                p.ext_subs.clear();
-                p.ext_audios.clear();
-                p.paused = Some(false);
-                self.eager_wake.notify_all();
-            },
+            || QueuedCmd::LoadMedia(path.to_path_buf(), start_sec),
+            true,
         )
     }
 
@@ -188,117 +202,118 @@ impl PlaybackEngine for DeferredPlaybackEngine {
         start_sec: f64,
         options: &RemoteStreamOptions,
     ) -> Result<()> {
-        let uri_owned = uri.to_string();
-        let opts_owned = options.clone();
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.load_remote_uri(uri, start_sec, options),
-            |p| {
-                p.media = None;
-                p.remote_media = Some((uri_owned, start_sec, opts_owned));
-                p.ext_subs.clear();
-                p.ext_audios.clear();
-                p.paused = Some(false);
-                self.eager_wake.notify_all();
-            },
+            || QueuedCmd::LoadRemote(uri.to_string(), start_sec, options.clone()),
+            true,
         )
     }
 
     fn set_paused(&self, paused: bool) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.set_paused(paused),
-            |p| p.paused = Some(paused),
+            || QueuedCmd::SetPaused(paused),
+            false,
         )
     }
 
     fn stop(&self) -> Result<()> {
-        self.dispatch_or_queue(
-            |e| e.stop(),
-            |p| {
-                p.media = None;
-                p.remote_media = None;
-                p.ext_subs.clear();
-                p.ext_audios.clear();
-                p.paused = Some(true);
-            },
-        )
+        self.dispatch(|e| e.stop(), || QueuedCmd::Stop, false)
     }
 
     fn seek_absolute(&self, sec: f64) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.seek_absolute(sec),
-            |p| {
-                if let Some((_, start)) = &mut p.media {
-                    *start = sec.max(0.0);
-                }
-                if let Some((_, start, _)) = &mut p.remote_media {
-                    *start = sec.max(0.0);
-                }
-            },
+            || QueuedCmd::SeekAbs(sec),
+            false,
         )
     }
 
     fn seek_relative(&self, delta_sec: f64) -> Result<()> {
-        self.dispatch_or_queue(|e| e.seek_relative(delta_sec), |_| {})
+        self.dispatch(
+            |e| e.seek_relative(delta_sec),
+            || QueuedCmd::SeekRel(delta_sec),
+            false,
+        )
     }
 
     fn frame_step(&self, forward: bool) -> Result<()> {
-        self.dispatch_or_queue(|e| e.frame_step(forward), |_| {})
+        self.dispatch(
+            |e| e.frame_step(forward),
+            || QueuedCmd::FrameStep(forward),
+            false,
+        )
     }
 
     fn set_volume(&self, volume_percent: u16) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.set_volume(volume_percent),
-            |p| p.volume = Some(volume_percent),
+            || QueuedCmd::SetVolume(volume_percent),
+            false,
         )
     }
 
     fn set_muted(&self, muted: bool) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.set_muted(muted),
-            |p| p.muted = Some(muted),
+            || QueuedCmd::SetMuted(muted),
+            false,
         )
     }
 
     fn set_speed(&self, speed: f64) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.set_speed(speed),
-            |p| p.speed = Some(speed),
+            || QueuedCmd::SetSpeed(speed),
+            false,
         )
     }
 
     fn select_audio_track(&self, track_id: i64) -> Result<()> {
-        self.dispatch_or_queue(|e| e.select_audio_track(track_id), |_| {})
+        self.dispatch(
+            |e| e.select_audio_track(track_id),
+            || QueuedCmd::SelectAudio(track_id),
+            false,
+        )
     }
 
     fn add_external_audio(&self, path: &Path) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.add_external_audio(path),
-            |p| p.ext_audios.push(path.to_path_buf()),
+            || QueuedCmd::AddExternalAudio(path.to_path_buf()),
+            false,
         )
     }
 
     fn select_subtitles(&self, primary: Option<i64>, secondary: Option<i64>) -> Result<()> {
-        self.dispatch_or_queue(|e| e.select_subtitles(primary, secondary), |_| {})
+        self.dispatch(
+            |e| e.select_subtitles(primary, secondary),
+            || QueuedCmd::SelectSubtitles(primary, secondary),
+            false,
+        )
     }
 
     fn add_external_subtitle(&self, path: &Path) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.add_external_subtitle(path),
-            |p| p.ext_subs.push(path.to_path_buf()),
+            || QueuedCmd::AddExternalSubtitle(path.to_path_buf()),
+            false,
         )
     }
 
     fn apply_policy(&self, plan: &EnginePolicyPlan) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.apply_policy(plan),
-            |p| p.policy = Some(plan.clone()),
+            || QueuedCmd::ApplyPolicy(Box::new(plan.clone())),
+            false,
         )
     }
 
     fn set_property_str(&self, name: &str, value: &str) -> Result<()> {
-        self.dispatch_or_queue(
+        self.dispatch(
             |e| e.set_property_str(name, value),
-            |p| p.props.push((name.to_string(), value.to_string())),
+            || QueuedCmd::SetPropertyStr(name.to_string(), value.to_string()),
+            false,
         )
     }
 

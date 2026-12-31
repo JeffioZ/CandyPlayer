@@ -22,7 +22,7 @@ const MAX_SCAN_DEPTH: usize = 6;
 const MAX_SCAN_FILES: usize = 5000;
 
 /// Scan `dir` for playable video/audio files, separating direct children from nested subdirectories.
-/// Bounded to depth 6 and 5000 files; skips hidden/system folders (`.git`, `$RECYCLE.BIN`, `node_modules`).
+/// Bounded to depth 6 and 5000 files; skips symlinks and hidden/system folders.
 pub fn scan_folder_media(dir: &Path) -> FolderMediaScan {
     let mut scan = FolderMediaScan {
         root_dir: dir.to_path_buf(),
@@ -33,12 +33,10 @@ pub fn scan_folder_media(dir: &Path) -> FolderMediaScan {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     scan_dir_inner(dir, &root_group, 0, &mut scan);
-    scan.direct_files.sort_by(|a, b| {
-        sort::natural_cmp(&a.0.to_string_lossy(), &b.0.to_string_lossy())
-    });
-    scan.subdir_files.sort_by(|a, b| {
-        sort::natural_cmp(&a.0.to_string_lossy(), &b.0.to_string_lossy())
-    });
+    scan.direct_files
+        .sort_by(|a, b| sort::natural_cmp(&a.0.to_string_lossy(), &b.0.to_string_lossy()));
+    scan.subdir_files
+        .sort_by(|a, b| sort::natural_cmp(&a.0.to_string_lossy(), &b.0.to_string_lossy()));
     scan
 }
 
@@ -53,12 +51,13 @@ fn scan_dir_inner(dir: &Path, group_name: &str, depth: usize, out: &mut FolderMe
     let mut found_in_this_subdir = false;
 
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
         let p = entry.path();
-        if p.is_dir() {
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+        // Never follow directory symlinks to prevent cyclic traversal loops.
+        if ft.is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
             if !name.starts_with('.')
                 && !name.starts_with('$')
                 && !name.eq_ignore_ascii_case("node_modules")
@@ -66,7 +65,7 @@ fn scan_dir_inner(dir: &Path, group_name: &str, depth: usize, out: &mut FolderMe
             {
                 subdirs.push((p, name));
             }
-        } else if p.is_file()
+        } else if (ft.is_file() || (ft.is_symlink() && p.is_file()))
             && matches!(
                 classify_path(&p),
                 Some(ExtensionMediaRole::Video | ExtensionMediaRole::Audio)

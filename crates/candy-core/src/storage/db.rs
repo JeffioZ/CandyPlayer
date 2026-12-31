@@ -20,7 +20,9 @@ pub struct LibraryDb {
 impl LibraryDb {
     /// Open SQLite database with WAL + `synchronous=NORMAL`. Automatically backs up & rebuilds if corrupted.
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
 
@@ -46,6 +48,8 @@ impl LibraryDb {
 
     pub fn open_in_memory() -> Result<Self> {
         let mut conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         apply_migrations(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -56,6 +60,17 @@ impl LibraryDb {
 
     fn try_open_healthy(path: &Path) -> Result<Connection> {
         let existed = fs::metadata(path).is_ok_and(|m| m.len() > 0);
+        if existed {
+            use std::io::Read;
+            let mut hdr = [0u8; 16];
+            let valid_magic = fs::File::open(path)
+                .and_then(|mut f| f.read_exact(&mut hdr))
+                .is_ok()
+                && &hdr == b"SQLite format 3\0";
+            if !valid_magic {
+                anyhow::bail!("SQLite quick_check reported: invalid SQLite file header");
+            }
+        }
         let wal_dirty = append_path_suffix(path, "-wal")
             .metadata()
             .is_ok_and(|m| m.len() > 0);
@@ -64,15 +79,15 @@ impl LibraryDb {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -16_000)?;
 
-        // Run integrity quick_check when recovering an uncheckpointed WAL or validating non-empty DBs
         if existed && (wal_dirty || fs::metadata(path).is_ok_and(|m| m.len() < 4096)) {
             let check: String = conn.query_row("PRAGMA quick_check(1);", [], |r| r.get(0))?;
             if !check.eq_ignore_ascii_case("ok") {
                 anyhow::bail!("SQLite quick_check reported: {check}");
             }
         } else if existed {
-            // Fast header validation (`schema_version` touches page 1 B-tree header immediately; catches corrupt files!)
             let _: i64 = conn.query_row("PRAGMA schema_version;", [], |r| r.get(0))?;
         }
         apply_migrations(&mut conn)?;
@@ -108,10 +123,7 @@ fn is_sqlite_corruption(err: &anyhow::Error) -> bool {
             .downcast_ref::<rusqlite::Error>()
             .and_then(|e| e.sqlite_error_code())
             .is_some_and(|code| {
-                matches!(
-                    code,
-                    ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
-                )
+                matches!(code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
             })
     })
 }

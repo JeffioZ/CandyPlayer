@@ -6,8 +6,10 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-parking_lot.workspace = true
 serde.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+parking_lot.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

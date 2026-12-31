@@ -159,14 +159,17 @@ impl AppController {
         }
     }
 
-    pub fn enqueue_grouped_paths(&mut self, items: &[(PathBuf, String)]) {
+    fn enqueue_iter<'a>(&mut self, items: impl IntoIterator<Item = (&'a Path, &'a str)>) {
         let now = unix_now();
+        let mut seen: std::collections::HashSet<String> =
+            self.playlist_items.iter().map(|i| i.path.clone()).collect();
+        let mut added = false;
         for (p, group) in items {
             if p.is_dir() {
                 continue;
             }
             let p_str = p.to_string_lossy().into_owned();
-            if self.playlist_items.iter().any(|i| i.path == p_str) {
+            if !seen.insert(p_str.clone()) {
                 continue;
             }
             let kind = match classify_path(p) {
@@ -179,7 +182,7 @@ impl AppController {
             self.playlist_items.push(PlaylistItem {
                 path: p_str,
                 title: file_name_str(p),
-                folder_group: group.clone(),
+                folder_group: group.to_string(),
                 media_kind: kind,
                 origin: MediaOrigin::Local,
                 duration_sec: meta.as_ref().map_or(0.0, |m| m.duration_sec),
@@ -198,57 +201,26 @@ impl AppController {
                     .unwrap_or_default(),
                 added_unix: now,
             });
+            added = true;
         }
-        sort_playlist_items(&mut self.playlist_items, self.playlist_sort);
-        let _ = self.playlist_repo.replace_all(&self.playlist_items);
+        if added {
+            sort_playlist_items(&mut self.playlist_items, self.playlist_sort);
+            let _ = self.playlist_repo.replace_all(&self.playlist_items);
+        }
+    }
+
+    pub fn enqueue_grouped_paths(&mut self, items: &[(PathBuf, String)]) {
+        self.enqueue_iter(items.iter().map(|(p, g)| (p.as_path(), g.as_str())));
     }
 
     pub fn enqueue_paths(&mut self, paths: &[PathBuf], folder_group: &str) {
-        let now = unix_now();
-        for p in paths {
-            if p.is_dir() {
-                continue;
-            }
-            let p_str = p.to_string_lossy().into_owned();
-            if self.playlist_items.iter().any(|i| i.path == p_str) {
-                continue;
-            }
-            let kind = match classify_path(p) {
-                Some(ExtensionMediaRole::Audio) => MediaKind::Audio,
-                _ => MediaKind::Video,
-            };
-            let meta = (kind == MediaKind::Audio)
-                .then(|| read_audio_metadata(p))
-                .flatten();
-            self.playlist_items.push(PlaylistItem {
-                path: p_str,
-                title: file_name_str(p),
-                folder_group: folder_group.to_string(),
-                media_kind: kind,
-                origin: MediaOrigin::Local,
-                duration_sec: meta.as_ref().map_or(0.0, |m| m.duration_sec),
-                format_tags: p
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_ascii_uppercase(),
-                artist: meta
-                    .as_ref()
-                    .and_then(|m| m.artist.clone())
-                    .unwrap_or_default(),
-                album: meta
-                    .as_ref()
-                    .and_then(|m| m.album.clone())
-                    .unwrap_or_default(),
-                added_unix: now,
-            });
-        }
-        sort_playlist_items(&mut self.playlist_items, self.playlist_sort);
-        let _ = self.playlist_repo.replace_all(&self.playlist_items);
+        self.enqueue_iter(paths.iter().map(|p| (p.as_path(), folder_group)));
     }
 
-    fn active_playback_queue(&self) -> Vec<&PlaylistItem> {
-        let mut filtered = self.playlist_filter.filter_items(&self.playlist_items);
+    pub(crate) fn active_playback_queue(&self) -> Vec<&PlaylistItem> {
+        let mut filtered = self
+            .playlist_filter
+            .filter_items_with_watched(&self.playlist_items, &self.watched_paths);
         // Mini Music Mode stays strictly inside audio tracks and never kicks the user out to video mode.
         if self.snapshot.mini_audio_mode {
             filtered.retain(|it| it.media_kind == MediaKind::Audio);
@@ -526,18 +498,83 @@ impl AppController {
         };
         self.current_audio_meta = None;
         self.current_cover = candy_core::audio_meta::cover::CoverSource::VinylVectorFallback;
-        self.current_audio_backdrop = None;
-        self.prev_audio_backdrop = None;
+        if let Some(im) = self.current_audio_backdrop.take() {
+            self.pending_drop_images.push(im);
+        }
+        if let Some(im) = self.prev_audio_backdrop.take() {
+            self.pending_drop_images.push(im);
+        }
         self.current_lyrics = None;
         self.intro_skip_sec = None;
+        self.intro_skipped_for_media = false;
         self.outro_skip_sec = None;
         self.scrub_thumb = None;
         self.scrub_thumb_pending_bucket = None;
+        self.scrub_thumb_queued_bucket = None;
         self.specs_card_open = false;
-        self.chrome_visible = true;
+        self.set_chrome_visible(true);
         self.platform.set_keep_screen_awake(false);
         self.platform.set_cursor_visible(true);
         self.show_hud("已停止播放", None, false);
+    }
+
+    /// Insert a playlist thumbnail with bounded LRU eviction (`cap = 128`) and GPU texture release queuing.
+    pub fn insert_playlist_thumb(
+        &mut self,
+        path: String,
+        img: Option<std::sync::Arc<gpui::RenderImage>>,
+    ) {
+        const MAX_PLAYLIST_THUMBS: usize = 128;
+        if let Some(Some(old)) = self.playlist_thumbs.insert(path.clone(), img) {
+            self.pending_drop_images.push(old);
+        } else {
+            self.playlist_thumb_order.push_back(path);
+        }
+        while self.playlist_thumbs.len() > MAX_PLAYLIST_THUMBS {
+            let Some(oldest) = self.playlist_thumb_order.pop_front() else {
+                break;
+            };
+            if let Some(Some(evicted)) = self.playlist_thumbs.remove(&oldest) {
+                self.pending_drop_images.push(evicted);
+            }
+        }
+    }
+
+    /// Insert a scrub preview thumbnail with bounded LRU eviction (`cap = 64`) and GPU texture release queuing.
+    pub fn insert_scrub_thumb(&mut self, key: (String, u32), img: std::sync::Arc<gpui::RenderImage>) {
+        const MAX_SCRUB_THUMBS: usize = 64;
+        if let Some(old) = self.scrub_thumb_cache.insert(key.clone(), img) {
+            self.pending_drop_images.push(old);
+        } else {
+            self.scrub_thumb_order.push_back(key);
+        }
+        while self.scrub_thumb_cache.len() > MAX_SCRUB_THUMBS {
+            let Some(oldest) = self.scrub_thumb_order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.scrub_thumb_cache.remove(&oldest) {
+                self.pending_drop_images.push(evicted);
+            }
+        }
+    }
+
+    /// Clear all cached thumbnail RenderImages and schedule them for GPU atlas release.
+    pub fn clear_cached_thumb_images(&mut self) {
+        for (_, maybe_im) in self.playlist_thumbs.drain() {
+            if let Some(im) = maybe_im {
+                self.pending_drop_images.push(im);
+            }
+        }
+        self.playlist_thumb_order.clear();
+        for (_, im) in self.scrub_thumb_cache.drain() {
+            self.pending_drop_images.push(im);
+        }
+        self.scrub_thumb_order.clear();
+        if let Some((_, im)) = self.scrub_thumb.take() {
+            self.pending_drop_images.push(im);
+        }
+        self.scrub_thumb_pending_bucket = None;
+        self.scrub_thumb_queued_bucket = None;
     }
 
     /// Schedule the 15-second safe countdown banner if an `AfterPlayAction` is armed.
@@ -585,14 +622,18 @@ impl AppController {
         }
     }
 
-    /// Resolve the active screenshot output directory (creates it if missing).
-    pub fn resolved_screenshot_dir(&self) -> PathBuf {
-        let dir = self
-            .settings
+    /// Pure read-only screenshot output directory path (safe to call during render with zero disk I/O).
+    pub fn screenshot_dir_path(&self) -> PathBuf {
+        self.settings
             .playback
             .screenshot_dir
             .clone()
-            .unwrap_or_else(candy_core::config::settings::default_screenshot_dir);
+            .unwrap_or_else(candy_core::config::settings::default_screenshot_dir)
+    }
+
+    /// Resolve the active screenshot output directory (creates it on disk if missing).
+    pub fn resolved_screenshot_dir(&self) -> PathBuf {
+        let dir = self.screenshot_dir_path();
         let _ = std::fs::create_dir_all(&dir);
         dir
     }
@@ -709,7 +750,7 @@ impl AppController {
     pub fn select_all_visible_playlist(&mut self) {
         let visible: Vec<String> = self
             .playlist_filter
-            .filter_items(&self.playlist_items)
+            .filter_items_with_watched(&self.playlist_items, &self.watched_paths)
             .into_iter()
             .map(|i| i.path.clone())
             .collect();
@@ -1018,19 +1059,23 @@ impl AppController {
             changed = true;
         }
 
-        if let Some(intro_end) = self.intro_skip_sec
+        if !self.intro_skipped_for_media
+            && let Some(intro_end) = self.intro_skip_sec
             && intro_end > 1.0
             && self.snapshot.position_sec < intro_end - 0.4
             && self.snapshot.position_sec > 0.2
         {
+            self.intro_skipped_for_media = true;
             let _ = self.engine.seek_absolute(intro_end);
             changed = true;
         }
-        if let Some(outro_start) = self.outro_skip_sec
+        if !self.eof_handled_for_media
+            && let Some(outro_start) = self.outro_skip_sec
             && self.snapshot.duration_sec > outro_start + 1.0
             && self.snapshot.position_sec >= outro_start
         {
-            self.step_playlist(1);
+            self.eof_handled_for_media = true;
+            self.handle_media_eof();
             changed = true;
         }
         if let Some((a, Some(b))) = self.snapshot.ab_loop
@@ -1040,10 +1085,17 @@ impl AppController {
             let _ = self.engine.seek_absolute(a);
             changed = true;
         }
-        if tel.eof_reached && !self.eof_handled_for_media {
-            self.eof_handled_for_media = true;
-            self.handle_media_eof();
-            changed = true;
+        if tel.eof_reached {
+            if !self.eof_handled_for_media {
+                self.eof_handled_for_media = true;
+                self.handle_media_eof();
+                changed = true;
+            }
+        } else if self
+            .outro_skip_sec
+            .is_none_or(|outro| self.snapshot.position_sec < outro)
+        {
+            self.eof_handled_for_media = false;
         }
 
         let is_video_waiting_frame = self.snapshot.media_kind == MediaKind::Video
@@ -1059,8 +1111,6 @@ impl AppController {
         self.loading_latch.set_active(still_loading);
         if self.loading_latch.is_visible() != was_vis {
             changed = true;
-        } else if !tel.eof_reached {
-            self.eof_handled_for_media = false;
         }
         if let Some(notice) = tel.hardware_fallback_notice {
             self.show_hud_typed(HudKind::Warning, notice, None, true);
@@ -1159,90 +1209,60 @@ pub fn is_hwdec_effectively_active(hwdec_current: &str, requested_hwdec: bool) -
         && !cur.eq_ignore_ascii_case("auto")
 }
 
-pub fn format_video_codec_badge(raw: &str) -> Option<String> {
-    let low = raw.trim().to_ascii_lowercase();
-    if low.is_empty() {
+fn format_codec_badge(raw: &str, table: &[(&[&str], &str)], prefix_pcm: bool) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    let mapped = if low.contains("h264") || low.contains("avc") {
-        "AVC"
-    } else if low.contains("hevc") || low.contains("h265") {
-        "HEVC"
-    } else if low.contains("av1") || low.contains("libdav1d") || low.contains("av01") {
-        "AV1"
-    } else if low.contains("vp9") {
-        "VP9"
-    } else if low.contains("vp8") {
-        "VP8"
-    } else if low.contains("mpeg2") {
-        "MPEG2"
-    } else if low.contains("mpeg4") {
-        "MPEG4"
-    } else if low.contains("vc1") {
-        "VC1"
-    } else if low.contains("prores") {
-        "ProRes"
-    } else if low.contains("dnxhd") {
-        "DNxHD"
-    } else if low.contains("mjpeg") {
-        "MJPEG"
-    } else {
-        let token = raw
-            .trim()
-            .split(|c: char| c.is_whitespace() || c == '(' || c == '/')
-            .next()
-            .unwrap_or("")
-            .trim();
-        if token.is_empty() {
-            return None;
+    let low = trimmed.to_ascii_lowercase();
+    for (needles, label) in table {
+        if needles.iter().any(|n| low.contains(n)) {
+            return Some((*label).to_string());
         }
-        return Some(token.chars().take(8).collect::<String>().to_ascii_uppercase());
-    };
-    Some(mapped.to_string())
+    }
+    if prefix_pcm && low.starts_with("pcm") {
+        return Some("PCM".to_string());
+    }
+    let token = trimmed
+        .split(|c: char| c.is_whitespace() || c == '(' || c == '/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    (!token.is_empty()).then(|| token.chars().take(8).collect::<String>().to_ascii_uppercase())
+}
+
+pub fn format_video_codec_badge(raw: &str) -> Option<String> {
+    const VIDEO_CODECS: &[(&[&str], &str)] = &[
+        (&["h264", "avc"], "AVC"),
+        (&["hevc", "h265"], "HEVC"),
+        (&["av1", "libdav1d", "av01"], "AV1"),
+        (&["vp9"], "VP9"),
+        (&["vp8"], "VP8"),
+        (&["mpeg2"], "MPEG2"),
+        (&["mpeg4"], "MPEG4"),
+        (&["vc1"], "VC1"),
+        (&["prores"], "ProRes"),
+        (&["dnxhd"], "DNxHD"),
+        (&["mjpeg"], "MJPEG"),
+    ];
+    format_codec_badge(raw, VIDEO_CODECS, false)
 }
 
 pub fn format_audio_codec_badge(raw: &str) -> Option<String> {
-    let low = raw.trim().to_ascii_lowercase();
-    if low.is_empty() {
-        return None;
-    }
-    let mapped = if low.contains("truehd") {
-        "TrueHD"
-    } else if low.contains("eac3") || low.contains("ec-3") {
-        "EAC3"
-    } else if low.contains("ac3") {
-        "AC3"
-    } else if low.contains("dts") {
-        "DTS"
-    } else if low.contains("flac") {
-        "FLAC"
-    } else if low.contains("alac") {
-        "ALAC"
-    } else if low.contains("opus") {
-        "OPUS"
-    } else if low.contains("aac") {
-        "AAC"
-    } else if low.contains("mp3") {
-        "MP3"
-    } else if low.contains("vorbis") {
-        "Vorbis"
-    } else if low.starts_with("pcm") {
-        "PCM"
-    } else if low.contains("dsd") {
-        "DSD"
-    } else {
-        let token = raw
-            .trim()
-            .split(|c: char| c.is_whitespace() || c == '(' || c == '/')
-            .next()
-            .unwrap_or("")
-            .trim();
-        if token.is_empty() {
-            return None;
-        }
-        return Some(token.chars().take(8).collect::<String>().to_ascii_uppercase());
-    };
-    Some(mapped.to_string())
+    const AUDIO_CODECS: &[(&[&str], &str)] = &[
+        (&["truehd"], "TrueHD"),
+        (&["eac3", "ec-3"], "EAC3"),
+        (&["ac3"], "AC3"),
+        (&["dts"], "DTS"),
+        (&["flac"], "FLAC"),
+        (&["alac"], "ALAC"),
+        (&["opus"], "OPUS"),
+        (&["aac"], "AAC"),
+        (&["mp3"], "MP3"),
+        (&["vorbis"], "Vorbis"),
+        (&["dsd"], "DSD"),
+    ];
+    format_codec_badge(raw, AUDIO_CODECS, true)
 }
 
 pub fn format_channel_layout_badge(channels: u8) -> Option<String> {
@@ -1345,7 +1365,11 @@ pub fn middle_elide_path(s: &str, max_chars: usize) -> String {
 }
 
 pub fn format_timecode(sec: f64, negative_prefix: bool) -> String {
-    let total = sec.max(0.0).round() as u64;
+    let total = if sec.is_finite() {
+        sec.max(0.0).round() as u64
+    } else {
+        0
+    };
     let h = total / 3600;
     let m = (total % 3600) / 60;
     let s = total % 60;
@@ -1357,36 +1381,34 @@ pub fn format_timecode(sec: f64, negative_prefix: bool) -> String {
     }
 }
 
-/// Parse flexible timecode text (`HH:MM:SS`, `MM:SS`, or raw seconds) into seconds.
+/// Parse flexible timecode text (`HH:MM:SS`, `MM:SS`, or raw seconds) into finite non-negative seconds.
 pub fn parse_timecode_input(raw: &str) -> Option<f64> {
     let s = raw.trim().replace('：', ":");
     if s.is_empty() {
         return None;
     }
+    let parse_fin = |part: &str| part.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     let parts: Vec<&str> = s.split(':').collect();
-    match parts.len() {
-        1 => parts[0].trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0),
+    let total = match parts.len() {
+        1 => {
+            let sec = parse_fin(parts[0])?;
+            (sec >= 0.0).then_some(sec)?
+        }
         2 => {
-            let m = parts[0].trim().parse::<f64>().ok()?;
-            let sec = parts[1].trim().parse::<f64>().ok()?;
-            if m >= 0.0 && (0.0..60.0).contains(&sec) {
-                Some(m * 60.0 + sec)
-            } else {
-                None
-            }
+            let m = parse_fin(parts[0])?;
+            let sec = parse_fin(parts[1])?;
+            (m >= 0.0 && (0.0..60.0).contains(&sec)).then_some(m * 60.0 + sec)?
         }
         3 => {
-            let h = parts[0].trim().parse::<f64>().ok()?;
-            let m = parts[1].trim().parse::<f64>().ok()?;
-            let sec = parts[2].trim().parse::<f64>().ok()?;
-            if h >= 0.0 && (0.0..60.0).contains(&m) && (0.0..60.0).contains(&sec) {
-                Some(h * 3600.0 + m * 60.0 + sec)
-            } else {
-                None
-            }
+            let h = parse_fin(parts[0])?;
+            let m = parse_fin(parts[1])?;
+            let sec = parse_fin(parts[2])?;
+            (h >= 0.0 && (0.0..60.0).contains(&m) && (0.0..60.0).contains(&sec))
+                .then_some(h * 3600.0 + m * 60.0 + sec)?
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    total.is_finite().then_some(total)
 }
 
 pub(crate) fn unix_now() -> i64 {

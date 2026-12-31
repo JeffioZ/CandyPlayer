@@ -111,13 +111,16 @@ pub fn render_lrc_scroller(
                     .child(line.text.clone()),
             );
 
-        // Smooth damped auto-scroll to center the active timed lyric line (drops to 0fps once settled).
+        // Smooth frame-rate-independent damped auto-scroll to center the active timed lyric line (drops to 0fps once settled).
         if doc.is_timed && is_current {
             let handle = ctrl.scrolls.lyrics.clone();
             let shell_for_scroll = shell_entity.clone();
             row = row.child(
                 canvas(
                     move |line_bounds, window, cx| {
+                        thread_local! {
+                            static LAST_SCROLL_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+                        }
                         let viewport = handle.bounds();
                         let vp_h = f32::from(viewport.size.height);
                         if vp_h <= 20.0 {
@@ -129,6 +132,7 @@ pub fn render_lrc_scroller(
                             .lyrics_user_scroll_until
                             .is_some_and(|u| Instant::now() < u);
                         if paused {
+                            LAST_SCROLL_AT.with(|c| c.set(None));
                             return;
                         }
                         let cur_top = (-f32::from(handle.offset().y)).max(0.0);
@@ -138,16 +142,25 @@ pub fn render_lrc_scroller(
                         let target_top = (cur_top + desired_shift).clamp(0.0, max_top);
                         let diff = target_top - cur_top;
                         if diff.abs() < 0.75 {
+                            LAST_SCROLL_AT.with(|c| c.set(None));
                             return;
                         }
+                        let now = Instant::now();
+                        let dt = LAST_SCROLL_AT
+                            .with(|c| c.replace(Some(now)))
+                            .map_or(1.0 / 60.0, |prev| now.saturating_duration_since(prev).as_secs_f32())
+                            .clamp(1.0 / 240.0, 0.05);
+                        let alpha = 1.0 - (-10.5 * dt).exp();
                         let next_top = if reduced || diff.abs() < 1.5 {
                             target_top
                         } else {
-                            cur_top + diff * 0.16
+                            cur_top + diff * alpha
                         };
                         handle.set_offset(point(px(0.0), px(-next_top)));
                         if !reduced && (target_top - next_top).abs() >= 0.75 {
                             window.request_animation_frame();
+                        } else {
+                            LAST_SCROLL_AT.with(|c| c.set(None));
                         }
                     },
                     |_, _, _, _| {},

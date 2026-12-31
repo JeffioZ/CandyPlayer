@@ -173,7 +173,9 @@ pub struct AppController {
     pub playlist_row_menu: Option<(String, f32, f32)>,
     pub watched_paths: HashSet<String>,
     pub playlist_thumbs: HashMap<String, Option<Arc<RenderImage>>>,
+    pub playlist_thumb_order: std::collections::VecDeque<String>,
     pub thumb_loading: HashSet<String>,
+    pub pending_drop_images: Vec<Arc<RenderImage>>,
     pub loop_mode: LoopMode,
     pub after_play_action: AfterPlayAction,
     pub sleep_timer_deadline: Option<Instant>,
@@ -183,6 +185,7 @@ pub struct AppController {
     pub fullscreen_transition_seq: u32,
     pub pending_window_drag: Option<(f32, f32)>,
     pub chrome_visible: bool,
+    pub chrome_hidden_since: Option<Instant>,
     pub pointer_inside_window: bool,
     pub last_pointer_pos: (f32, f32),
     pub last_pointer_activity: Instant,
@@ -194,7 +197,9 @@ pub struct AppController {
     pub timeline_menu: Option<(f64, f32, f32)>,
     pub scrub_thumb: Option<(u32, Arc<RenderImage>)>,
     pub scrub_thumb_pending_bucket: Option<u32>,
+    pub scrub_thumb_queued_bucket: Option<u32>,
     pub scrub_thumb_cache: HashMap<(String, u32), Arc<RenderImage>>,
+    pub scrub_thumb_order: std::collections::VecDeque<(String, u32)>,
     pub volume_hover_open: bool,
     pub volume_btn_hovered: bool,
     pub volume_card_hovered: bool,
@@ -226,7 +231,9 @@ pub struct AppController {
     pub sub_top_position: bool,
     pub lyric_delay_ms: i64,
     pub intro_skip_sec: Option<f64>,
+    pub intro_skipped_for_media: bool,
     pub outro_skip_sec: Option<f64>,
+    pub hold_speed_key: Option<String>,
     pub scrolls: UiScrollHandles,
     pub bounds_cache: InteractiveBoundsCache,
     pub hovered_tooltip: Option<ActiveTooltip>,
@@ -366,7 +373,9 @@ impl AppController {
             playlist_row_menu: None,
             watched_paths: HashSet::new(),
             playlist_thumbs: HashMap::new(),
+            playlist_thumb_order: std::collections::VecDeque::new(),
             thumb_loading: HashSet::new(),
+            pending_drop_images: Vec::new(),
             loop_mode: LoopMode::Sequential,
             after_play_action: AfterPlayAction::None,
             sleep_timer_deadline: None,
@@ -376,6 +385,7 @@ impl AppController {
             fullscreen_transition_seq: 0,
             pending_window_drag: None,
             chrome_visible: true,
+            chrome_hidden_since: None,
             pointer_inside_window: true,
             last_pointer_pos: (0.0, 0.0),
             last_pointer_activity: Instant::now(),
@@ -387,7 +397,9 @@ impl AppController {
             timeline_menu: None,
             scrub_thumb: None,
             scrub_thumb_pending_bucket: None,
+            scrub_thumb_queued_bucket: None,
             scrub_thumb_cache: HashMap::new(),
+            scrub_thumb_order: std::collections::VecDeque::new(),
             volume_hover_open: false,
             volume_btn_hovered: false,
             volume_card_hovered: false,
@@ -419,7 +431,9 @@ impl AppController {
             sub_top_position: false,
             lyric_delay_ms: 0,
             intro_skip_sec: None,
+            intro_skipped_for_media: false,
             outro_skip_sec: None,
+            hold_speed_key: None,
             scrolls: UiScrollHandles::default(),
             bounds_cache: InteractiveBoundsCache::default(),
             hovered_tooltip: None,
@@ -519,6 +533,21 @@ impl AppController {
     pub fn is_pinned(&self) -> bool {
         matches!(self.settings.general.pin_mode, PinMode::Always)
             || (self.settings.general.pin_mode == PinMode::WhilePlaying && self.snapshot.is_playing)
+    }
+
+    /// Mutate persisted `Settings` and atomically flush `config.toml`.
+    pub fn mutate_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.settings);
+        let _ = self.settings.save_atomic(&self.paths.config_toml);
+    }
+
+    /// Update `chrome_visible` while tracking when chrome began hiding so offscreen render short-circuiting works smoothly.
+    pub fn set_chrome_visible(&mut self, visible: bool) {
+        if self.chrome_visible == visible {
+            return;
+        }
+        self.chrome_visible = visible;
+        self.chrome_hidden_since = (!visible).then(Instant::now);
     }
 
     pub fn show_hud(&mut self, msg: impl Into<String>, meter: Option<f32>, warn: bool) {
@@ -765,9 +794,11 @@ impl AppController {
         self.persist_current_media_progress();
         self.scrub_thumb = None;
         self.scrub_thumb_pending_bucket = None;
+        self.scrub_thumb_queued_bucket = None;
         apply_media_switch_reset(&mut self.snapshot, MediaKind::Video, &self.settings);
         self.snapshot.origin = candy_core::state::MediaOrigin::Stream;
         self.eof_handled_for_media = false;
+        self.intro_skipped_for_media = false;
         self.loading_latch.set_active(true);
 
         self.apply_engine_smart_policy();
@@ -868,11 +899,15 @@ impl AppController {
             return;
         }
 
-        if self.settings.playback.auto_queue_siblings {
-            let siblings = find_sibling_episodes(&path);
-            self.enqueue_paths(&siblings, "");
-        } else {
-            self.enqueue_paths(std::slice::from_ref(&path), "");
+        let path_str = path.to_string_lossy();
+        let already_in_queue = self.playlist_items.iter().any(|i| i.path == path_str.as_ref());
+        if !already_in_queue {
+            if self.settings.playback.auto_queue_siblings {
+                let siblings = find_sibling_episodes(&path);
+                self.enqueue_paths(&siblings, "");
+            } else {
+                self.enqueue_paths(std::slice::from_ref(&path), "");
+            }
         }
 
         if play_now {
@@ -893,6 +928,7 @@ impl AppController {
         self.persist_current_media_progress();
         self.scrub_thumb = None;
         self.scrub_thumb_pending_bucket = None;
+        self.scrub_thumb_queued_bucket = None;
         let next_kind = match classify_path(&path) {
             Some(ExtensionMediaRole::Audio) => MediaKind::Audio,
             _ if path
@@ -907,6 +943,7 @@ impl AppController {
         apply_media_switch_reset(&mut self.snapshot, next_kind, &self.settings);
         self.snapshot.origin = candy_core::state::MediaOrigin::Local;
         self.eof_handled_for_media = false;
+        self.intro_skipped_for_media = false;
         if next_kind != MediaKind::Audio || !self.engine.is_live_mpv() {
             self.loading_latch.set_active(true);
         } else {
@@ -934,12 +971,16 @@ impl AppController {
             );
             let palette =
                 crate::audio_view::backdrop::palette_for_cover(&self.current_cover, fallback_kind);
+            if let Some(old_prev) = self.prev_audio_backdrop.take() {
+                self.pending_drop_images.push(old_prev);
+            }
             self.prev_audio_backdrop = self.current_audio_backdrop.take();
             self.current_audio_backdrop = Some(crate::audio_view::backdrop::build_backdrop_image(
                 palette,
             ));
             self.audio_backdrop_seq = self.audio_backdrop_seq.wrapping_add(1);
-            self.audio_backdrop_fade_started_at = self.prev_audio_backdrop.as_ref().map(|_| Instant::now());
+            self.audio_backdrop_fade_started_at =
+                self.prev_audio_backdrop.as_ref().map(|_| Instant::now());
             self.current_lyrics = find_companion_lyric_file(&path)
                 .and_then(|p| load_lyrics_from_file(&p))
                 .or_else(|| {
@@ -950,8 +991,12 @@ impl AppController {
             self.current_audio_meta = meta;
         } else {
             self.current_audio_meta = None;
-            self.current_audio_backdrop = None;
-            self.prev_audio_backdrop = None;
+            if let Some(im) = self.current_audio_backdrop.take() {
+                self.pending_drop_images.push(im);
+            }
+            if let Some(im) = self.prev_audio_backdrop.take() {
+                self.pending_drop_images.push(im);
+            }
             self.audio_backdrop_fade_started_at = None;
             self.current_lyrics = None;
             self.snapshot.mini_audio_mode = false;

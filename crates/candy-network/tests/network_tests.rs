@@ -291,3 +291,60 @@ fn regression_security_path_traversal_crlf_and_dlna_xml_entities() {
     assert!(!is_newer_version("0.2.0", "0.1.9"));
     assert!(!is_newer_version("0.1.0", "0.1.0"));
 }
+
+#[test]
+fn regression_overhaul_network_edge_cases() {
+    use candy_network::updater::{is_newer_version, parse_semver_tuple};
+    use candy_network::webdav::parse_http_url;
+
+    // 1. DLNA prefers video/audio <res> over JPEG thumbnail <res> even when thumbnail comes first
+    let didl = r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <item id="42">
+        <dc:title>Concert 4K</dc:title>
+        <res protocolInfo="http-get:*:image/jpeg:DLNA.ORG_PN=JPEG_TN" size="8192">http://192.168.1.8:8200/thumb/42.jpg</res>
+        <res protocolInfo="http-get:*:video/x-matroska:*" size="4000000000">http://192.168.1.8:8200/video/42.mkv</res>
+      </item>
+    </DIDL-Lite>"#;
+    let items = parse_didl_lite_xml(didl, "http://192.168.1.8:8200/ctl").unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].uri, "http://192.168.1.8:8200/video/42.mkv");
+    assert_eq!(items[0].size_bytes, Some(4_000_000_000));
+
+    // 2. SMB preserves literal %20 in raw Windows UNC and strips :port from smb://host:445
+    assert_eq!(
+        smb_uri_to_windows_unc(r"\\nas\Media\100%20Pure.mkv").unwrap(),
+        r"\\nas\Media\100%20Pure.mkv"
+    );
+    assert_eq!(
+        smb_uri_to_windows_unc("smb://nas.local:445/Media/Demo%201.mkv").unwrap(),
+        r"\\nas.local\Media\Demo 1.mkv"
+    );
+
+    // 3. NFS longest-prefix deterministic matching + traversal rejection in resolve_stream_url
+    let nfs = NfsProvider::default()
+        .with_mount("nfs://10.0.0.5/export", PathBuf::from("/mnt/root"))
+        .with_mount("nfs://10.0.0.5/export/anime", PathBuf::from("/mnt/anime"));
+    let resolved = nfs
+        .resolve_local_path("nfs://10.0.0.5/export/anime/ep01.mkv")
+        .unwrap();
+    assert_eq!(resolved, PathBuf::from("/mnt/anime/ep01.mkv"));
+    assert!(
+        nfs.resolve_stream_url("nfs://10.0.0.5/export/../../etc/shadow")
+            .is_err()
+    );
+
+    // 4. SemVer 2.0 pre-release comparison & strict single leading 'v'
+    assert!(is_newer_version("1.0.0-beta.1", "1.0.0-beta.2"));
+    assert!(is_newer_version("1.0.0-beta.2", "1.0.0-beta.10"));
+    assert!(is_newer_version("1.0.0-rc.1", "1.0.0"));
+    assert!(!is_newer_version("1.0.0", "1.0.0-rc.1"));
+    assert_eq!(parse_semver_tuple("vv1.2.3"), None);
+
+    // 5. HTTP URL parser handles query strings & rejects invalid ports
+    let parsed = parse_http_url("https://example.com:8443/stream?id=1&lang=zh#frag").unwrap();
+    assert_eq!(parsed.host, "example.com");
+    assert_eq!(parsed.port, 8443);
+    assert_eq!(parsed.path, "/stream?id=1&lang=zh");
+    assert!(parse_http_url("http://example.com:99999/bad").is_err());
+}
+

@@ -21,7 +21,7 @@ fn compute_rail_ratio(
 ) -> f32 {
     if let Some(b) = bounds.get() {
         let w = f32::from(b.size.width).max(1.0);
-        return ((mouse_x - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+        return crate::components::slider::clamp_unit_f32((mouse_x - f32::from(b.origin.x)) / w);
     }
     let win_w = f32::from(win.viewport_size().width).max(320.0);
     let capsule_w = (win_w - 36.0).min(800.0);
@@ -29,7 +29,7 @@ fn compute_rail_ratio(
     let right_reserved = if win_w >= 640.0 { 88.0 } else { 14.0 };
     let rail_left = capsule_left + 82.0;
     let rail_w = (capsule_w - 82.0 - right_reserved).max(80.0);
-    ((mouse_x - rail_left) / rail_w).clamp(0.0, 1.0)
+    crate::components::slider::clamp_unit_f32((mouse_x - rail_left) / rail_w)
 }
 
 pub fn render_timeline_row(
@@ -86,9 +86,16 @@ pub fn render_timeline_row(
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, win, cx| {
-                let ratio =
-                    compute_rail_ratio(f32::from(ev.position.x), &this.ctrl.bounds_cache.timeline_rail, win);
-                this.ctrl.timeline_hover_ratio = Some(ratio);
+                let ratio = compute_rail_ratio(
+                    f32::from(ev.position.x),
+                    &this.ctrl.bounds_cache.timeline_rail,
+                    win,
+                );
+                let prev = this.ctrl.timeline_hover_ratio;
+                let ratio_moved = prev.is_none_or(|p| (p - ratio).abs() >= 0.0015);
+                if ratio_moved {
+                    this.ctrl.timeline_hover_ratio = Some(ratio);
+                }
                 if this.ctrl.settings.playback.scrub_thumbnails
                     && this.ctrl.snapshot.media_kind == MediaKind::Video
                     && !this.ctrl.snapshot.audio_only_mode
@@ -98,12 +105,16 @@ pub fn render_timeline_row(
                     let bucket = ((hover_sec / 2.0).floor() as u32) * 2;
                     this.request_scrub_thumbnail_async(bucket, cx);
                 }
+                let mut dragged = false;
                 if this.ctrl.timeline_dragging && ev.pressed_button == Some(MouseButton::Left) {
                     let target = f64::from(ratio) * this.ctrl.snapshot.duration_sec;
                     let _ = this.ctrl.engine.seek_absolute(target);
                     this.ctrl.snapshot.position_sec = target;
+                    dragged = true;
                 }
-                cx.notify();
+                if ratio_moved || dragged {
+                    cx.notify();
+                }
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -117,6 +128,7 @@ pub fn render_timeline_row(
                     let target = f64::from(ratio) * this.ctrl.snapshot.duration_sec;
                     this.ctrl.context_menu_pos = None;
                     this.ctrl.playlist_row_menu = None;
+                    this.ctrl.context_menu_seq = this.ctrl.context_menu_seq.wrapping_add(1);
                     this.ctrl.timeline_menu = Some((
                         target,
                         f32::from(ev.position.x),

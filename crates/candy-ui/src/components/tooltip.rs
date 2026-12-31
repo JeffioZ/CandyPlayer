@@ -76,20 +76,3 @@ pub fn kbd_badge(text: impl Into<SharedString>, tokens: ThemeTokens) -> AnyEleme
         )
         .into_any_element()
 }
-
-pub fn help_question_badge(tokens: ThemeTokens) -> AnyElement {
-    div()
-        .w(px(16.0))
-        .h(px(16.0))
-        .rounded(px(999.0))
-        .border_1()
-        .border_color(tokens.border_control)
-        .bg(tokens.control_fill)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(FONT_XS))
-        .text_color(tokens.fg_muted)
-        .child("?")
-        .into_any_element()
-}

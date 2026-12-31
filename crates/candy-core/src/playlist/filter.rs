@@ -2,6 +2,7 @@
 
 use crate::state::{MediaKind, MediaOrigin};
 use crate::storage::playlist_repo::PlaylistItem;
+use crate::util::contains_case_insensitive;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -49,6 +50,12 @@ impl PlaylistFilterSpec {
     }
 
     pub fn matches_with_watched(&self, item: &PlaylistItem, watched: Option<bool>) -> bool {
+        let q_low = self.query.trim().to_lowercase();
+        self.matches_prepared(item, watched, &q_low)
+    }
+
+    #[inline]
+    fn matches_prepared(&self, item: &PlaylistItem, watched: Option<bool>, q_low: &str) -> bool {
         if let Some(is_watched) = watched {
             let watch_ok = match self.watch_status {
                 PlaylistWatchFilter::All => true,
@@ -69,7 +76,6 @@ impl PlaylistFilterSpec {
         if !type_ok {
             return false;
         }
-
         let origin_ok = match self.origin {
             PlaylistOriginFilter::All => true,
             PlaylistOriginFilter::LocalOnly => item.origin == MediaOrigin::Local,
@@ -80,21 +86,22 @@ impl PlaylistFilterSpec {
         if !origin_ok {
             return false;
         }
-
-        let q = self.query.trim();
-        if q.is_empty() {
+        if q_low.is_empty() {
             return true;
         }
-        let q_low = q.to_lowercase();
-        item.title.to_lowercase().contains(&q_low)
-            || item.artist.to_lowercase().contains(&q_low)
-            || item.album.to_lowercase().contains(&q_low)
-            || item.folder_group.to_lowercase().contains(&q_low)
-            || item.format_tags.to_lowercase().contains(&q_low)
+        contains_case_insensitive(&item.title, q_low)
+            || contains_case_insensitive(&item.artist, q_low)
+            || contains_case_insensitive(&item.album, q_low)
+            || contains_case_insensitive(&item.folder_group, q_low)
+            || contains_case_insensitive(&item.format_tags, q_low)
     }
 
     pub fn filter_items<'a>(&self, items: &'a [PlaylistItem]) -> Vec<&'a PlaylistItem> {
-        items.iter().filter(|i| self.matches(i)).collect()
+        let q_low = self.query.trim().to_lowercase();
+        items
+            .iter()
+            .filter(|i| self.matches_prepared(i, None, &q_low))
+            .collect()
     }
 
     pub fn filter_items_with_watched<'a>(
@@ -102,9 +109,14 @@ impl PlaylistFilterSpec {
         items: &'a [PlaylistItem],
         watched_paths: &std::collections::HashSet<String>,
     ) -> Vec<&'a PlaylistItem> {
+        let q_low = self.query.trim().to_lowercase();
+        let need_watch = self.watch_status != PlaylistWatchFilter::All;
         items
             .iter()
-            .filter(|i| self.matches_with_watched(i, Some(watched_paths.contains(&i.path))))
+            .filter(|i| {
+                let w = need_watch.then(|| watched_paths.contains(&i.path));
+                self.matches_prepared(i, w, &q_low)
+            })
             .collect()
     }
 }

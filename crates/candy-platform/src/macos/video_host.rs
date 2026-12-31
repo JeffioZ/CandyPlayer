@@ -464,11 +464,14 @@ impl VideoHost for MacVideoHost {
                 let _: () = msg_send![ui_win, setAlphaValue: alpha];
                 let _: () = msg_send![ui_win, setHasShadow: shadow];
             }
-            if cloaked {
-                let vid_win_raw = self.video_window_raw.load(Ordering::Acquire);
-                if let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject) {
-                    let _: () = msg_send![vid_win, setAlphaValue: 0.0f64];
-                }
+            let vid_win_raw = self.video_window_raw.load(Ordering::Acquire);
+            if let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject) {
+                let vid_alpha = if cloaked || !self.video_active.load(Ordering::Acquire) {
+                    0.0f64
+                } else {
+                    1.0f64
+                };
+                let _: () = msg_send![vid_win, setAlphaValue: vid_alpha];
             }
         }
     }

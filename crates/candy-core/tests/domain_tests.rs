@@ -465,3 +465,177 @@ fn history_repo_remove_entry_deletes_only_target_entry_and_media_state() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn regression_overhaul_core_edge_cases() {
+    use candy_core::config::keymaps::normalize_chord;
+    use candy_core::playlist::io::import_playlist_file;
+    use candy_core::playlist::sort::{PlaylistSortMode, sort_playlist_items};
+
+    let tmp = std::env::temp_dir().join(format!("candy_overhaul_core_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. XSPF &amp; GeneralRef + CData accumulation
+    let xspf = tmp.join("list.xspf");
+    fs::write(
+        &xspf,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<playlist version="1"><trackList>
+  <track><location>file:///media/Tom%20&amp;%20Jerry.mkv</location><title><![CDATA[Tom & Jerry]]></title></track>
+</trackList></playlist>"#,
+    )
+    .unwrap();
+    let entries = import_playlist_file(&xspf).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path_or_url, "/media/Tom & Jerry.mkv");
+    assert_eq!(entries[0].title.as_deref(), Some("Tom & Jerry"));
+
+    // 2. NaN-safe DurationDesc sorting
+    let mut items = vec![
+        PlaylistItem {
+            path: "a.mkv".into(),
+            title: "a".into(),
+            folder_group: String::new(),
+            media_kind: MediaKind::Video,
+            origin: MediaOrigin::Local,
+            duration_sec: f64::NAN,
+            format_tags: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            added_unix: 1,
+        },
+        PlaylistItem {
+            path: "b.mkv".into(),
+            title: "b".into(),
+            folder_group: String::new(),
+            media_kind: MediaKind::Video,
+            origin: MediaOrigin::Local,
+            duration_sec: 120.0,
+            format_tags: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            added_unix: 2,
+        },
+        PlaylistItem {
+            path: "c.mkv".into(),
+            title: "c".into(),
+            folder_group: String::new(),
+            media_kind: MediaKind::Video,
+            origin: MediaOrigin::Local,
+            duration_sec: 60.0,
+            format_tags: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            added_unix: 3,
+        },
+    ];
+    sort_playlist_items(&mut items, PlaylistSortMode::DurationDesc);
+    assert_eq!(items.len(), 3);
+
+    // 3. >200 sibling episodes windowing preserves opened file (ep225 of 250)
+    let sib_dir = tmp.join("big_series");
+    fs::create_dir_all(&sib_dir).unwrap();
+    for i in 1..=250 {
+        fs::write(sib_dir.join(format!("Anime.S01E{i:03}.mkv")), b"x").unwrap();
+    }
+    let opened = sib_dir.join("Anime.S01E225.mkv");
+    let matched = find_sibling_episodes(&opened);
+    assert_eq!(matched.len(), 200);
+    assert!(matched.contains(&opened), "window must contain opened episode 225");
+
+    // 4. repair_pseudo_latin1 preserves genuine Western European Latin-1 strings
+    assert_eq!(repair_pseudo_latin1("Café"), "Café");
+    assert_eq!(repair_pseudo_latin1("Björk"), "Björk");
+
+    // 5. normalize_chord handles space, ⌘F, and rejects malformed chords
+    assert_eq!(normalize_chord(" "), "space");
+    assert_eq!(normalize_chord("⌘F"), "cmd+f");
+    assert_eq!(normalize_chord("Ctrl+"), "");
+    assert_eq!(normalize_chord("Ctrl+A+B"), "");
+
+    // 6. HistoryDateGroup handles future clock skew + save_media_state preserves completed=true
+    assert_eq!(
+        HistoryDateGroup::classify(1_700_086_400 + 3600, 1_700_086_400),
+        HistoryDateGroup::Today
+    );
+    let db = LibraryDb::open_in_memory().unwrap();
+    let hist = HistoryRepo::new(db.clone());
+    hist.save_media_state(MediaState {
+        path: "ep.mkv".into(),
+        file_size: 100,
+        head_hash: 42,
+        resume_position_sec: 980.0,
+        duration_sec: 1000.0,
+        completed: false,
+        audio_track_id: Some(1),
+        primary_sub_id: None,
+        secondary_sub_id: None,
+        intro_skip_sec: None,
+        outro_skip_sec: None,
+        play_count: 1,
+        last_played_unix: 100,
+    })
+    .unwrap();
+    assert!(hist.load_media_state("ep.mkv").unwrap().unwrap().completed);
+    // Metadata-only save (duration=0) must NOT clobber completed=true
+    hist.save_media_state(MediaState {
+        path: "ep.mkv".into(),
+        file_size: 100,
+        head_hash: 42,
+        resume_position_sec: 0.0,
+        duration_sec: 0.0,
+        completed: false,
+        audio_track_id: Some(2),
+        primary_sub_id: None,
+        secondary_sub_id: None,
+        intro_skip_sec: None,
+        outro_skip_sec: None,
+        play_count: 2,
+        last_played_unix: 200,
+    })
+    .unwrap();
+    assert!(hist.load_media_state("ep.mkv").unwrap().unwrap().completed);
+
+    // 7. PlaylistRepo surgical O(log N) undo restores exact original position
+    let pl = PlaylistRepo::new(db);
+    let seed: Vec<PlaylistItem> = (0..5)
+        .map(|i| PlaylistItem {
+            path: format!("p{i}.mkv"),
+            title: format!("Item {i}"),
+            folder_group: String::new(),
+            media_kind: MediaKind::Video,
+            origin: MediaOrigin::Local,
+            duration_sec: 100.0,
+            format_tags: "MKV".into(),
+            artist: String::new(),
+            album: String::new(),
+            added_unix: i,
+        })
+        .collect();
+    pl.replace_all(&seed).unwrap();
+    assert!(pl.remove_with_undo("p2.mkv").unwrap());
+    let after_rm: Vec<String> = pl.list_all().unwrap().into_iter().map(|i| i.path).collect();
+    assert_eq!(after_rm, vec!["p0.mkv", "p1.mkv", "p3.mkv", "p4.mkv"]);
+    assert!(pl.undo_last_removal().unwrap());
+    let after_undo: Vec<String> = pl.list_all().unwrap().into_iter().map(|i| i.path).collect();
+    assert_eq!(after_undo, vec!["p0.mkv", "p1.mkv", "p2.mkv", "p3.mkv", "p4.mkv"]);
+
+    // 8. LRC [offset:] + clear-line end_ms + ELRC literal '<' + TTML nested spans & GeneralRef
+    let lrc = "[offset:500]\n[00:02.00]Hello <world>\n[00:04.00]";
+    let ldoc = parse_lyrics_str(lrc, "lrc");
+    assert_eq!(ldoc.lines.len(), 1);
+    assert_eq!(ldoc.lines[0].start_ms, 1500);
+    assert_eq!(ldoc.lines[0].end_ms, Some(3500));
+    assert_eq!(ldoc.lines[0].text, "Hello <world>");
+
+    let ttml = r#"<tt><body><div><p begin="1000ms" end="5s"><span begin="1s" end="3s">Rock &amp; <span>Roll</span></span></p></div></body></tt>"#;
+    let tdoc = parse_lyrics_str(ttml, "ttml");
+    assert_eq!(tdoc.lines.len(), 1);
+    assert_eq!(tdoc.lines[0].start_ms, 1000);
+    assert_eq!(tdoc.lines[0].end_ms, Some(5000));
+    assert_eq!(tdoc.lines[0].text, "Rock & Roll");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+

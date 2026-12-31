@@ -8,13 +8,18 @@ use windows::Win32::Security::Credentials::{
 use windows::core::{PCWSTR, PWSTR};
 
 fn service_target(target: &str) -> Vec<u16> {
-    format!("CandyPlayer/{target}")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect()
+    let full = if target.starts_with("CandyPlayer/") {
+        target.to_string()
+    } else {
+        format!("CandyPlayer/{target}")
+    };
+    full.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 pub fn save_win_credential(target: &str, username: &str, secret: &str) -> Result<()> {
+    if secret.len() > 512 {
+        anyhow::bail!("Windows Credential Manager secret exceeds 512-byte limit");
+    }
     let mut target_w = service_target(target);
     let mut user_w: Vec<u16> = username.encode_utf16().chain(std::iter::once(0)).collect();
     let mut blob: Vec<u8> = secret.as_bytes().to_vec();

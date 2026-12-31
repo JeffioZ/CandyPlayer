@@ -1,14 +1,14 @@
 //! Pure-Rust DLNA / UPnP SSDP LAN discovery & ContentDirectory `Browse` XML parser.
 
-use crate::webdav::{parse_http_response, parse_http_url};
-use crate::{MediaSourceProvider, RemoteEntry};
+use crate::webdav::parse_http_url;
+use crate::{MediaSourceProvider, RemoteEntry, http_request, starts_with_ignore_ascii_case};
 use anyhow::{Context, Result, bail};
 use candy_core::state::MediaOrigin;
+use candy_core::util::{resolve_xml_general_ref, xml_escape};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::HashSet;
-use std::io::{Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 const MAX_DLNA_XML_BYTES: u64 = 8 * 1024 * 1024;
@@ -78,27 +78,25 @@ pub fn parse_ssdp_response(raw: &str) -> Option<DlnaDeviceHeader> {
         let Some((k, v)) = line.split_once(':') else {
             continue;
         };
-        let key = k.trim().to_ascii_lowercase();
         let val = v.trim();
-        match key.as_str() {
-            "location" => location = val.to_string(),
-            "usn" => usn = val.to_string(),
-            "server" => server = val.to_string(),
-            "st" | "nt" => st = val.to_string(),
-            _ => {}
+        let key = k.trim();
+        if key.eq_ignore_ascii_case("location") {
+            location = val.to_string();
+        } else if key.eq_ignore_ascii_case("usn") {
+            usn = val.to_string();
+        } else if key.eq_ignore_ascii_case("server") {
+            server = val.to_string();
+        } else if key.eq_ignore_ascii_case("st") || key.eq_ignore_ascii_case("nt") {
+            st = val.to_string();
         }
     }
 
-    if location.is_empty() {
-        None
-    } else {
-        Some(DlnaDeviceHeader {
-            location,
-            usn,
-            server,
-            st,
-        })
-    }
+    (!location.is_empty()).then_some(DlnaDeviceHeader {
+        location,
+        usn,
+        server,
+        st,
+    })
 }
 
 /// Send a UPnP `ContentDirectory:1#Browse` SOAP request to a control URL and parse the DIDL-Lite result.
@@ -112,7 +110,7 @@ pub fn browse_content_directory(
         bail!("DLNA ContentDirectory Browse expects a LAN HTTP control URL");
     }
 
-    let escaped_object_id = xml_escape_text(object_id);
+    let escaped_object_id = xml_escape(object_id);
     let soap_body = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
@@ -129,35 +127,18 @@ pub fn browse_content_directory(
 </s:Envelope>"#
     );
 
-    let addr_str = format!("{}:{}", parsed.host, parsed.port);
-    let addr = addr_str
-        .to_socket_addrs()
-        .with_context(|| format!("Failed to resolve DLNA host {addr_str}"))?
-        .next()
-        .context("No socket addresses resolved for DLNA host")?;
-
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
-    let req = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        parsed.path,
-        parsed.authority(),
-        soap_body.len(),
-        soap_body
-    );
-    stream.write_all(req.as_bytes())?;
-    stream.flush()?;
-
-    let mut raw = Vec::new();
-    stream
-        .take(MAX_DLNA_XML_BYTES + 1)
-        .read_to_end(&mut raw)?;
-    if (raw.len() as u64) > MAX_DLNA_XML_BYTES {
-        bail!("DLNA SOAP response exceeds {} MiB limit", MAX_DLNA_XML_BYTES / (1024 * 1024));
-    }
-    let (status, body) = parse_http_response(&raw)?;
+    let (status, body) = http_request(
+        &parsed,
+        "POST",
+        &[
+            ("Content-Type", "text/xml; charset=\"utf-8\""),
+            ("SOAPAction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\""),
+        ],
+        Some(&soap_body),
+        timeout,
+        MAX_DLNA_XML_BYTES,
+        "DLNA",
+    )?;
     if !(200..300).contains(&status) {
         bail!("DLNA ContentDirectory Browse failed with HTTP status {status}");
     }
@@ -174,37 +155,18 @@ pub fn extract_soap_result_payload(soap_xml: &str) -> Result<String> {
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(ref e)) => {
-                if e.local_name().as_ref().eq_ignore_ascii_case("result") {
-                    in_result = true;
+            Ok(Event::Start(ref e)) if e.local_name().as_ref().eq_ignore_ascii_case("result") => {
+                in_result = true;
+            }
+            Ok(Event::Text(e)) if in_result => out.push_str(e.as_ref()),
+            Ok(Event::CData(e)) if in_result => out.push_str(e.as_ref()),
+            Ok(Event::GeneralRef(e)) if in_result => {
+                if let Some(s) = resolve_xml_general_ref(&e) {
+                    out.push_str(&s);
                 }
             }
-            Ok(Event::Text(e)) if in_result => {
-                out.push_str(e.as_ref());
-            }
-            Ok(Event::GeneralRef(e)) if in_result => match e.as_ref() {
-                "lt" => out.push('<'),
-                "gt" => out.push('>'),
-                "amp" => out.push('&'),
-                "quot" => out.push('"'),
-                "apos" => out.push('\''),
-                other => {
-                    if let Ok(Some(ch)) = e.resolve_char_ref() {
-                        out.push(ch);
-                    } else {
-                        out.push('&');
-                        out.push_str(other);
-                        out.push(';');
-                    }
-                }
-            },
-            Ok(Event::CData(e)) if in_result => {
-                out.push_str(e.as_ref());
-            }
-            Ok(Event::End(ref e)) => {
-                if e.local_name().as_ref().eq_ignore_ascii_case("result") {
-                    break;
-                }
+            Ok(Event::End(ref e)) if e.local_name().as_ref().eq_ignore_ascii_case("result") => {
+                break;
             }
             Ok(Event::Eof) => break,
             Err(err) => bail!("DLNA SOAP XML parse error: {err}"),
@@ -212,6 +174,21 @@ pub fn extract_soap_result_payload(soap_xml: &str) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// Score a DIDL-Lite `<res protocolInfo="...">` element: prefer video/audio streams over cover JPEG thumbnails.
+fn score_didl_res(protocol_info: Option<&str>) -> u8 {
+    let Some(info) = protocol_info else {
+        return 2; // Unknown/untagged `<res>`: treat as primary media
+    };
+    let lower = info.to_ascii_lowercase();
+    if lower.contains(":video/") || lower.contains(":audio/") {
+        3
+    } else if lower.contains(":image/") || lower.contains("dlna.org_pn=jpeg_tn") || lower.contains("dlna.org_pn=png_tn") {
+        1
+    } else {
+        2
+    }
 }
 
 /// Parse a DIDL-Lite XML document into `RemoteEntry` containers and playable items.
@@ -223,12 +200,13 @@ pub fn parse_didl_lite_xml(didl_xml: &str, control_url: &str) -> Result<Vec<Remo
     let mut in_item = false;
     let mut in_title = false;
     let mut in_res = false;
-    let mut res_captured = false;
 
     let mut cur_id = String::new();
     let mut cur_title = String::new();
-    let mut cur_res_url = String::new();
-    let mut cur_size: Option<u64> = None;
+    let mut cur_res_buf = String::new();
+    let mut cur_res_score = 0u8;
+    let mut cur_res_size: Option<u64> = None;
+    let mut best_res: Option<(u8, String, Option<u64>)> = None;
 
     loop {
         match reader.read_event() {
@@ -244,47 +222,38 @@ pub fn parse_didl_lite_xml(didl_xml: &str, control_url: &str) -> Result<Vec<Remo
                         in_item = true;
                         cur_id = attr_value(e, "id").unwrap_or_default();
                         cur_title.clear();
-                        cur_res_url.clear();
-                        cur_size = None;
-                        res_captured = false;
+                        best_res = None;
                     }
                     "title" if in_container || in_item => in_title = true,
-                    "res" if in_item && !res_captured => {
+                    "res" if in_item => {
                         in_res = true;
-                        if cur_size.is_none() {
-                            cur_size = attr_value(e, "size").and_then(|s| s.parse::<u64>().ok());
-                        }
+                        cur_res_buf.clear();
+                        cur_res_score = score_didl_res(attr_value(e, "protocolInfo").as_deref());
+                        cur_res_size = attr_value(e, "size").and_then(|s| s.parse::<u64>().ok());
                     }
                     _ => {}
                 }
             }
             Ok(Event::Text(e)) => {
-                let s = e.as_ref();
                 if in_title {
-                    cur_title.push_str(s);
+                    cur_title.push_str(e.as_ref());
                 } else if in_res {
-                    cur_res_url.push_str(s);
+                    cur_res_buf.push_str(e.as_ref());
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if in_title {
+                    cur_title.push_str(e.as_ref());
+                } else if in_res {
+                    cur_res_buf.push_str(e.as_ref());
                 }
             }
             Ok(Event::GeneralRef(e)) if in_title || in_res => {
-                let resolved = match e.as_ref() {
-                    "amp" => Some("&".to_string()),
-                    "lt" => Some("<".to_string()),
-                    "gt" => Some(">".to_string()),
-                    "quot" => Some("\"".to_string()),
-                    "apos" => Some("'".to_string()),
-                    other => e
-                        .resolve_char_ref()
-                        .ok()
-                        .flatten()
-                        .map(|c| c.to_string())
-                        .or_else(|| Some(format!("&{other};"))),
-                };
-                if let Some(s) = resolved {
+                if let Some(s) = resolve_xml_general_ref(&e) {
                     if in_title {
                         cur_title.push_str(&s);
                     } else if in_res {
-                        cur_res_url.push_str(&s);
+                        cur_res_buf.push_str(&s);
                     }
                 }
             }
@@ -296,9 +265,12 @@ pub fn parse_didl_lite_xml(didl_xml: &str, control_url: &str) -> Result<Vec<Remo
                         in_title = false;
                     }
                     "res" => {
-                        cur_res_url = cur_res_url.trim().to_string();
-                        if in_res && !cur_res_url.is_empty() {
-                            res_captured = true;
+                        let url = cur_res_buf.trim();
+                        if in_res
+                            && !url.is_empty()
+                            && best_res.as_ref().is_none_or(|(best_sc, _, _)| cur_res_score > *best_sc)
+                        {
+                            best_res = Some((cur_res_score, url.to_string(), cur_res_size));
                         }
                         in_res = false;
                     }
@@ -316,17 +288,17 @@ pub fn parse_didl_lite_xml(didl_xml: &str, control_url: &str) -> Result<Vec<Remo
                     }
                     "item" => {
                         in_item = false;
-                        if !cur_res_url.is_empty() {
+                        if let Some((_, res_url, res_size)) = best_res.take() {
                             let name = if cur_title.is_empty() {
                                 cur_id.clone()
                             } else {
                                 cur_title.clone()
                             };
                             entries.push(RemoteEntry {
-                                uri: cur_res_url.clone(),
+                                uri: res_url,
                                 name,
                                 is_dir: false,
-                                size_bytes: cur_size,
+                                size_bytes: res_size,
                                 origin: MediaOrigin::Stream,
                             });
                         }
@@ -349,40 +321,41 @@ impl MediaSourceProvider for DlnaProvider {
     }
 
     fn list_dir(&self, uri: &str) -> Result<Vec<RemoteEntry>> {
-        let trimmed = uri
-            .trim()
-            .strip_prefix("dlna://")
-            .or_else(|| uri.trim().strip_prefix("upnp://"))
-            .unwrap_or(uri.trim());
+        let raw = uri.trim();
+        let trimmed = if starts_with_ignore_ascii_case(raw, "dlna://")
+            || starts_with_ignore_ascii_case(raw, "upnp://")
+        {
+            &raw[7..]
+        } else {
+            raw
+        };
 
-        if trimmed.is_empty() || trimmed == "discover" {
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("discover") {
             let devices = discover_dlna_servers(Duration::from_secs(2))?;
             return Ok(devices
                 .into_iter()
-                .map(|d| {
+                .filter_map(|d| {
                     let control_url = resolve_content_directory_control_url(
                         &d.location,
                         Duration::from_secs(3),
                     )
-                    .unwrap_or_else(|_| d.location.clone());
-                    RemoteEntry {
+                    .ok()?;
+                    Some(RemoteEntry {
                         uri: format!("dlna://{control_url}#0"),
                         name: if d.server.is_empty() {
-                            d.location.clone()
+                            d.location
                         } else {
                             d.server
                         },
                         is_dir: true,
                         size_bytes: None,
                         origin: MediaOrigin::Stream,
-                    }
+                    })
                 })
                 .collect());
         }
 
-        let (control_url, object_id) = trimmed
-            .rsplit_once('#')
-            .unwrap_or((trimmed, "0"));
+        let (control_url, object_id) = trimmed.split_once('#').unwrap_or((trimmed, "0"));
         browse_content_directory(control_url, object_id, Duration::from_secs(8))
     }
 
@@ -404,29 +377,15 @@ pub fn resolve_content_directory_control_url(
     if parsed.is_https {
         bail!("UPnP device description expects HTTP LAN URL");
     }
-    let addr_str = format!("{}:{}", parsed.host, parsed.port);
-    let addr = addr_str
-        .to_socket_addrs()?
-        .next()
-        .context("No socket addresses resolved for UPnP device")?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        parsed.path,
-        parsed.authority()
-    );
-    stream.write_all(req.as_bytes())?;
-    stream.flush()?;
-    let mut raw = Vec::new();
-    stream
-        .take(MAX_DLNA_XML_BYTES + 1)
-        .read_to_end(&mut raw)?;
-    if (raw.len() as u64) > MAX_DLNA_XML_BYTES {
-        bail!("UPnP device description exceeds limit");
-    }
-    let (status, body) = parse_http_response(&raw)?;
+    let (status, body) = http_request(
+        &parsed,
+        "GET",
+        &[],
+        None,
+        timeout,
+        MAX_DLNA_XML_BYTES,
+        "UPnP",
+    )?;
     if !(200..300).contains(&status) {
         bail!("UPnP device description GET failed with HTTP {status}");
     }
@@ -469,6 +428,23 @@ pub fn parse_content_directory_control_url(desc_xml: &str, base_url: &str) -> Re
                     cur_control_url.push_str(s);
                 }
             }
+            Ok(Event::CData(e)) => {
+                let s = e.as_ref().trim();
+                if in_service_type {
+                    cur_service_type.push_str(s);
+                } else if in_control_url {
+                    cur_control_url.push_str(s);
+                }
+            }
+            Ok(Event::GeneralRef(e)) if in_service_type || in_control_url => {
+                if let Some(s) = resolve_xml_general_ref(&e) {
+                    if in_service_type {
+                        cur_service_type.push_str(&s);
+                    } else if in_control_url {
+                        cur_control_url.push_str(&s);
+                    }
+                }
+            }
             Ok(Event::End(ref e)) => {
                 let tag = e.local_name().as_ref().to_ascii_lowercase();
                 match tag.as_str() {
@@ -481,9 +457,8 @@ pub fn parse_content_directory_control_url(desc_xml: &str, base_url: &str) -> Re
                             .contains("service:contentdirectory:")
                             && !cur_control_url.is_empty()
                         {
-                            let lower_ctl = cur_control_url.to_ascii_lowercase();
-                            let resolved = if lower_ctl.starts_with("http://")
-                                || lower_ctl.starts_with("https://")
+                            let resolved = if starts_with_ignore_ascii_case(&cur_control_url, "http://")
+                                || starts_with_ignore_ascii_case(&cur_control_url, "https://")
                             {
                                 let parsed_ctl = parse_http_url(&cur_control_url)?;
                                 if parsed_ctl.is_https
@@ -522,6 +497,7 @@ pub fn parse_content_directory_control_url(desc_xml: &str, base_url: &str) -> Re
     bail!("UPnP device description does not expose ContentDirectory controlURL")
 }
 
+/// Strict SSRF guard: SSDP `LOCATION` must be plain LAN HTTP pointing to the responding `peer_ip`.
 fn is_safe_lan_ssdp_location(location: &str, peer_ip: IpAddr) -> bool {
     let Ok(parsed) = parse_http_url(location) else {
         return false;
@@ -533,29 +509,20 @@ fn is_safe_lan_ssdp_location(location: &str, peer_ip: IpAddr) -> bool {
     let Ok(ip) = host_unbracketed.parse::<IpAddr>() else {
         return false;
     };
-    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+    if ip != peer_ip || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
         return false;
     }
-    if let IpAddr::V4(v4) = ip {
-        let oct = v4.octets();
-        // Reject cloud metadata link-local (169.254.169.254)
-        if oct[0] == 169 && oct[1] == 254 {
-            return false;
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            !(oct[0] == 169 && oct[1] == 254) && v4.is_private()
         }
-        if !v4.is_private() {
-            return false;
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            // Unique Local (fc00::/7) or Link-Local (fe80::/10)
+            (seg0 & 0xFE00) == 0xFC00 || (seg0 & 0xFFC0) == 0xFE80
         }
     }
-    ip == peer_ip || matches!(ip, IpAddr::V4(v4) if v4.is_private())
-}
-
-fn xml_escape_text(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 fn attr_value(e: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {

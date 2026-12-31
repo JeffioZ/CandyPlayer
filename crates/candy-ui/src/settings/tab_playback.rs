@@ -3,16 +3,16 @@
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
 use crate::components::pill_group::pill_group;
-use crate::components::switch::toggle_switch;
-use crate::settings::{settings_group, settings_row, settings_row_with_hint};
+use crate::settings::{
+    settings_group, settings_pill_row, settings_row_with_hint, settings_toggle_row,
+};
 use candy_core::config::settings::{FolderDropBehavior, MouseClickAction, ScreenshotFormat};
 use candy_core::state::{AfterPlayAction, OsdStyle};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
-pub fn render_tab_playback(
-    shell: &PlayerShell,
-    cx: &mut Context<PlayerShell>,
-) -> AnyElement {
+const SEEK_STEPS: &[(u16, &str)] = &[(3, "3s"), (5, "5s"), (10, "10s"), (15, "15s"), (30, "30s")];
+
+pub fn render_tab_playback(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyElement {
     let p = &shell.ctrl.settings.playback;
     let i18n = &shell.ctrl.i18n;
     let tokens = shell.ctrl.tokens();
@@ -20,76 +20,49 @@ pub fn render_tab_playback(
     let habits_group = settings_group(
         i18n.tr("set_grp_habits"),
         vec![
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-resume",
                 i18n.tr("set_resume"),
-                i18n.tr("set_resume_hint"),
-                toggle_switch(
-                    "set-resume",
-                    p.resume_playback,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.resume_playback =
-                            !this.ctrl.settings.playback.resume_playback;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_resume_hint")),
+                p.resume_playback,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.playback.resume_playback ^= true,
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-siblings",
                 i18n.tr("set_siblings"),
-                i18n.tr("set_siblings_hint"),
-                toggle_switch(
-                    "set-siblings",
-                    p.auto_queue_siblings,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.auto_queue_siblings =
-                            !this.ctrl.settings.playback.auto_queue_siblings;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_siblings_hint")),
+                p.auto_queue_siblings,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.playback.auto_queue_siblings ^= true,
             ),
-            settings_row_with_hint(
+            settings_pill_row(
+                "set-folder-drop",
                 "导入文件夹子目录",
-                "拖拽或打开含子目录的文件夹时的默认处理方式",
-                pill_group(
-                    "set-folder-drop",
-                    &[
-                        (FolderDropBehavior::Ask, "每次询问"),
-                        (FolderDropBehavior::IncludeSubfolders, "自动包含"),
-                        (FolderDropBehavior::CurrentOnly, "仅当前目录"),
-                    ],
-                    p.folder_drop_behavior,
-                    tokens,
-                    cx.listener(|this, &b, _, cx| {
-                        this.ctrl.settings.playback.folder_drop_behavior = b;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some("拖拽或打开含子目录的文件夹时的默认处理方式"),
+                &[
+                    (FolderDropBehavior::Ask, "每次询问"),
+                    (FolderDropBehavior::IncludeSubfolders, "自动包含"),
+                    (FolderDropBehavior::CurrentOnly, "仅当前目录"),
+                ],
+                p.folder_drop_behavior,
                 tokens,
+                cx,
+                |this, b| this.ctrl.settings.playback.folder_drop_behavior = b,
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-keep-speed",
                 i18n.tr("set_keep_speed"),
-                i18n.tr("set_keep_speed_hint"),
-                toggle_switch(
-                    "set-keep-speed",
-                    p.keep_speed_across_episodes,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.keep_speed_across_episodes =
-                            !this.ctrl.settings.playback.keep_speed_across_episodes;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_keep_speed_hint")),
+                p.keep_speed_across_episodes,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.playback.keep_speed_across_episodes ^= true,
             ),
             settings_row_with_hint(
                 i18n.tr("set_after_play"),
@@ -119,152 +92,104 @@ pub fn render_tab_playback(
     let control_group = settings_group(
         i18n.tr("set_grp_control"),
         vec![
-            settings_row(
+            settings_pill_row(
+                "set-seek-fwd",
                 "快进步长",
-                false,
-                pill_group(
-                    "set-seek-fwd",
-                    &[(3u16, "3s"), (5, "5s"), (10, "10s"), (15, "15s"), (30, "30s")],
-                    p.seek_forward_secs,
-                    tokens,
-                    cx.listener(|this, &sec, _, cx| {
-                        this.ctrl.settings.playback.seek_forward_secs = sec;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                None,
+                SEEK_STEPS,
+                p.seek_forward_secs,
                 tokens,
+                cx,
+                |this, sec| this.ctrl.settings.playback.seek_forward_secs = sec,
             ),
-            settings_row(
+            settings_pill_row(
+                "set-seek-bwd",
                 "快退步长",
-                false,
-                pill_group(
-                    "set-seek-bwd",
-                    &[(3u16, "3s"), (5, "5s"), (10, "10s"), (15, "15s"), (30, "30s")],
-                    p.seek_backward_secs,
-                    tokens,
-                    cx.listener(|this, &sec, _, cx| {
-                        this.ctrl.settings.playback.seek_backward_secs = sec;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                None,
+                SEEK_STEPS,
+                p.seek_backward_secs,
                 tokens,
+                cx,
+                |this, sec| this.ctrl.settings.playback.seek_backward_secs = sec,
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-pause-frame",
                 i18n.tr("set_pause_frame"),
-                i18n.tr("set_pause_frame_hint"),
-                toggle_switch(
-                    "set-pause-frame",
-                    p.pause_arrow_frame_step,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.pause_arrow_frame_step =
-                            !this.ctrl.settings.playback.pause_arrow_frame_step;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
-                tokens,
-            ),
-            settings_row_with_hint(
-                "进度条悬停画面预览",
-                "鼠标停在进度条上时异步预览对应时间点的视频帧",
-                toggle_switch(
-                    "set-scrub-thumbs",
-                    p.scrub_thumbnails,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.scrub_thumbnails =
-                            !this.ctrl.settings.playback.scrub_thumbnails;
-                        if !this.ctrl.settings.playback.scrub_thumbnails {
-                            this.ctrl.scrub_thumb = None;
-                        }
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
-                tokens,
-            ),
-            settings_row(
-                i18n.tr("set_osd_style"),
+                Some(i18n.tr("set_pause_frame_hint")),
+                p.pause_arrow_frame_step,
                 false,
-                pill_group(
-                    "set-osd-style",
-                    &[
-                        (OsdStyle::CompactGraphic, "图文"),
-                        (OsdStyle::MinimalText, "纯文字"),
-                        (OsdStyle::Off, "关闭"),
-                    ],
-                    p.osd_style,
-                    tokens,
-                    cx.listener(|this, &st, _, cx| {
-                        this.ctrl.settings.playback.osd_style = st;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
                 tokens,
+                cx,
+                |this| this.ctrl.settings.playback.pause_arrow_frame_step ^= true,
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-scrub-thumbs",
+                "进度条悬停画面预览",
+                Some("鼠标停在进度条上时异步预览对应时间点的视频帧"),
+                p.scrub_thumbnails,
+                false,
+                tokens,
+                cx,
+                |this| {
+                    this.ctrl.settings.playback.scrub_thumbnails ^= true;
+                    if !this.ctrl.settings.playback.scrub_thumbnails {
+                        this.ctrl.scrub_thumb = None;
+                    }
+                },
+            ),
+            settings_pill_row(
+                "set-osd-style",
+                i18n.tr("set_osd_style"),
+                None,
+                &[
+                    (OsdStyle::CompactGraphic, "图文"),
+                    (OsdStyle::MinimalText, "纯文字"),
+                    (OsdStyle::Off, "关闭"),
+                ],
+                p.osd_style,
+                tokens,
+                cx,
+                |this, st| this.ctrl.settings.playback.osd_style = st,
+            ),
+            settings_toggle_row(
+                "set-click-pause",
                 i18n.tr("set_click_pause"),
-                i18n.tr("set_click_pause_hint"),
-                toggle_switch(
-                    "set-click-pause",
-                    p.click_canvas_to_pause || p.mouse_left_click == MouseClickAction::TogglePlayPause,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !(this.ctrl.settings.playback.click_canvas_to_pause
-                            || this.ctrl.settings.playback.mouse_left_click
-                                == MouseClickAction::TogglePlayPause);
-                        this.ctrl.settings.playback.click_canvas_to_pause = next;
-                        this.ctrl.settings.playback.mouse_left_click = if next {
-                            MouseClickAction::TogglePlayPause
-                        } else {
-                            MouseClickAction::DragWindow
-                        };
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_click_pause_hint")),
+                p.click_canvas_to_pause || p.mouse_left_click == MouseClickAction::TogglePlayPause,
+                false,
                 tokens,
+                cx,
+                |this| {
+                    let next = !(this.ctrl.settings.playback.click_canvas_to_pause
+                        || this.ctrl.settings.playback.mouse_left_click
+                            == MouseClickAction::TogglePlayPause);
+                    this.ctrl.settings.playback.click_canvas_to_pause = next;
+                    this.ctrl.settings.playback.mouse_left_click = if next {
+                        MouseClickAction::TogglePlayPause
+                    } else {
+                        MouseClickAction::DragWindow
+                    };
+                },
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-unplug-pause",
                 i18n.tr("set_unplug_pause"),
-                i18n.tr("set_unplug_pause_hint"),
-                toggle_switch(
-                    "set-unplug-pause",
-                    p.pause_on_headphone_unplug,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.pause_on_headphone_unplug =
-                            !this.ctrl.settings.playback.pause_on_headphone_unplug;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_unplug_pause_hint")),
+                p.pause_on_headphone_unplug,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.playback.pause_on_headphone_unplug ^= true,
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-min-lock-pause",
                 "最小化或锁屏时自动暂停",
-                "窗口最小化或系统锁屏时自动暂停播放",
-                toggle_switch(
-                    "set-min-lock-pause",
-                    p.pause_on_minimize_or_lock,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.pause_on_minimize_or_lock =
-                            !this.ctrl.settings.playback.pause_on_minimize_or_lock;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some("窗口最小化或系统锁屏时自动暂停播放"),
+                p.pause_on_minimize_or_lock,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.playback.pause_on_minimize_or_lock ^= true,
             ),
         ],
         tokens,
@@ -273,46 +198,33 @@ pub fn render_tab_playback(
     let shot_group = settings_group(
         i18n.tr("set_grp_shot"),
         vec![
-            settings_row(
+            settings_toggle_row(
+                "set-shot-sub",
                 i18n.tr("set_shot_sub"),
+                None,
+                p.screenshot_include_subtitles,
                 false,
-                toggle_switch(
-                    "set-shot-sub",
-                    p.screenshot_include_subtitles,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.playback.screenshot_include_subtitles =
-                            !this.ctrl.settings.playback.screenshot_include_subtitles;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
                 tokens,
+                cx,
+                |this| this.ctrl.settings.playback.screenshot_include_subtitles ^= true,
             ),
-            settings_row(
+            settings_pill_row(
+                "set-shot-fmt",
                 i18n.tr("set_shot_fmt"),
-                false,
-                pill_group(
-                    "set-shot-fmt",
-                    &[
-                        (ScreenshotFormat::PngLossless, "PNG 无损"),
-                        (ScreenshotFormat::Jpeg, "JPEG"),
-                    ],
-                    p.screenshot_format,
-                    tokens,
-                    cx.listener(|this, &fmt, _, cx| {
-                        this.ctrl.settings.playback.screenshot_format = fmt;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                None,
+                &[
+                    (ScreenshotFormat::PngLossless, "PNG 无损"),
+                    (ScreenshotFormat::Jpeg, "JPEG"),
+                ],
+                p.screenshot_format,
                 tokens,
+                cx,
+                |this, fmt| this.ctrl.settings.playback.screenshot_format = fmt,
             ),
             settings_row_with_hint(
                 "截图与 GIF 保存目录",
                 crate::controller::middle_elide_path(
-                    &shell.ctrl.resolved_screenshot_dir().to_string_lossy(),
+                    &shell.ctrl.screenshot_dir_path().to_string_lossy(),
                     42,
                 ),
                 div()
@@ -348,11 +260,7 @@ pub fn render_tab_playback(
                             false,
                             false,
                             cx.listener(|this, _, _, cx| {
-                                this.ctrl.settings.playback.screenshot_dir = None;
-                                let _ = this
-                                    .ctrl
-                                    .settings
-                                    .save_atomic(&this.ctrl.paths.config_toml);
+                                this.ctrl.mutate_settings(|s| s.playback.screenshot_dir = None);
                                 this.ctrl.show_hud("已恢复默认截图目录", None, false);
                                 cx.notify();
                             }),

@@ -50,8 +50,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowLongPtrW,
     SetWindowLongW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY,
     WM_ENTERSIZEMOVE,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCLBUTTONDOWN,
-    WM_SETICON, WM_SIZE, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC, WS_BORDER,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_NCCALCSIZE, WM_NCLBUTTONDOWN,
+    WM_SETICON, WM_SIZING, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSW, WNDPROC, WS_BORDER,
     WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_DLGFRAME, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
@@ -382,7 +382,7 @@ impl DualLayerHdrHost {
                     (108.0 * scale).ceil() as i32
                 };
                 let rgn = CreateRectRgn(0, top_y, total_w, bot_y);
-                if SetWindowRgn(ui, Some(rgn), true) == 0 {
+                if !rgn.is_invalid() && SetWindowRgn(ui, Some(rgn), true) == 0 {
                     let _ = DeleteObject(rgn.into());
                 }
             } else if was_mini {
@@ -946,7 +946,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
                 && !IsZoomed(hwnd).as_bool()
                 && !FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed)
             {
-                let dpi = GetDpiForWindow(hwnd);
+                let dpi = GetDpiForWindow(hwnd).max(96);
                 let bx = GetSystemMetricsForDpi(SM_CXBORDER, dpi).max(1);
                 let by = GetSystemMetricsForDpi(SM_CYBORDER, dpi).max(1);
                 let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
@@ -958,7 +958,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
     }
 
     match msg {
-        WM_WINDOWPOSCHANGED | WM_SIZE | WM_MOVE | WM_ACTIVATE => {
+        WM_WINDOWPOSCHANGED | WM_ACTIVATE => {
             sync_video_underlay_to_ui(hwnd);
         }
         WM_DESTROY => {

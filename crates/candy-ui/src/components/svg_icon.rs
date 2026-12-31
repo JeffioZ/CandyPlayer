@@ -190,8 +190,11 @@ pub fn rasterize_color_svg(svg_bytes: &[u8], width_px: u32, height_px: u32) -> A
         && let Some(mut pixmap) = tiny_skia::Pixmap::new(w, h)
     {
         let sz = tree.size();
-        let tx = tiny_skia::Transform::from_scale(w as f32 / sz.width(), h as f32 / sz.height());
-        resvg::render(&tree, tx, &mut pixmap.as_mut());
+        if sz.width() > 0.0 && sz.height() > 0.0 {
+            let tx =
+                tiny_skia::Transform::from_scale(w as f32 / sz.width(), h as f32 / sz.height());
+            resvg::render(&tree, tx, &mut pixmap.as_mut());
+        }
         let mut raw = pixmap.take();
         for px_rgba in raw.as_chunks_mut::<4>().0 {
             swap_rgba_pa_to_bgra(px_rgba);

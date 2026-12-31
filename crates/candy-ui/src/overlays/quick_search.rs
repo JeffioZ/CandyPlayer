@@ -15,6 +15,8 @@ use std::path::PathBuf;
 
 pub fn render_quick_search_modal(
     shell: &PlayerShell,
+    win_w: f32,
+    win_h: f32,
     cx: &mut Context<PlayerShell>,
 ) -> Option<AnyElement> {
     let is_closing = shell.ctrl.is_popover_closing(ActivePopover::QuickSearch);
@@ -172,10 +174,13 @@ pub fn render_quick_search_modal(
             move |el, t| el.opacity(if is_closing { (1.0 - t).max(0.0) } else { t }),
         );
 
+    let modal_w = (win_w - 32.0).clamp(320.0, 540.0);
+    let modal_h = (win_h - 48.0).clamp(200.0, 344.0);
+    let top_pad = if win_h < 380.0 { 16.0 } else { 64.0 };
     let dialog = div()
         .id("quick-search-dialog")
-        .w(px(540.0))
-        .h(px(344.0))
+        .w(px(modal_w))
+        .h(px(modal_h))
         .rounded(px(16.0))
         .border_1()
         .border_color(tokens.border_modal)
@@ -310,7 +315,7 @@ pub fn render_quick_search_modal(
                     .inset_0()
                     .flex()
                     .justify_center()
-                    .pt(px(64.0))
+                    .pt(px(top_pad))
                     .child(dialog),
             )
             .into_any_element(),

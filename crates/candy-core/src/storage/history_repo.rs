@@ -38,7 +38,7 @@ impl HistoryDateGroup {
         let item_day = item_unix.saturating_add(tz_offset_sec).div_euclid(86_400);
         let diff_days = now_day.saturating_sub(item_day);
         match diff_days {
-            0 => Self::Today,
+            ..=0 => Self::Today,
             1 => Self::Yesterday,
             2..=6 => Self::ThisWeek,
             _ => Self::Earlier,
@@ -72,46 +72,37 @@ impl HistoryRepo {
     pub fn upsert_history(&self, entry: &HistoryEntry) -> Result<()> {
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
-            tx.execute(
-                r#"
-                INSERT INTO history_items
-                    (path, title, media_kind, origin, duration_sec, progress_ratio, format_tags, artist, album, last_played_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                ON CONFLICT(path) DO UPDATE SET
-                    title = excluded.title,
-                    media_kind = excluded.media_kind,
-                    origin = excluded.origin,
-                    duration_sec = excluded.duration_sec,
-                    progress_ratio = excluded.progress_ratio,
-                    format_tags = excluded.format_tags,
-                    artist = excluded.artist,
-                    album = excluded.album,
-                    last_played_at = excluded.last_played_at
-                "#,
-                params![
+            {
+                let mut stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO history_items
+                        (path, title, media_kind, origin, duration_sec, progress_ratio, format_tags, artist, album, last_played_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    ON CONFLICT(path) DO UPDATE SET
+                        title = excluded.title,
+                        media_kind = excluded.media_kind,
+                        origin = excluded.origin,
+                        duration_sec = excluded.duration_sec,
+                        progress_ratio = excluded.progress_ratio,
+                        format_tags = excluded.format_tags,
+                        artist = excluded.artist,
+                        album = excluded.album,
+                        last_played_at = excluded.last_played_at
+                    "#,
+                )?;
+                stmt.execute(params![
                     entry.path,
                     entry.title,
-                    serde_json::to_string(&entry.media_kind)?,
-                    serde_json::to_string(&entry.origin)?,
+                    entry.media_kind.as_db_str(),
+                    entry.origin.as_db_str(),
                     entry.duration_sec,
                     f64::from(entry.progress_ratio),
                     entry.format_tags,
                     entry.artist,
                     entry.album,
                     entry.last_played_at,
-                ],
-            )?;
-            tx.execute(
-                r#"
-                DELETE FROM history_items
-                WHERE path NOT IN (
-                    SELECT path FROM history_items
-                    ORDER BY last_played_at DESC
-                    LIMIT ?1
-                )
-                "#,
-                params![MAX_HISTORY_ITEMS as i64],
-            )?;
+                ])?;
+            }
             search_fts::upsert_fts_tx(
                 &tx,
                 &entry.path,
@@ -121,12 +112,31 @@ impl HistoryRepo {
                 &entry.format_tags,
                 entry.origin,
             )?;
-            tx.execute(
-                "DELETE FROM media_fts
-                 WHERE path NOT IN (SELECT path FROM playlist_items)
-                   AND path NOT IN (SELECT path FROM history_items)",
-                [],
-            )?;
+
+            // Only prune history + orphan FTS rows when history actually exceeds cap.
+            let count: i64 = {
+                let mut cnt = tx.prepare_cached("SELECT COUNT(*) FROM history_items")?;
+                cnt.query_row([], |r| r.get(0))?
+            };
+            if count > MAX_HISTORY_ITEMS as i64 {
+                let evicted: Vec<String> = {
+                    let mut sel = tx.prepare_cached(
+                        "SELECT path FROM history_items ORDER BY last_played_at DESC LIMIT -1 OFFSET ?1",
+                    )?;
+                    let rows = sel.query_map(params![MAX_HISTORY_ITEMS as i64], |r| r.get(0))?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                if !evicted.is_empty() {
+                    let mut del = tx.prepare_cached("DELETE FROM history_items WHERE path = ?1")?;
+                    for p in &evicted {
+                        del.execute(params![p])?;
+                    }
+                    drop(del);
+                    for p in &evicted {
+                        search_fts::delete_fts_if_orphan_tx(&tx, p)?;
+                    }
+                }
+            }
             tx.commit()?;
             Ok(())
         })
@@ -144,24 +154,25 @@ impl HistoryRepo {
         let items = self.list_all()?;
         let mut buckets: [Vec<HistoryEntry>; 4] = Default::default();
         for item in items {
-            match HistoryDateGroup::classify_with_offset(
+            let idx = match HistoryDateGroup::classify_with_offset(
                 item.last_played_at,
                 now_unix,
                 tz_offset_sec,
             ) {
-                HistoryDateGroup::Today => buckets[0].push(item),
-                HistoryDateGroup::Yesterday => buckets[1].push(item),
-                HistoryDateGroup::ThisWeek => buckets[2].push(item),
-                HistoryDateGroup::Earlier => buckets[3].push(item),
-            }
+                HistoryDateGroup::Today => 0,
+                HistoryDateGroup::Yesterday => 1,
+                HistoryDateGroup::ThisWeek => 2,
+                HistoryDateGroup::Earlier => 3,
+            };
+            buckets[idx].push(item);
         }
-        let groups = [
+        const GROUPS: [HistoryDateGroup; 4] = [
             HistoryDateGroup::Today,
             HistoryDateGroup::Yesterday,
             HistoryDateGroup::ThisWeek,
             HistoryDateGroup::Earlier,
         ];
-        Ok(groups
+        Ok(GROUPS
             .into_iter()
             .zip(buckets)
             .filter(|(_, list)| !list.is_empty())
@@ -170,7 +181,7 @@ impl HistoryRepo {
 
     pub fn list_all(&self) -> Result<Vec<HistoryEntry>> {
         self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT path, title, media_kind, origin, duration_sec, progress_ratio, format_tags, artist, album, last_played_at
                  FROM history_items ORDER BY last_played_at DESC",
             )?;
@@ -181,8 +192,8 @@ impl HistoryRepo {
                 Ok(HistoryEntry {
                     path: row.get(0)?,
                     title: row.get(1)?,
-                    media_kind: serde_json::from_str(&kind_s).unwrap_or_default(),
-                    origin: serde_json::from_str(&orig_s).unwrap_or_default(),
+                    media_kind: MediaKind::from_db_str(&kind_s, MediaKind::default()),
+                    origin: MediaOrigin::from_db_str(&orig_s),
                     duration_sec: row.get(4)?,
                     progress_ratio: ratio as f32,
                     format_tags: row.get(6)?,
@@ -191,7 +202,7 @@ impl HistoryRepo {
                     last_played_at: row.get(9)?,
                 })
             })?;
-            Ok(rows.flatten().collect())
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
         })
     }
 
@@ -199,35 +210,46 @@ impl HistoryRepo {
         if !state.duration_sec.is_finite() || state.duration_sec < 0.0 {
             state.duration_sec = 0.0;
         }
-        let (norm_pos, completed) =
+        let was_completed = state.completed;
+        let (norm_pos, norm_completed) =
             MediaState::normalize_resume(state.resume_position_sec, state.duration_sec);
         state.resume_position_sec = norm_pos;
-        state.completed = completed;
+        // Preserve `completed = true` when saving track/skip metadata on an already-finished item at position 0.
+        state.completed = norm_completed || (was_completed && norm_pos == 0.0);
 
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
-            tx.execute(
-                r#"
-                INSERT INTO media_state
-                    (path, file_size, head_hash, resume_position_sec, duration_sec, completed,
-                     audio_track_id, primary_sub_id, secondary_sub_id, intro_skip_sec, outro_skip_sec,
-                     play_count, last_played_unix)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                ON CONFLICT(path) DO UPDATE SET
-                    file_size = excluded.file_size,
-                    head_hash = excluded.head_hash,
-                    resume_position_sec = excluded.resume_position_sec,
-                    duration_sec = excluded.duration_sec,
-                    completed = excluded.completed,
-                    audio_track_id = excluded.audio_track_id,
-                    primary_sub_id = excluded.primary_sub_id,
-                    secondary_sub_id = excluded.secondary_sub_id,
-                    intro_skip_sec = excluded.intro_skip_sec,
-                    outro_skip_sec = excluded.outro_skip_sec,
-                    play_count = excluded.play_count,
-                    last_played_unix = excluded.last_played_unix
-                "#,
-                params![
+            {
+                let mut stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO media_state
+                        (path, file_size, head_hash, resume_position_sec, duration_sec, completed,
+                         audio_track_id, primary_sub_id, secondary_sub_id, intro_skip_sec, outro_skip_sec,
+                         play_count, last_played_unix)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    ON CONFLICT(path) DO UPDATE SET
+                        file_size = excluded.file_size,
+                        head_hash = excluded.head_hash,
+                        resume_position_sec = excluded.resume_position_sec,
+                        duration_sec = CASE
+                            WHEN excluded.duration_sec > 0.1 THEN excluded.duration_sec
+                            ELSE media_state.duration_sec
+                        END,
+                        completed = CASE
+                            WHEN excluded.completed = 1 THEN 1
+                            WHEN excluded.duration_sec <= 0.1 AND excluded.resume_position_sec = 0.0 THEN media_state.completed
+                            ELSE excluded.completed
+                        END,
+                        audio_track_id = excluded.audio_track_id,
+                        primary_sub_id = excluded.primary_sub_id,
+                        secondary_sub_id = excluded.secondary_sub_id,
+                        intro_skip_sec = excluded.intro_skip_sec,
+                        outro_skip_sec = excluded.outro_skip_sec,
+                        play_count = excluded.play_count,
+                        last_played_unix = excluded.last_played_unix
+                    "#,
+                )?;
+                stmt.execute(params![
                     state.path,
                     state.file_size as i64,
                     state.head_hash as i64,
@@ -241,19 +263,25 @@ impl HistoryRepo {
                     state.outro_skip_sec,
                     i64::from(state.play_count),
                     state.last_played_unix,
-                ],
-            )?;
-            tx.execute(
-                r#"
-                DELETE FROM media_state
-                WHERE path NOT IN (
-                    SELECT path FROM media_state
-                    ORDER BY last_played_unix DESC
-                    LIMIT ?1
-                )
-                "#,
-                params![MAX_MEDIA_STATES as i64],
-            )?;
+                ])?;
+            }
+            let count: i64 = {
+                let mut cnt = tx.prepare_cached("SELECT COUNT(*) FROM media_state")?;
+                cnt.query_row([], |r| r.get(0))?
+            };
+            if count > MAX_MEDIA_STATES as i64 {
+                let mut prune = tx.prepare_cached(
+                    r#"
+                    DELETE FROM media_state
+                    WHERE path IN (
+                        SELECT path FROM media_state
+                        ORDER BY last_played_unix DESC
+                        LIMIT -1 OFFSET ?1
+                    )
+                    "#,
+                )?;
+                prune.execute(params![MAX_MEDIA_STATES as i64])?;
+            }
             tx.commit()?;
             Ok(())
         })
@@ -261,33 +289,32 @@ impl HistoryRepo {
 
     pub fn load_media_state(&self, path: &str) -> Result<Option<MediaState>> {
         self.db.with_conn(|conn| {
-            let item = conn
-                .query_row(
-                    r#"
-                    SELECT path, file_size, head_hash, resume_position_sec, duration_sec, completed,
-                           audio_track_id, primary_sub_id, secondary_sub_id, intro_skip_sec, outro_skip_sec,
-                           play_count, last_played_unix
-                    FROM media_state WHERE path = ?1
-                    "#,
-                    params![path],
-                    |row| {
-                        Ok(MediaState {
-                            path: row.get(0)?,
-                            file_size: row.get::<_, i64>(1)? as u64,
-                            head_hash: row.get::<_, i64>(2)? as u64,
-                            resume_position_sec: row.get(3)?,
-                            duration_sec: row.get(4)?,
-                            completed: row.get::<_, i32>(5)? != 0,
-                            audio_track_id: row.get(6)?,
-                            primary_sub_id: row.get(7)?,
-                            secondary_sub_id: row.get(8)?,
-                            intro_skip_sec: row.get(9)?,
-                            outro_skip_sec: row.get(10)?,
-                            play_count: row.get::<_, i64>(11)? as u32,
-                            last_played_unix: row.get(12)?,
-                        })
-                    },
-                )
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT path, file_size, head_hash, resume_position_sec, duration_sec, completed,
+                       audio_track_id, primary_sub_id, secondary_sub_id, intro_skip_sec, outro_skip_sec,
+                       play_count, last_played_unix
+                FROM media_state WHERE path = ?1
+                "#,
+            )?;
+            let item = stmt
+                .query_row(params![path], |row| {
+                    Ok(MediaState {
+                        path: row.get(0)?,
+                        file_size: row.get::<_, i64>(1)? as u64,
+                        head_hash: row.get::<_, i64>(2)? as u64,
+                        resume_position_sec: row.get(3)?,
+                        duration_sec: row.get(4)?,
+                        completed: row.get::<_, i32>(5)? != 0,
+                        audio_track_id: row.get(6)?,
+                        primary_sub_id: row.get(7)?,
+                        secondary_sub_id: row.get(8)?,
+                        intro_skip_sec: row.get(9)?,
+                        outro_skip_sec: row.get(10)?,
+                        play_count: row.get::<_, i64>(11)? as u32,
+                        last_played_unix: row.get(12)?,
+                    })
+                })
                 .optional()?;
             Ok(item)
         })
@@ -296,14 +323,15 @@ impl HistoryRepo {
     pub fn remove_entry(&self, path: &str) -> Result<bool> {
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
-            let removed_hist =
-                tx.execute("DELETE FROM history_items WHERE path = ?1", params![path])?;
-            let removed_state =
-                tx.execute("DELETE FROM media_state WHERE path = ?1", params![path])?;
-            tx.execute(
-                "DELETE FROM media_fts WHERE path = ?1 AND path NOT IN (SELECT path FROM playlist_items)",
-                params![path],
-            )?;
+            let removed_hist = {
+                let mut stmt = tx.prepare_cached("DELETE FROM history_items WHERE path = ?1")?;
+                stmt.execute(params![path])?
+            };
+            let removed_state = {
+                let mut stmt = tx.prepare_cached("DELETE FROM media_state WHERE path = ?1")?;
+                stmt.execute(params![path])?
+            };
+            search_fts::delete_fts_if_orphan_tx(&tx, path)?;
             tx.commit()?;
             Ok(removed_hist > 0 || removed_state > 0)
         })
@@ -314,9 +342,9 @@ impl HistoryRepo {
             let tx = conn.transaction()?;
             tx.execute_batch(
                 "DELETE FROM history_items;
-                 DELETE FROM media_state;
-                 DELETE FROM media_fts WHERE path NOT IN (SELECT path FROM playlist_items);",
+                 DELETE FROM media_state;",
             )?;
+            search_fts::rebuild_fts_tx(&tx)?;
             tx.commit()?;
             Ok(())
         })

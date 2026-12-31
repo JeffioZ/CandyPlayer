@@ -246,109 +246,61 @@ pub fn render_video_popover(
         ))
         .child(popover_divider_row_last(ctrl.i18n.tr("video_transform"), false, transform_group, tokens));
 
-    let color_pane = div()
+    struct ColorSliderSpec {
+        id: &'static str,
+        i18n_key: &'static str,
+        mpv_prop: &'static str,
+        val: i8,
+        half_span: f32,
+        is_deg: bool,
+        field_mut: fn(&mut EphemeralVideoTuning) -> &mut i8,
+    }
+    let color_specs = [
+        ColorSliderSpec { id: "vid-bright", i18n_key: "color_brightness", mpv_prop: "brightness", val: tune.brightness, half_span: 30.0, is_deg: false, field_mut: |t| &mut t.brightness },
+        ColorSliderSpec { id: "vid-contrast", i18n_key: "color_contrast", mpv_prop: "contrast", val: tune.contrast, half_span: 30.0, is_deg: false, field_mut: |t| &mut t.contrast },
+        ColorSliderSpec { id: "vid-sat", i18n_key: "color_saturation", mpv_prop: "saturation", val: tune.saturation, half_span: 40.0, is_deg: false, field_mut: |t| &mut t.saturation },
+        ColorSliderSpec { id: "vid-hue", i18n_key: "color_hue", mpv_prop: "hue", val: tune.hue, half_span: 60.0, is_deg: true, field_mut: |t| &mut t.hue },
+        ColorSliderSpec { id: "vid-gamma", i18n_key: "color_gamma", mpv_prop: "gamma", val: tune.gamma, half_span: 20.0, is_deg: false, field_mut: |t| &mut t.gamma },
+    ];
+    let mut color_pane = div()
         .id("video-color-scroll")
         .max_h(px(body_h))
         .pr(px(8.0))
         .py(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(tune_slider_row_with_reset(
-            "vid-bright",
-            ctrl.i18n.tr("color_brightness"),
-            (f32::from(tune.brightness) + 30.0) / 60.0,
-            format!("{:+}", tune.brightness),
-            tune.brightness != 0,
+        .gap(px(8.0));
+    for spec in color_specs {
+        let full_span = spec.half_span * 2.0;
+        let lim = spec.half_span as i8;
+        let readout = if spec.is_deg {
+            format!("{:+}°", spec.val)
+        } else {
+            format!("{:+}", spec.val)
+        };
+        let field_mut = spec.field_mut;
+        let mpv_prop = spec.mpv_prop;
+        let half_span = spec.half_span;
+        color_pane = color_pane.child(tune_slider_row_with_reset(
+            spec.id,
+            ctrl.i18n.tr(spec.i18n_key),
+            (f32::from(spec.val) + half_span) / full_span,
+            readout,
+            spec.val != 0,
             tokens,
-            cx.listener(|this, &r: &f32, _, cx| {
-                let v = ((r * 60.0 - 30.0).round() as i8).clamp(-30, 30);
-                this.ctrl.snapshot.video_tuning.brightness = v;
-                let _ = this.ctrl.engine.set_property_str("brightness", &v.to_string());
+            cx.listener(move |this, &r: &f32, _, cx| {
+                let v = ((r * full_span - half_span).round() as i8).clamp(-lim, lim);
+                *field_mut(&mut this.ctrl.snapshot.video_tuning) = v;
+                let _ = this.ctrl.engine.set_property_str(mpv_prop, &v.to_string());
                 cx.notify();
             }),
-            Some(cx.listener(|this, _, _, cx| {
-                this.ctrl.snapshot.video_tuning.brightness = 0;
-                let _ = this.ctrl.engine.set_property_str("brightness", "0");
-                cx.notify();
-            })),
-        ))
-        .child(tune_slider_row_with_reset(
-            "vid-contrast",
-            ctrl.i18n.tr("color_contrast"),
-            (f32::from(tune.contrast) + 30.0) / 60.0,
-            format!("{:+}", tune.contrast),
-            tune.contrast != 0,
-            tokens,
-            cx.listener(|this, &r: &f32, _, cx| {
-                let v = ((r * 60.0 - 30.0).round() as i8).clamp(-30, 30);
-                this.ctrl.snapshot.video_tuning.contrast = v;
-                let _ = this.ctrl.engine.set_property_str("contrast", &v.to_string());
-                cx.notify();
-            }),
-            Some(cx.listener(|this, _, _, cx| {
-                this.ctrl.snapshot.video_tuning.contrast = 0;
-                let _ = this.ctrl.engine.set_property_str("contrast", "0");
-                cx.notify();
-            })),
-        ))
-        .child(tune_slider_row_with_reset(
-            "vid-sat",
-            ctrl.i18n.tr("color_saturation"),
-            (f32::from(tune.saturation) + 40.0) / 80.0,
-            format!("{:+}", tune.saturation),
-            tune.saturation != 0,
-            tokens,
-            cx.listener(|this, &r: &f32, _, cx| {
-                let v = ((r * 80.0 - 40.0).round() as i8).clamp(-40, 40);
-                this.ctrl.snapshot.video_tuning.saturation = v;
-                let _ = this.ctrl.engine.set_property_str("saturation", &v.to_string());
-                cx.notify();
-            }),
-            Some(cx.listener(|this, _, _, cx| {
-                this.ctrl.snapshot.video_tuning.saturation = 0;
-                let _ = this.ctrl.engine.set_property_str("saturation", "0");
-                cx.notify();
-            })),
-        ))
-        .child(tune_slider_row_with_reset(
-            "vid-hue",
-            ctrl.i18n.tr("color_hue"),
-            (f32::from(tune.hue) + 60.0) / 120.0,
-            format!("{:+}°", tune.hue),
-            tune.hue != 0,
-            tokens,
-            cx.listener(|this, &r: &f32, _, cx| {
-                let v = ((r * 120.0 - 60.0).round() as i8).clamp(-60, 60);
-                this.ctrl.snapshot.video_tuning.hue = v;
-                let _ = this.ctrl.engine.set_property_str("hue", &v.to_string());
-                cx.notify();
-            }),
-            Some(cx.listener(|this, _, _, cx| {
-                this.ctrl.snapshot.video_tuning.hue = 0;
-                let _ = this.ctrl.engine.set_property_str("hue", "0");
-                cx.notify();
-            })),
-        ))
-        .child(tune_slider_row_with_reset(
-            "vid-gamma",
-            ctrl.i18n.tr("color_gamma"),
-            (f32::from(tune.gamma) + 20.0) / 40.0,
-            format!("{:+}", tune.gamma),
-            tune.gamma != 0,
-            tokens,
-            cx.listener(|this, &r: &f32, _, cx| {
-                let v = ((r * 40.0 - 20.0).round() as i8).clamp(-20, 20);
-                this.ctrl.snapshot.video_tuning.gamma = v;
-                let _ = this.ctrl.engine.set_property_str("gamma", &v.to_string());
-                cx.notify();
-            }),
-            Some(cx.listener(|this, _, _, cx| {
-                this.ctrl.snapshot.video_tuning.gamma = 0;
-                let _ = this.ctrl.engine.set_property_str("gamma", "0");
+            Some(cx.listener(move |this, _, _, cx| {
+                *field_mut(&mut this.ctrl.snapshot.video_tuning) = 0;
+                let _ = this.ctrl.engine.set_property_str(mpv_prop, "0");
                 cx.notify();
             })),
         ));
+    }
 
     let active_pane = if color_tab { color_pane } else { picture_pane };
     let scroll_area = with_vertical_scrollbar(
@@ -435,21 +387,7 @@ pub fn render_video_popover(
         88.0,
         ctrl.popover_sibling_switch,
         is_closing,
-        div()
-            .id("video-popover")
-            .w(px(376.0))
-            .px(px(14.0))
-            .pt(px(12.0))
-            .pb(px(14.0))
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(tokens.border_glass)
-            .bg(tokens.l2_popover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
+        crate::components::popover_row::popover_card("video-popover", 376.0, tokens)
             .child(pill_tabs_full(
                 "video-pop-tabs",
                 &[

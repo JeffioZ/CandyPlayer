@@ -28,9 +28,20 @@ fn main() {
         return;
     }
     let keymaps = KeymapTable::load_or_default(&paths.keymaps_toml);
-    let logger = LogController::init(&paths.root, settings.advanced.debug_logging)
-        .expect("failed to initialize LogController");
-    let db = LibraryDb::open(&paths.library_db).expect("failed to initialize SQLite library.db");
+    let logger = match LogController::init(&paths.root, settings.advanced.debug_logging) {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("CandyPlayer: failed to initialize logger: {err}");
+            std::process::exit(1);
+        }
+    };
+    let db = match LibraryDb::open(&paths.library_db) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("CandyPlayer: failed to open SQLite library.db: {err}");
+            std::process::exit(1);
+        }
+    };
     let platform = create_platform_services();
     if settings.associations.keep_on_startup {
         let _ = platform.apply_file_associations(&settings.associations.selected_extensions);

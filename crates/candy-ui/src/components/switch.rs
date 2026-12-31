@@ -1,21 +1,12 @@
 //! Mineral Cobalt spring-animated toggle Switch (`DESIGN.md` Section 二 & `proto/styles.css` `.switch`).
 
 use crate::components::motion::{pressed_inset_shadow, snappy_spring};
+use crate::components::scrollbar::lerp_rgba;
 use crate::theme::tokens::ThemeTokens;
 use gpui::{
     AnimationExt as _, AnyElement, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Rgba, StatefulInteractiveElement, Styled, Window, div, px, rgba,
+    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
-
-fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    let t = t.clamp(0.0, 1.0);
-    Rgba {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-        a: a.a + (b.a - a.a) * t,
-    }
-}
 
 pub fn toggle_switch(
     id: impl Into<ElementId>,

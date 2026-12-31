@@ -2,19 +2,16 @@
 
 use crate::app_shell::PlayerShell;
 use crate::components::button::secondary_button;
-use crate::components::pill_group::pill_group;
 use crate::components::select::dropdown_select;
-use crate::components::switch::toggle_switch;
-use crate::settings::{settings_group, settings_row, settings_row_with_hint};
+use crate::settings::{
+    settings_group, settings_pill_row, settings_row, settings_row_with_hint, settings_toggle_row,
+};
 use crate::theme::loader::I18nDict;
 use candy_core::config::settings::{OpenWindowBehavior, UiLanguage};
 use candy_core::state::{MediaKind, PinMode};
 use gpui::{AnyElement, Context, IntoElement, Styled, div};
 
-pub fn render_tab_general(
-    shell: &PlayerShell,
-    cx: &mut Context<PlayerShell>,
-) -> AnyElement {
+pub fn render_tab_general(shell: &PlayerShell, cx: &mut Context<PlayerShell>) -> AnyElement {
     let g = &shell.ctrl.settings.general;
     let i18n = &shell.ctrl.i18n;
     let tokens = shell.ctrl.tokens();
@@ -52,9 +49,8 @@ pub fn render_tab_general(
                 }),
                 cx.listener(|this, &lang, _, cx| {
                     this.ctrl.lang_dropdown_open = false;
-                    this.ctrl.settings.general.language = lang;
                     this.ctrl.i18n = I18nDict::load(lang);
-                    let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
+                    this.ctrl.mutate_settings(|s| s.general.language = lang);
                     cx.notify();
                 }),
             ),
@@ -66,123 +62,92 @@ pub fn render_tab_general(
     let win_group = settings_group(
         i18n.tr("set_grp_window"),
         vec![
-            settings_row_with_hint(
+            settings_pill_row(
+                "set-open-win-seg",
                 i18n.tr("set_open_win"),
-                open_win_hint,
-                pill_group(
-                    "set-open-win-seg",
-                    &[
-                        (OpenWindowBehavior::KeepWindow, "适应窗口"),
-                        (OpenWindowBehavior::FitVideo, "适应画面"),
-                        (OpenWindowBehavior::FitAspect, "定宽去黑边"),
-                    ],
-                    g.open_window_behavior,
-                    tokens,
-                    cx.listener(|this, &b, _, cx| {
-                        this.ctrl.settings.general.open_window_behavior = b;
-                        if b != OpenWindowBehavior::KeepWindow
-                            && this.ctrl.snapshot.media_kind == MediaKind::Video
-                        {
-                            this.ctrl.fit_video_pending = true;
-                        }
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(open_win_hint),
+                &[
+                    (OpenWindowBehavior::KeepWindow, "适应窗口"),
+                    (OpenWindowBehavior::FitVideo, "适应画面"),
+                    (OpenWindowBehavior::FitAspect, "定宽去黑边"),
+                ],
+                g.open_window_behavior,
                 tokens,
+                cx,
+                |this, b| {
+                    this.ctrl.settings.general.open_window_behavior = b;
+                    if b != OpenWindowBehavior::KeepWindow
+                        && this.ctrl.snapshot.media_kind == MediaKind::Video
+                    {
+                        this.ctrl.fit_video_pending = true;
+                    }
+                },
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-remember-geom",
                 "记住窗口位置与尺寸",
-                "重启后恢复上次窗口位置和大小；原显示器断开时自动居中回落主屏",
-                toggle_switch(
-                    "set-remember-geom",
-                    g.remember_window_geometry,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.general.remember_window_geometry =
-                            !this.ctrl.settings.general.remember_window_geometry;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
-                tokens,
-            ),
-            settings_row(
-                i18n.tr("set_pin_mode"),
+                Some("重启后恢复上次窗口位置和大小；原显示器断开时自动居中回落主屏"),
+                g.remember_window_geometry,
                 false,
-                pill_group(
-                    "set-pin-seg",
-                    &[
-                        (PinMode::Off, "普通"),
-                        (PinMode::WhilePlaying, "播放时"),
-                        (PinMode::Always, "始终"),
-                    ],
-                    g.pin_mode,
-                    tokens,
-                    cx.listener(|this, &pm, _, cx| {
-                        this.ctrl.settings.general.pin_mode = pm;
-                        this.sync_host_pin_state();
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
                 tokens,
+                cx,
+                |this| this.ctrl.settings.general.remember_window_geometry ^= true,
             ),
-            settings_row_with_hint(
+            settings_pill_row(
+                "set-pin-seg",
+                i18n.tr("set_pin_mode"),
+                None,
+                &[
+                    (PinMode::Off, "普通"),
+                    (PinMode::WhilePlaying, "播放时"),
+                    (PinMode::Always, "始终"),
+                ],
+                g.pin_mode,
+                tokens,
+                cx,
+                |this, pm| {
+                    this.ctrl.settings.general.pin_mode = pm;
+                    this.sync_host_pin_state();
+                },
+            ),
+            settings_toggle_row(
+                "set-edge-snap",
                 i18n.tr("set_edge_snap"),
-                i18n.tr("set_edge_snap_hint"),
-                toggle_switch(
-                    "set-edge-snap",
-                    g.edge_snap,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ctrl.settings.general.edge_snap;
-                        this.ctrl.settings.general.edge_snap = next;
-                        candy_platform::video_host::set_global_edge_snap(next);
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_edge_snap_hint")),
+                g.edge_snap,
+                false,
                 tokens,
+                cx,
+                |this| {
+                    let next = !this.ctrl.settings.general.edge_snap;
+                    this.ctrl.settings.general.edge_snap = next;
+                    candy_platform::video_host::set_global_edge_snap(next);
+                },
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-chrome-lock",
                 i18n.tr("set_chrome_lock"),
-                i18n.tr("set_chrome_lock_hint"),
-                toggle_switch(
-                    "set-chrome-lock",
-                    g.chrome_always_visible,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.general.chrome_always_visible =
-                            !this.ctrl.settings.general.chrome_always_visible;
-                        if this.ctrl.settings.general.chrome_always_visible {
-                            this.ctrl.chrome_visible = true;
-                        }
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_chrome_lock_hint")),
+                g.chrome_always_visible,
+                false,
                 tokens,
+                cx,
+                |this| {
+                    this.ctrl.settings.general.chrome_always_visible ^= true;
+                    if this.ctrl.settings.general.chrome_always_visible {
+                        this.ctrl.set_chrome_visible(true);
+                    }
+                },
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-multi-instance",
                 "允许多开程序",
-                "开启后可同时运行多个播放窗口；关闭时重复启动会唤起已有窗口",
-                toggle_switch(
-                    "set-multi-instance",
-                    g.allow_multi_instance,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.general.allow_multi_instance =
-                            !this.ctrl.settings.general.allow_multi_instance;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some("开启后可同时运行多个播放窗口；关闭时重复启动会唤起已有窗口"),
+                g.allow_multi_instance,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.general.allow_multi_instance ^= true,
             ),
         ],
         tokens,
@@ -191,61 +156,42 @@ pub fn render_tab_general(
     let privacy_group = settings_group(
         i18n.tr("set_grp_privacy"),
         vec![
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-stealth",
                 i18n.tr("set_stealth"),
-                i18n.tr("set_stealth_hint"),
-                toggle_switch(
-                    "set-stealth",
-                    g.stealth_mode,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.general.stealth_mode =
-                            !this.ctrl.settings.general.stealth_mode;
-                        if this.ctrl.settings.general.stealth_mode {
-                            this.ctrl.stealth_armed = true;
-                        } else {
-                            this.ctrl.stealth_hidden = false;
-                        }
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_stealth_hint")),
+                g.stealth_mode,
+                false,
                 tokens,
+                cx,
+                |this| {
+                    this.ctrl.settings.general.stealth_mode ^= true;
+                    if this.ctrl.settings.general.stealth_mode {
+                        this.ctrl.stealth_armed = true;
+                    } else {
+                        this.ctrl.stealth_hidden = false;
+                    }
+                },
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-boss-key",
                 i18n.tr("set_boss_key"),
-                i18n.tr("set_boss_key_hint"),
-                toggle_switch(
-                    "set-boss-key",
-                    g.boss_key_enabled,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.general.boss_key_enabled =
-                            !this.ctrl.settings.general.boss_key_enabled;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_boss_key_hint")),
+                g.boss_key_enabled,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.general.boss_key_enabled ^= true,
             ),
-            settings_row_with_hint(
+            settings_toggle_row(
+                "set-clear-exit",
                 i18n.tr("set_clear_exit"),
-                i18n.tr("set_clear_exit_hint"),
-                toggle_switch(
-                    "set-clear-exit",
-                    g.clear_history_on_exit,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.general.clear_history_on_exit =
-                            !this.ctrl.settings.general.clear_history_on_exit;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
+                Some(i18n.tr("set_clear_exit_hint")),
+                g.clear_history_on_exit,
+                false,
                 tokens,
+                cx,
+                |this| this.ctrl.settings.general.clear_history_on_exit ^= true,
             ),
         ],
         tokens,
@@ -291,22 +237,15 @@ pub fn render_tab_general(
     let update_group = settings_group(
         i18n.tr("set_grp_update"),
         vec![
-            settings_row(
+            settings_toggle_row(
+                "set-auto-update",
                 i18n.tr("set_auto_update"),
+                None,
+                g.auto_install_updates_on_exit,
                 false,
-                toggle_switch(
-                    "set-auto-update",
-                    g.auto_install_updates_on_exit,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.ctrl.settings.general.auto_install_updates_on_exit =
-                            !this.ctrl.settings.general.auto_install_updates_on_exit;
-                        let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                        cx.notify();
-                    }),
-                ),
                 tokens,
+                cx,
+                |this| this.ctrl.settings.general.auto_install_updates_on_exit ^= true,
             ),
             settings_row_with_hint(
                 format!("{} v{}", i18n.tr("set_cur_version"), env!("CARGO_PKG_VERSION")),
@@ -348,7 +287,6 @@ pub fn render_tab_general(
                                     reason: "aborted".to_string(),
                                 }
                             });
-                            // Enforce >=420ms minimum busy display duration to avoid flashing
                             let elapsed = started.elapsed();
                             let min_dur = std::time::Duration::from_millis(420);
                             if elapsed < min_dur {
@@ -368,11 +306,9 @@ pub fn render_tab_general(
         tokens,
     );
 
-    gpui::ParentElement::children(div().w_full().flex().flex_col(), [
-        appearance_group,
-        win_group,
-        privacy_group,
-        update_group,
-    ])
+    gpui::ParentElement::children(
+        div().w_full().flex().flex_col(),
+        [appearance_group, win_group, privacy_group, update_group],
+    )
     .into_any_element()
 }

@@ -78,18 +78,34 @@ pub enum SystemPowerAction {
 }
 
 pub trait PlatformServices: Send + Sync {
-    fn enumerate_gpus(&self) -> Vec<GpuAdapterInfo>;
+    fn enumerate_gpus(&self) -> Vec<GpuAdapterInfo> {
+        Vec::new()
+    }
     fn enumerate_monitors(&self) -> Vec<MonitorDescriptor>;
     fn monitor_work_area_at(&self, screen_x: i32, screen_y: i32) -> RectPx;
-    fn read_battery_status(&self) -> BatteryStatus;
-    fn set_keep_screen_awake(&self, prevent_display_sleep: bool);
-    fn enumerate_system_ui_fonts(&self) -> Vec<String>;
-    fn apply_file_associations(&self, extensions: &[String]) -> Result<usize>;
-    fn open_os_default_apps_settings(&self) -> Result<()>;
-    fn open_os_hdr_calibration_tool(&self) -> Result<()>;
-    fn store_credential(&self, target: &str, username: &str, secret: &str) -> Result<()>;
-    fn load_credential(&self, target: &str) -> Result<Option<(String, String)>>;
-    fn set_cursor_visible(&self, visible: bool);
+    fn read_battery_status(&self) -> BatteryStatus {
+        BatteryStatus::default()
+    }
+    fn set_keep_screen_awake(&self, _prevent_display_sleep: bool) {}
+    fn enumerate_system_ui_fonts(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn apply_file_associations(&self, _extensions: &[String]) -> Result<usize> {
+        Ok(0)
+    }
+    fn open_os_default_apps_settings(&self) -> Result<()> {
+        Ok(())
+    }
+    fn open_os_hdr_calibration_tool(&self) -> Result<()> {
+        Ok(())
+    }
+    fn store_credential(&self, _target: &str, _username: &str, _secret: &str) -> Result<()> {
+        Ok(())
+    }
+    fn load_credential(&self, _target: &str) -> Result<Option<(String, String)>> {
+        Ok(None)
+    }
+    fn set_cursor_visible(&self, _visible: bool) {}
     fn extract_media_thumbnail_bgra(
         &self,
         _path: &std::path::Path,
@@ -114,8 +130,59 @@ pub trait PlatformServices: Send + Sync {
         Ok(())
     }
     fn local_clock_hhmm(&self) -> String {
-        String::new()
+        #[cfg(unix)]
+        {
+            posix_local_clock_hhmm()
+        }
+        #[cfg(not(unix))]
+        {
+            String::new()
+        }
     }
+}
+
+/// Zero-subprocess POSIX local wall-clock `HH:MM` via `time()` + `localtime_r()` (replaces 8.3/s `/bin/date` spawns).
+#[cfg(unix)]
+pub(crate) fn posix_local_clock_hhmm() -> String {
+    #[repr(C)]
+    struct PosixTm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        tm_gmtoff: isize,
+        tm_zone: *const std::ffi::c_char,
+    }
+    unsafe extern "C" {
+        fn time(tloc: *mut i64) -> i64;
+        fn localtime_r(timep: *const i64, result: *mut PosixTm) -> *mut PosixTm;
+    }
+    let mut now = 0i64;
+    let mut tm = PosixTm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    unsafe {
+        time(&mut now);
+        if localtime_r(&now, &mut tm).is_null() {
+            return String::new();
+        }
+    }
+    format!("{:02}:{:02}", tm.tm_hour.clamp(0, 23), tm.tm_min.clamp(0, 59))
 }
 
 /// Query whether the OS user prefers reduced motion (cached with a lightweight 3s refresh on Windows).
@@ -171,9 +238,6 @@ pub fn create_platform_services() -> Arc<dyn PlatformServices> {
 struct FallbackPlatformServices;
 
 impl PlatformServices for FallbackPlatformServices {
-    fn enumerate_gpus(&self) -> Vec<GpuAdapterInfo> {
-        Vec::new()
-    }
     fn enumerate_monitors(&self) -> Vec<MonitorDescriptor> {
         vec![MonitorDescriptor {
             id: "primary".into(),
@@ -187,30 +251,8 @@ impl PlatformServices for FallbackPlatformServices {
             is_primary: true,
         }]
     }
+
     fn monitor_work_area_at(&self, _x: i32, _y: i32) -> RectPx {
         RectPx { left: 0, top: 0, right: 1920, bottom: 1040 }
     }
-    fn read_battery_status(&self) -> BatteryStatus {
-        BatteryStatus::default()
-    }
-    fn set_keep_screen_awake(&self, _prevent_display_sleep: bool) {}
-    fn enumerate_system_ui_fonts(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn apply_file_associations(&self, _extensions: &[String]) -> Result<usize> {
-        Ok(0)
-    }
-    fn open_os_default_apps_settings(&self) -> Result<()> {
-        Ok(())
-    }
-    fn open_os_hdr_calibration_tool(&self) -> Result<()> {
-        Ok(())
-    }
-    fn store_credential(&self, _target: &str, _username: &str, _secret: &str) -> Result<()> {
-        Ok(())
-    }
-    fn load_credential(&self, _target: &str) -> Result<Option<(String, String)>> {
-        Ok(None)
-    }
-    fn set_cursor_visible(&self, _visible: bool) {}
 }

@@ -15,12 +15,56 @@ pub enum MediaKind {
     Disc,
 }
 
+impl MediaKind {
+    /// Zero-alloc SQLite representation compatible with legacy `serde_json` values.
+    #[inline]
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Empty => "\"Empty\"",
+            Self::Video => "\"Video\"",
+            Self::Audio => "\"Audio\"",
+            Self::Disc => "\"Disc\"",
+        }
+    }
+
+    #[inline]
+    pub fn from_db_str(s: &str, fallback: Self) -> Self {
+        match s.trim_matches('"') {
+            "Empty" => Self::Empty,
+            "Video" => Self::Video,
+            "Audio" => Self::Audio,
+            "Disc" => Self::Disc,
+            _ => fallback,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MediaOrigin {
     #[default]
     Local,
     Nas,
     Stream,
+}
+
+impl MediaOrigin {
+    #[inline]
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Local => "\"Local\"",
+            Self::Nas => "\"Nas\"",
+            Self::Stream => "\"Stream\"",
+        }
+    }
+
+    #[inline]
+    pub fn from_db_str(s: &str) -> Self {
+        match s.trim_matches('"') {
+            "Nas" => Self::Nas,
+            "Stream" => Self::Stream,
+            _ => Self::Local,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

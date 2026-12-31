@@ -61,7 +61,13 @@ unsafe extern "system" {
         b_initial_owner: i32,
         lp_name: *const u16,
     ) -> isize;
+    fn CloseHandle(h_object: isize) -> i32;
     fn GetLastError() -> u32;
+}
+
+#[link(name = "powrprof")]
+unsafe extern "system" {
+    fn SetSuspendState(b_hibernate: u8, b_force: u8, b_wakeup_events_disabled: u8) -> u8;
 }
 
 #[link(name = "user32")]
@@ -136,17 +142,17 @@ pub fn execute_win32_power_action(action: crate::SystemPowerAction) -> anyhow::R
     use std::os::windows::process::CommandExt;
     match action {
         crate::SystemPowerAction::LockScreen => {
-            let ok = unsafe { LockWorkStation() } != 0;
-            if !ok {
+            if unsafe { LockWorkStation() } == 0 {
                 anyhow::bail!("LockWorkStation failed");
             }
             Ok(())
         }
         crate::SystemPowerAction::Sleep => {
-            let mut cmd = std::process::Command::new("rundll32.exe");
-            cmd.args(["powrprof.dll,SetSuspendState", "0,1,0"])
-                .creation_flags(0x0800_0000);
-            let _ = cmd.spawn()?;
+            // Direct Win32 `SetSuspendState(Hibernate=0, Force=0, DisableWake=0)` enters S3/S0ix Sleep
+            // instead of rundll32's broken calling convention that accidentally triggers Hibernate.
+            if unsafe { SetSuspendState(0, 0, 0) } == 0 {
+                anyhow::bail!("SetSuspendState(Sleep) failed");
+            }
             Ok(())
         }
         crate::SystemPowerAction::Shutdown => {
@@ -168,6 +174,7 @@ pub fn try_acquire_single_instance_mutex() -> bool {
     unsafe {
         let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
         if handle != 0 && GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
             let title: Vec<u16> = "CandyPlayer\0".encode_utf16().collect();
             let existing = FindWindowW(std::ptr::null(), title.as_ptr());
             if existing != 0 {
