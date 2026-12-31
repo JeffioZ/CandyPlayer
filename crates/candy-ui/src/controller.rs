@@ -66,6 +66,7 @@ pub struct ActiveTooltip {
 pub struct UiScrollHandles {
     pub settings: ScrollHandle,
     pub playlist_queue: ScrollHandle,
+    pub mini_playlist: ScrollHandle,
     pub playlist_recent: ScrollHandle,
     pub playlist_chapters: ScrollHandle,
     pub video_tune: ScrollHandle,
