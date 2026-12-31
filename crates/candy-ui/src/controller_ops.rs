@@ -597,9 +597,11 @@ impl AppController {
         if let Some(im) = self.current_audio_backdrop.take() {
             self.pending_drop_images.push(im);
         }
+        self.current_audio_backdrop_palette = None;
         if let Some(im) = self.prev_audio_backdrop.take() {
             self.pending_drop_images.push(im);
         }
+        self.audio_backdrop_fade_started_at = None;
         self.current_lyrics = None;
         self.intro_skip_sec = None;
         self.intro_skipped_for_media = false;
