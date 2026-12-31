@@ -109,6 +109,7 @@ pub fn compute_audio_stage_layout(
         let section_gap = lerp(6.0, 9.0, t_c);
         let show_meta_strip = safe_h >= 142.0;
         let col_gap = lerp(16.0, 24.0, ((safe_w - 400.0) / 260.0).clamp(0.0, 1.0));
+        let action_h = if has_extra_action { 30.0 } else { 26.0 };
         let stack_h = title_size * 1.35
             + 4.0
             + 18.0
@@ -117,7 +118,7 @@ pub fn compute_audio_stage_layout(
             } else {
                 0.0
             }
-            + 26.0
+            + action_h
             + section_gap;
         let est_content_h = cover_px.max(stack_h);
 
@@ -399,8 +400,9 @@ pub fn render_audio_album_stage(
     } else if layout.compact_horizontal {
         // Compact horizontal Hero row for short windows (e.g. 480x270..720x385):
         // cover art on the left, truncated title/artist/spec/action stack on the right.
+        // Hugs natural width so short track titles sit optically centered while long titles truncate cleanly.
+        let right_max_w = (layout.safe_w.min(560.0) - cover_px - layout.col_gap).max(120.0);
         div()
-            .w_full()
             .max_w(px(560.0))
             .flex()
             .items_center()
@@ -410,7 +412,7 @@ pub fn render_audio_album_stage(
             .child(
                 div()
                     .min_w(px(0.0))
-                    .flex_1()
+                    .max_w(px(right_max_w))
                     .flex()
                     .flex_col()
                     .gap(px(layout.section_gap))
@@ -495,7 +497,6 @@ pub fn render_audio_album_stage(
             .w_full()
             .max_w(px(1080.0))
             .h_full()
-            .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(layout.col_gap))
@@ -506,7 +507,6 @@ pub fn render_audio_album_stage(
         div()
             .w_full()
             .h_full()
-            .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
@@ -556,7 +556,6 @@ pub fn render_audio_album_stage(
                 .px(px(layout.pad_x))
                 .pt(px(layout.top_inset))
                 .pb(px(layout.bottom_inset))
-                .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
