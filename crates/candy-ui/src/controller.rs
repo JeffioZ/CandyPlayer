@@ -99,6 +99,7 @@ pub struct PendingFolderImport {
     pub scan: candy_core::playlist::FolderMediaScan,
     pub play_first: bool,
     pub remember_choice: bool,
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

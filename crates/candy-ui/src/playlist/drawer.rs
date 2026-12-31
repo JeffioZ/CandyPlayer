@@ -2,7 +2,7 @@
 
 use crate::app_shell::PlayerShell;
 use crate::chrome::control_bar::with_tip;
-use crate::components::button::{icon_button, primary_button, secondary_button};
+use crate::components::button::{icon_button, secondary_button};
 use crate::components::motion::{
     animate_card_drop, animate_drawer_slide_state, animate_pane_reveal,
 };
@@ -202,28 +202,205 @@ pub fn render_playlist_drawer(
         PlaylistTab::Queue => {
             if ctrl.playlist_items.is_empty() {
                 // 0-item empty state hides meaningless sort/filter toolbar (user_global Iron Law #5)
+                let net_shortcut = if cfg!(target_os = "macos") {
+                    "⌘U"
+                } else {
+                    "Ctrl+U"
+                };
                 div()
                     .flex_1()
+                    .px(px(16.0))
+                    .py(px(12.0))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.0))
+                    .gap(px(18.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .text_color(tokens.fg_muted)
-                            .child(ctrl.i18n.tr("playlist_empty_msg").to_string()),
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .w(px(54.0))
+                                    .h(px(54.0))
+                                    .rounded(px(16.0))
+                                    .border_1()
+                                    .border_color(tokens.border_subtle)
+                                    .bg(tokens.pill_track)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(render_icon(
+                                        IconKind::Playlist,
+                                        22.0,
+                                        tokens.accent_primary,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(tokens.fg_primary)
+                                            .child(ctrl.i18n.tr("playlist_empty_msg").to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .max_w(px(236.0))
+                                            .text_center()
+                                            .text_size(px(11.5))
+                                            .text_color(tokens.fg_muted)
+                                            .child(ctrl.i18n.tr("playlist_empty_hint").to_string()),
+                                    ),
+                            ),
                     )
-                    .child(primary_button(
-                        "pl-empty-add-btn",
-                        ctrl.i18n.tr("playlist_add_files"),
-                        tokens,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_files_async(cx);
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(268.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("pl-empty-add-btn")
+                                            .flex_1()
+                                            .h(px(36.0))
+                                            .px(px(10.0))
+                                            .rounded(px(10.0))
+                                            .bg(tokens.accent_primary)
+                                            .hover(|s| s.bg(tokens.accent_primary_hover))
+                                            .active(|s| s.bg(tokens.accent_primary))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(6.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_files_async(cx);
+                                                }),
+                                            )
+                                            .child(render_icon(
+                                                IconKind::Plus,
+                                                13.0,
+                                                tokens.fg_inverse,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(tokens.fg_inverse)
+                                                    .child(
+                                                        ctrl.i18n
+                                                            .tr("playlist_add_files")
+                                                            .to_string(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("pl-empty-add-folder-btn")
+                                            .flex_1()
+                                            .h(px(36.0))
+                                            .px(px(10.0))
+                                            .rounded(px(10.0))
+                                            .border_1()
+                                            .border_color(tokens.border_control)
+                                            .bg(tokens.control_fill)
+                                            .hover(|s| {
+                                                s.bg(tokens.control_hover)
+                                                    .border_color(tokens.focus_ring)
+                                            })
+                                            .active(|s| s.bg(tokens.row_pressed))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(6.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_folder_async(cx);
+                                                }),
+                                            )
+                                            .child(render_icon(
+                                                IconKind::Folder,
+                                                13.5,
+                                                tokens.fg_secondary,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(tokens.fg_primary)
+                                                    .child(
+                                                        ctrl.i18n
+                                                            .tr("playlist_add_folder")
+                                                            .to_string(),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p(px(4.0))
+                                    .rounded(px(11.0))
+                                    .border_1()
+                                    .border_color(tokens.border_subtle)
+                                    .bg(tokens.pill_track)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(empty_source_row(
+                                        "pl-empty-open-url-btn",
+                                        IconKind::TabLink,
+                                        ctrl.i18n.tr("open_url_nas"),
+                                        net_shortcut,
+                                        tokens,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.ctrl.toggle_popover(ActivePopover::OpenUrl);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(empty_source_row(
+                                        "pl-empty-import-list-btn",
+                                        IconKind::ListOrdered,
+                                        ctrl.i18n.tr("playlist_import_list"),
+                                        ".m3u8",
+                                        tokens,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.import_playlist_async(cx);
+                                        }),
+                                    )),
+                            ),
+                    )
                     .into_any_element()
             } else {
                 let filtered = ctrl
@@ -1026,3 +1203,47 @@ fn more_menu_row(
     }
     el.into_any_element()
 }
+
+fn empty_source_row(
+    id: &'static str,
+    icon: IconKind,
+    label: impl Into<String>,
+    hint: &'static str,
+    tokens: crate::theme::tokens::ThemeTokens,
+    on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .w_full()
+        .h(px(32.0))
+        .px(px(10.0))
+        .rounded(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(tokens.control_hover))
+        .active(|s| s.bg(tokens.row_pressed))
+        .on_mouse_down(MouseButton::Left, on_click)
+        .child(render_icon(icon, 13.5, tokens.fg_secondary))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.0))
+                .text_color(tokens.fg_primary)
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(10.5))
+                .text_color(tokens.fg_muted)
+                .child(hint),
+        )
+        .into_any_element()
+}
+

@@ -532,6 +532,34 @@ fn regression_overhaul_ui_edge_cases() {
         );
     }
 
+    // 5. Folder import confirmation keeps pending_folder_import intact for the 140ms close fade
+    //    (prevents blank empty dialog shell) and blocks duplicate clicks.
+    ctrl.pending_folder_import = Some(candy_ui::controller::PendingFolderImport {
+        scan: candy_core::playlist::FolderMediaScan {
+            root_dir: std::path::PathBuf::from("C:/Media"),
+            direct_files: vec![(std::path::PathBuf::from("C:/Media/a.mkv"), String::new())],
+            subdir_files: vec![(
+                std::path::PathBuf::from("C:/Media/Sub/b.mkv"),
+                "Sub".into(),
+            )],
+            subdir_count: 1,
+        },
+        play_first: true,
+        remember_choice: false,
+        confirmed: false,
+    });
+    let job = ctrl.take_folder_import_job(true).expect("first confirm must succeed");
+    assert_eq!(job.0.len(), 2);
+    assert!(job.1);
+    assert!(
+        ctrl.pending_folder_import.as_ref().is_some_and(|p| p.confirmed),
+        "pending_folder_import must stay intact during close fade to avoid empty shell"
+    );
+    assert!(
+        ctrl.take_folder_import_job(true).is_none(),
+        "duplicate confirm click during close fade must be ignored"
+    );
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

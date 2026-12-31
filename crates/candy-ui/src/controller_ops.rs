@@ -92,17 +92,32 @@ impl AppController {
                     scan,
                     play_first,
                     remember_choice: false,
+                    confirmed: false,
                 });
                 self.toggle_popover(ActivePopover::FolderImport);
             }
         }
     }
 
-    pub fn confirm_folder_import(&mut self, include_subfolders: bool) {
-        let Some(pending) = self.pending_folder_import.take() else {
-            return;
+    /// Lock and extract the folder import job while keeping `pending_folder_import` populated
+    /// so the 140ms child-window close fade animates out with full content (no blank empty shell).
+    pub fn take_folder_import_job(
+        &mut self,
+        include_subfolders: bool,
+    ) -> Option<(Vec<(PathBuf, String)>, bool)> {
+        let (remember_choice, play_first, items) = {
+            let pending = self.pending_folder_import.as_mut()?;
+            if pending.confirmed {
+                return None;
+            }
+            pending.confirmed = true;
+            let mut items = pending.scan.direct_files.clone();
+            if include_subfolders {
+                items.extend(pending.scan.subdir_files.iter().cloned());
+            }
+            (pending.remember_choice, pending.play_first, items)
         };
-        if pending.remember_choice {
+        if remember_choice {
             self.settings.playback.folder_drop_behavior = if include_subfolders {
                 candy_core::config::settings::FolderDropBehavior::IncludeSubfolders
             } else {
@@ -111,16 +126,19 @@ impl AppController {
             let _ = self.settings.save_atomic(&self.paths.config_toml);
         }
         self.close_child_window(crate::child_window::ChildWindowKind::FolderImport);
-        let mut items = pending.scan.direct_files;
-        if include_subfolders {
-            items.extend(pending.scan.subdir_files);
-        }
+        Some((items, play_first))
+    }
+
+    pub fn confirm_folder_import(&mut self, include_subfolders: bool) {
+        let Some((items, play_first)) = self.take_folder_import_job(include_subfolders) else {
+            return;
+        };
         if items.is_empty() {
             return;
         }
         let total = items.len();
         self.enqueue_grouped_paths(&items);
-        if pending.play_first && let Some((first, _)) = items.first() {
+        if play_first && let Some((first, _)) = items.first() {
             self.start_single_media(first.clone());
         }
         self.show_hud(format!("已导入 {total} 个媒体文件"), None, false);
@@ -159,6 +177,41 @@ impl AppController {
         }
     }
 
+    /// Pure background-safe builder that probes audio tags off the UI thread.
+    pub fn build_playlist_items_from_grouped(items: &[(PathBuf, String)]) -> Vec<PlaylistItem> {
+        let now = unix_now();
+        let mut seen = std::collections::HashSet::with_capacity(items.len());
+        let mut out = Vec::with_capacity(items.len());
+        for (p, group) in items {
+            if p.is_dir() {
+                continue;
+            }
+            let p_str = p.to_string_lossy().into_owned();
+            if !seen.insert(p_str.clone()) {
+                continue;
+            }
+            out.push(build_single_playlist_item(p, p_str, group, now));
+        }
+        out
+    }
+
+    pub fn append_built_playlist_items(&mut self, built: Vec<PlaylistItem>) -> usize {
+        let mut seen: std::collections::HashSet<String> =
+            self.playlist_items.iter().map(|i| i.path.clone()).collect();
+        let mut added = 0usize;
+        for item in built {
+            if seen.insert(item.path.clone()) {
+                self.playlist_items.push(item);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            sort_playlist_items(&mut self.playlist_items, self.playlist_sort);
+            let _ = self.playlist_repo.replace_all(&self.playlist_items);
+        }
+        added
+    }
+
     fn enqueue_iter<'a>(&mut self, items: impl IntoIterator<Item = (&'a Path, &'a str)>) {
         let now = unix_now();
         let mut seen: std::collections::HashSet<String> =
@@ -172,35 +225,8 @@ impl AppController {
             if !seen.insert(p_str.clone()) {
                 continue;
             }
-            let kind = match classify_path(p) {
-                Some(ExtensionMediaRole::Audio) => MediaKind::Audio,
-                _ => MediaKind::Video,
-            };
-            let meta = (kind == MediaKind::Audio)
-                .then(|| read_audio_metadata(p))
-                .flatten();
-            self.playlist_items.push(PlaylistItem {
-                path: p_str,
-                title: file_name_str(p),
-                folder_group: group.to_string(),
-                media_kind: kind,
-                origin: MediaOrigin::Local,
-                duration_sec: meta.as_ref().map_or(0.0, |m| m.duration_sec),
-                format_tags: p
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_ascii_uppercase(),
-                artist: meta
-                    .as_ref()
-                    .and_then(|m| m.artist.clone())
-                    .unwrap_or_default(),
-                album: meta
-                    .as_ref()
-                    .and_then(|m| m.album.clone())
-                    .unwrap_or_default(),
-                added_unix: now,
-            });
+            self.playlist_items
+                .push(build_single_playlist_item(p, p_str, group, now));
             added = true;
         }
         if added {
@@ -1426,3 +1452,36 @@ pub(crate) fn unix_now() -> i64 {
         .unwrap_or_default()
         .as_secs() as i64
 }
+
+fn build_single_playlist_item(p: &Path, p_str: String, group: &str, now: i64) -> PlaylistItem {
+    let kind = match classify_path(p) {
+        Some(ExtensionMediaRole::Audio) => MediaKind::Audio,
+        _ => MediaKind::Video,
+    };
+    let meta = (kind == MediaKind::Audio)
+        .then(|| read_audio_metadata(p))
+        .flatten();
+    PlaylistItem {
+        path: p_str,
+        title: file_name_str(p),
+        folder_group: group.to_string(),
+        media_kind: kind,
+        origin: MediaOrigin::Local,
+        duration_sec: meta.as_ref().map_or(0.0, |m| m.duration_sec),
+        format_tags: p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_uppercase(),
+        artist: meta
+            .as_ref()
+            .and_then(|m| m.artist.clone())
+            .unwrap_or_default(),
+        album: meta
+            .as_ref()
+            .and_then(|m| m.album.clone())
+            .unwrap_or_default(),
+        added_unix: now,
+    }
+}
+

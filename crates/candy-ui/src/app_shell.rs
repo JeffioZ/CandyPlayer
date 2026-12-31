@@ -801,6 +801,40 @@ impl PlayerShell {
         }
     }
 
+    /// Confirm folder import asynchronously: starts the smooth 140ms modal fade-out immediately
+    /// (with dialog content intact) while probing audio metadata off the UI thread.
+    pub fn confirm_folder_import_async(
+        &mut self,
+        include_subfolders: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((items, play_first)) = self.ctrl.take_folder_import_job(include_subfolders) else {
+            return;
+        };
+        cx.notify();
+        if items.is_empty() {
+            return;
+        }
+        let total = items.len();
+        let first_path = play_first.then(|| items.first().map(|(p, _)| p.clone())).flatten();
+        cx.spawn(async move |weak, cx| {
+            let built = cx
+                .background_executor()
+                .spawn(async move { AppController::build_playlist_items_from_grouped(&items) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.ctrl.append_built_playlist_items(built);
+                if let Some(first) = first_path {
+                    this.ctrl.start_single_media(first);
+                }
+                this.ctrl
+                    .show_hud(format!("已导入 {total} 个媒体文件"), None, false);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Shared mouse-wheel handler for both Video and Audio stages.
     pub fn handle_stage_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         self.ctrl.last_pointer_activity = Instant::now();
