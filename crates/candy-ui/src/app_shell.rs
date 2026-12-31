@@ -1455,58 +1455,78 @@ impl Render for PlayerShell {
                 .child(render_mini_audio_bar(self, cx));
 
             // Render floating hover tooltips strictly inside the unclipped `SetWindowRgn` capsule band!
+            let mini_tip_ready = self
+                .ctrl
+                .tooltip_ready_at
+                .is_none_or(|u| Instant::now() >= u);
             if !self.ctrl.mini_loop_menu_open
+                && mini_tip_ready
                 && let Some(tip) = self.ctrl.hovered_tooltip.as_ref()
             {
+                use crate::components::tooltip::{
+                    TooltipHorizontalAnchor, estimate_tooltip_width,
+                    resolve_tooltip_horizontal_anchor,
+                };
                 let pill = crate::components::tooltip::tooltip_pill(
                     tip.label.clone(),
                     tip.shortcut.clone().map(SharedString::from),
                     tokens,
                 );
-                let char_count = tip.label.chars().count() as f32;
-                let est_w = (char_count * 12.0 + 22.0).clamp(48.0, 220.0);
-                let cx_pos = tip.anchor_x.unwrap_or(208.0);
+                let mini_w = win_w.max(320.0);
+                let est_w = estimate_tooltip_width(
+                    &tip.label,
+                    tip.shortcut.as_deref(),
+                    (mini_w - 16.0).clamp(120.0, 260.0),
+                );
+                let cx_pos = tip.anchor_x.unwrap_or(mini_w * 0.5);
                 let is_loop_btn = tip.anchor_id.as_ref() == "mini-loop-btn";
-                let (left_px, top_px, below) = if is_loop_btn {
-                    let l = (cx_pos - est_w * 0.5).clamp(10.0, (406.0 - est_w).max(10.0));
+                let (h_anchor, top_px, below) = if is_loop_btn {
+                    let a = resolve_tooltip_horizontal_anchor(cx_pos, est_w, mini_w, 8.0);
                     let t = tip.anchor_y.unwrap_or(152.0).clamp(116.0, 254.0);
-                    (l, t, true)
+                    (a, t, true)
                 } else if mini_lrc_vis {
-                    let l = (cx_pos - est_w * 0.5).clamp(8.0, (408.0 - est_w).max(8.0));
-                    let t = (tip.anchor_y.unwrap_or(52.0) - 28.0).clamp(6.0, 24.0);
-                    (l, t, false)
+                    let a = resolve_tooltip_horizontal_anchor(cx_pos, est_w, mini_w, 6.0);
+                    let t = (tip.anchor_y.unwrap_or(52.0) - 32.0).clamp(6.0, 20.0);
+                    (a, t, false)
                 } else if mini_pl_vis {
-                    let l = (cx_pos - est_w * 0.5).clamp(8.0, (408.0 - est_w).max(8.0));
+                    let a = resolve_tooltip_horizontal_anchor(cx_pos, est_w, mini_w, 6.0);
                     let t = tip.anchor_y.unwrap_or(108.0).clamp(110.0, 254.0);
-                    (l, t, true)
+                    (a, t, true)
                 } else {
                     // Both lyrics & playlist docks closed -> `SetWindowRgn` exposes `y = 50..108`;
                     // anchor cleanly inside `main_bar` just left of the control cluster so it never clips!
-                    let l = (206.0 - est_w).clamp(8.0, (206.0 - est_w).max(8.0));
-                    (l, 66.0, false)
+                    let right_clear = (mini_w - 196.0).max(6.0);
+                    let a = if est_w + 8.0 <= 196.0 {
+                        TooltipHorizontalAnchor::Right(right_clear)
+                    } else {
+                        TooltipHorizontalAnchor::Left(6.0)
+                    };
+                    (a, 66.0, false)
                 };
                 let anim_id = SharedString::from(format!("mini-tip-fade-{}", tip.seq));
+                let mut tip_el = div()
+                    .id(anim_id.clone())
+                    .absolute()
+                    .top(px(top_px))
+                    .rounded(px(8.0));
+                tip_el = match h_anchor {
+                    TooltipHorizontalAnchor::Left(l) => tip_el.left(px(l)),
+                    TooltipHorizontalAnchor::Right(r) => tip_el.right(px(r)),
+                };
                 mini_root = mini_root.child(
-                    div()
-                        .id(anim_id.clone())
-                        .absolute()
-                        .left(px(left_px))
-                        .top(px(top_px))
-                        .rounded(px(8.0))
-                        .child(pill)
-                        .with_animation(
-                            anim_id,
-                            Animation::new(Duration::from_millis(135))
-                                .with_easing(ease_out_quint()),
-                            move |el, t| {
-                                let dy = if below {
-                                    -3.0 * (1.0 - t)
-                                } else {
-                                    3.0 * (1.0 - t)
-                                };
-                                el.opacity(t).mt(px(dy))
-                            },
-                        ),
+                    tip_el.child(pill).with_animation(
+                        anim_id,
+                        Animation::new(Duration::from_millis(135))
+                            .with_easing(ease_out_quint()),
+                        move |el, t| {
+                            let dy = if below {
+                                -3.0 * (1.0 - t)
+                            } else {
+                                3.0 * (1.0 - t)
+                            };
+                            el.opacity(t).mt(px(dy))
+                        },
+                    ),
                 );
             }
 
@@ -1853,16 +1873,18 @@ impl Render for PlayerShell {
             && tip_ready
             && let Some(tip) = self.ctrl.hovered_tooltip.as_ref()
         {
+            use crate::components::tooltip::{
+                TooltipHorizontalAnchor, estimate_tooltip_width, resolve_tooltip_horizontal_anchor,
+            };
             let pill = crate::components::tooltip::tooltip_pill(
                 tip.label.clone(),
                 tip.shortcut.clone().map(SharedString::from),
                 tokens,
             );
             let char_count = tip.label.chars().count() as f32;
-            let kbd_w = tip.shortcut.as_ref().map_or(0.0, |s| s.len() as f32 * 7.0 + 20.0);
             let is_long_tip = tip.shortcut.is_none() && char_count > 24.0;
             let max_est = if is_long_tip { 340.0 } else { 260.0 };
-            let est_w = (char_count * 11.0 + kbd_w + 24.0).clamp(56.0, max_est);
+            let est_w = estimate_tooltip_width(&tip.label, tip.shortcut.as_deref(), max_est);
             let est_h = if is_long_tip {
                 let lines = ((char_count * 9.5) / 316.0).ceil().clamp(2.0, 4.0);
                 lines * 17.0 + 14.0
@@ -1870,7 +1892,7 @@ impl Render for PlayerShell {
                 28.0
             };
             let cx_pos = tip.anchor_x.unwrap_or(win_w * 0.5);
-            let left_px = (cx_pos - est_w * 0.5).clamp(12.0, (win_w - est_w - 12.0).max(12.0));
+            let h_anchor = resolve_tooltip_horizontal_anchor(cx_pos, est_w, win_w, 12.0);
             let top_px = match (tip.anchor_y, tip.below) {
                 (Some(y), true) => y.clamp(8.0, (win_h - est_h - 8.0).max(8.0)),
                 (Some(y), false) => (y - est_h - 4.0).clamp(8.0, (win_h - est_h - 8.0).max(8.0)),
@@ -1880,29 +1902,31 @@ impl Render for PlayerShell {
             let below = tip.below;
             let reduced = crate::components::motion::is_reduced_motion();
             let anim_id = SharedString::from(format!("tip-fade-{}", tip.seq));
-            let animated = div()
+            let mut tip_box = div()
                 .id(anim_id.clone())
                 .absolute()
-                .left(px(left_px))
                 .max_w(px(max_est))
                 .shadow(crate::components::motion::elevated_popover_shadow())
-                .rounded(px(8.0))
-                .child(pill)
-                .with_animation(
-                    anim_id,
-                    Animation::new(crate::components::motion::motion_duration(140))
-                        .with_easing(ease_out_quint()),
-                    move |el, t| {
-                        let dy = if reduced {
-                            0.0
-                        } else if below {
-                            -4.0 * (1.0 - t)
-                        } else {
-                            4.0 * (1.0 - t)
-                        };
-                        el.opacity(t).top(px(top_px + dy))
-                    },
-                );
+                .rounded(px(8.0));
+            tip_box = match h_anchor {
+                TooltipHorizontalAnchor::Left(l) => tip_box.left(px(l)),
+                TooltipHorizontalAnchor::Right(r) => tip_box.right(px(r)),
+            };
+            let animated = tip_box.child(pill).with_animation(
+                anim_id,
+                Animation::new(crate::components::motion::motion_duration(140))
+                    .with_easing(ease_out_quint()),
+                move |el, t| {
+                    let dy = if reduced {
+                        0.0
+                    } else if below {
+                        -4.0 * (1.0 - t)
+                    } else {
+                        4.0 * (1.0 - t)
+                    };
+                    el.opacity(t).top(px(top_px + dy))
+                },
+            );
             root = root.child(animated);
         }
 

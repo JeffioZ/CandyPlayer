@@ -3,6 +3,39 @@
 use crate::theme::tokens::{FONT_SM, FONT_XS, RADIUS_SM, ThemeTokens};
 use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 
+/// Horizontal positioning mode for floating tooltips.
+/// Using `Right(margin)` whenever a tooltip would approach the right edge lets GPUI align
+/// the actual rendered pill edge flush inside the viewport, regardless of font metrics or DPI.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TooltipHorizontalAnchor {
+    Left(f32),
+    Right(f32),
+}
+
+pub fn estimate_tooltip_width(label: &str, shortcut: Option<&str>, max_w: f32) -> f32 {
+    let label_w: f32 = label
+        .chars()
+        .map(|c| if c.is_ascii() { 7.4 } else { 13.0 })
+        .sum();
+    let kbd_w = shortcut.map_or(0.0, |s| s.chars().count() as f32 * 7.4 + 22.0);
+    (label_w + kbd_w + 24.0).clamp(48.0, max_w)
+}
+
+pub fn resolve_tooltip_horizontal_anchor(
+    anchor_center_x: f32,
+    est_w: f32,
+    win_w: f32,
+    margin: f32,
+) -> TooltipHorizontalAnchor {
+    if anchor_center_x + est_w * 0.5 > win_w - margin {
+        TooltipHorizontalAnchor::Right(margin)
+    } else if anchor_center_x - est_w * 0.5 < margin {
+        TooltipHorizontalAnchor::Left(margin)
+    } else {
+        TooltipHorizontalAnchor::Left(anchor_center_x - est_w * 0.5)
+    }
+}
+
 pub fn tooltip_pill(
     label: impl Into<SharedString>,
     shortcut: Option<SharedString>,

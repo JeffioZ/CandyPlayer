@@ -720,6 +720,24 @@ fn regression_overhaul_ui_edge_cases() {
     assert!(ctrl.pending_drop_images.len() > drops_before);
     assert_eq!(ctrl.audio_backdrop_seq, seq_t1 + 1);
 
+    // 10. Mini audio & main-window tooltips pin flush to the right edge (`Right(margin)`)
+    //     when hovering right-edge controls like "返回主窗口" on the 364px mini capsule.
+    let tip_w = candy_ui::components::tooltip::estimate_tooltip_width("返回主窗口", None, 260.0);
+    assert!(tip_w >= 80.0);
+    assert_eq!(
+        candy_ui::components::tooltip::resolve_tooltip_horizontal_anchor(340.0, tip_w, 364.0, 6.0),
+        candy_ui::components::tooltip::TooltipHorizontalAnchor::Right(6.0),
+        "rightmost mini-bar button tooltip must pin to right edge instead of clipping past 364px"
+    );
+    assert_eq!(
+        candy_ui::components::tooltip::resolve_tooltip_horizontal_anchor(16.0, tip_w, 364.0, 6.0),
+        candy_ui::components::tooltip::TooltipHorizontalAnchor::Left(6.0)
+    );
+    assert_eq!(
+        candy_ui::components::tooltip::resolve_tooltip_horizontal_anchor(180.0, tip_w, 364.0, 6.0),
+        candy_ui::components::tooltip::TooltipHorizontalAnchor::Left(180.0 - tip_w * 0.5)
+    );
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
