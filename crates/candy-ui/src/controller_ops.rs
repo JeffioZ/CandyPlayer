@@ -518,22 +518,31 @@ impl AppController {
         self.show_hud("已停止播放", None, false);
     }
 
-    /// Insert a playlist thumbnail with bounded LRU eviction (`cap = 128`) and GPU texture release queuing.
+    /// Insert a playlist thumbnail with bounded LRU eviction (`cap = 256`), pinning currently
+    /// visible+overscan items so on-screen covers are never evicted and never flicker.
     pub fn insert_playlist_thumb(
         &mut self,
         path: String,
         img: Option<std::sync::Arc<gpui::RenderImage>>,
     ) {
-        const MAX_PLAYLIST_THUMBS: usize = 128;
+        const MAX_PLAYLIST_THUMBS: usize = 256;
+        let already_present = self.playlist_thumbs.contains_key(&path);
         if let Some(Some(old)) = self.playlist_thumbs.insert(path.clone(), img) {
             self.pending_drop_images.push(old);
-        } else {
+        }
+        if !already_present {
             self.playlist_thumb_order.push_back(path);
         }
-        while self.playlist_thumbs.len() > MAX_PLAYLIST_THUMBS {
+        let mut attempts = self.playlist_thumb_order.len();
+        while self.playlist_thumbs.len() > MAX_PLAYLIST_THUMBS && attempts > 0 {
+            attempts -= 1;
             let Some(oldest) = self.playlist_thumb_order.pop_front() else {
                 break;
             };
+            if self.playlist_visible_thumb_paths.contains(&oldest) {
+                self.playlist_thumb_order.push_back(oldest);
+                continue;
+            }
             if let Some(Some(evicted)) = self.playlist_thumbs.remove(&oldest) {
                 self.pending_drop_images.push(evicted);
             }

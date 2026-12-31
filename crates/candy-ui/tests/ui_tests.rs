@@ -511,6 +511,27 @@ fn regression_overhaul_ui_edge_cases() {
     assert_eq!(ctrl.playlist_selected.len(), 1);
     assert!(ctrl.playlist_selected.contains("C:/v/fresh.mkv"));
 
+    // 4. Visible playlist thumbnails are pinned against LRU eviction (zero cover flicker on >256 items)
+    for i in 0..20 {
+        ctrl.playlist_visible_thumb_paths
+            .insert(format!("C:/v/track_{i}.mkv"));
+    }
+    for i in 0..300 {
+        ctrl.insert_playlist_thumb(format!("C:/v/track_{i}.mkv"), None);
+    }
+    // Re-inserting an existing None entry must not create duplicate order queue entries
+    let order_len_before = ctrl.playlist_thumb_order.len();
+    ctrl.insert_playlist_thumb("C:/v/track_0.mkv".into(), None);
+    assert_eq!(ctrl.playlist_thumb_order.len(), order_len_before);
+    assert!(ctrl.playlist_thumbs.len() <= 256);
+    for i in 0..20 {
+        assert!(
+            ctrl.playlist_thumbs
+                .contains_key(&format!("C:/v/track_{i}.mkv")),
+            "visible thumbnail {i} must never be evicted"
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

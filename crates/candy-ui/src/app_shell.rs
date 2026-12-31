@@ -892,7 +892,9 @@ impl PlayerShell {
         .detach();
     }
 
-    /// Lazily load and disk-cache playlist thumbnails in bounded batches when the thumbnail drawer is open.
+    /// Lazily load and disk-cache playlist thumbnails strictly for the visible + overscan viewport.
+    /// Loading only the active viewport prevents >cap playlists from thrashing LRU eviction and
+    /// causing visible covers to flicker during playback, and prioritizes scrolled-to rows first.
     fn ensure_playlist_thumbnails(&mut self, cx: &mut Context<Self>) {
         if self.ctrl.active_popover != Some(ActivePopover::Playlist)
             || self.ctrl.playlist_tab != PlaylistTab::Queue
@@ -900,14 +902,44 @@ impl PlayerShell {
         {
             return;
         }
+
+        let filtered = self.ctrl.playlist_filter.filter_items_with_watched(
+            &self.ctrl.playlist_items,
+            &self.ctrl.watched_paths,
+        );
+        let total = filtered.len();
+        if total == 0 {
+            self.ctrl.playlist_visible_thumb_paths.clear();
+            return;
+        }
+
+        let row_stride = 63.0f32;
+        let raw_scroll_top = (-f32::from(self.ctrl.scrolls.playlist_queue.offset().y)).max(0.0);
+        let viewport_h =
+            f32::from(self.ctrl.scrolls.playlist_queue.bounds().size.height).max(320.0);
+        let max_scroll = ((total as f32) * row_stride - viewport_h).max(0.0);
+        let scroll_top = raw_scroll_top.clamp(0.0, max_scroll);
+        let visible_start = ((scroll_top / row_stride).floor() as usize).min(total);
+        let visible_end = (visible_start + (viewport_h / row_stride).ceil() as usize + 2).min(total);
+        let overscan = 16usize;
+        let prefetch_start = visible_start.saturating_sub(overscan);
+        let prefetch_end = (visible_end + overscan).min(total);
+
+        self.ctrl.playlist_visible_thumb_paths.clear();
+        for it in &filtered[prefetch_start..prefetch_end] {
+            self.ctrl.playlist_visible_thumb_paths.insert(it.path.clone());
+        }
+
         if self.ctrl.thumb_loading.len() >= 4 {
             return;
         }
         let budget = 4 - self.ctrl.thumb_loading.len();
-        let pending: Vec<(String, MediaKind)> = self
-            .ctrl
-            .playlist_items
+        // Prioritize strictly visible rows first, then prefetch overscan rows above/below.
+        let ordered_candidates = filtered[visible_start..visible_end]
             .iter()
+            .chain(filtered[prefetch_start..visible_start].iter().rev())
+            .chain(filtered[visible_end..prefetch_end].iter());
+        let pending: Vec<(String, MediaKind)> = ordered_candidates
             .filter(|it| {
                 !self.ctrl.playlist_thumbs.contains_key(&it.path)
                     && !self.ctrl.thumb_loading.contains(&it.path)
