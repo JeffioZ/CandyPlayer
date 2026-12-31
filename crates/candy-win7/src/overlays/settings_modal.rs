@@ -999,9 +999,9 @@ fn render_tab_av(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeToken
             true,
             tokens,
             |ui| {
-                if toggle_switch_ex(ui, &mut state.settings.av.replay_gain, exclusive, tokens)
-                    .clicked()
-                {
+                let mut vis_checked = state.settings.av.replay_gain && !exclusive;
+                if toggle_switch_ex(ui, &mut vis_checked, exclusive, tokens).clicked() {
+                    state.settings.av.replay_gain = vis_checked;
                     state.save_settings();
                 }
             },

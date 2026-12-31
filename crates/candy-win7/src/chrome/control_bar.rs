@@ -1,18 +1,23 @@
-//! 1:1 Floating Bottom Control Capsule (`max-width: 800px`) matching `candy-ui/src/chrome/control_bar.rs`,
-//! `timeline.rs`, and `volume.rs`:
-//! - Hover-expanding timeline rail (`3px -> 5.5px`), glowing playhead thumb, chapter tick markers,
-//!   A-B loop highlight, hover timecode preview pill, and clickable remaining-time toggle (`-MM:SS`)
-//! - `34×34` circular Candy Blue primary play anchor + Lucide SVG clusters (Prev/Next, Volume up to 500%,
-//!   Speed pill, Video/Audio/Subtitle-or-Lyrics/Tools popovers, Playlist drawer, Fullscreen)
+//! 1:1 Floating Bottom Control Capsule (`max-width: 800px, h: 72px, bottom: 12px`) matching
+//! `candy-ui/src/chrome/control_bar.rs`, `timeline.rs`, and `volume.rs`:
+//! - Hover-expanding timeline rail (`3px -> 5.5px`), A-B loop range painted above progress fill,
+//!   chapter tick markers, unclipped Tooltip-layer scrub preview pill (with chapter title),
+//!   and `58px`/`64px` monospace timecodes (`0.36` opacity on empty stage)
+//! - `34×34` circular Candy Blue play anchor + `32×32` (`16px` icon) clusters + two `1×16px` `border_glass` dividers
+//! - Compact GPUI `32×32` mute button (with `5×5` amber boost dot & wheel ±5%) + floating `44×148px` vertical volume popover
+//! - Exact GPUI right-side order: `[Speed] [Video] [Audio] [Sub/Lyrics] | [Playlist] [MoreDots] [Fullscreen]`
 
-use crate::components::icons::{IconKind, icon_button, primary_play_button};
+use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect, primary_play_button};
 use crate::components::widgets::show_tooltip_pill;
 use crate::state::{ActivePopover, ContextMenuKind, PlayerState, StageMode};
-use crate::theme::tokens::{FONT_XS, RADIUS_PILL, RADIUS_POPOVER, RADIUS_SM, ThemeTokens, format_timecode};
+use crate::theme::tokens::{
+    FONT_XS, RADIUS_PILL, RADIUS_POPOVER, RADIUS_SM, ThemeTokens, format_timecode,
+};
 use egui::{
     Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, RichText, Sense, Stroke, Ui, Vec2,
+    Rect, RichText, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2,
 };
+use std::time::{Duration, Instant};
 
 pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect, hud_t: f32) {
     let tokens = state.tokens();
@@ -23,14 +28,17 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
     let is_mini = win_w < 640.0;
 
     let capsule_w = (win_w - 36.0).clamp(320.0, 800.0);
-    let capsule_h = 78.0;
+    let capsule_h = 72.0;
     let slide_y = crate::components::motion::travel_px(6.0) * (1.0 - hud_t);
     let pos = Pos2::new(
         rect.center().x - capsule_w * 0.5,
-        rect.bottom() - capsule_h - 14.0 + slide_y,
+        rect.bottom() - capsule_h - 12.0 + slide_y,
     );
 
     let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
+    let mut vol_btn_rect = Rect::NOTHING;
+    let mut vol_btn_hovered = false;
+    let mut timeline_preview: Option<(Pos2, String, Option<String>, f32)> = None;
 
     Area::new(Id::unique("candy_control_capsule"))
         .order(Order::Middle)
@@ -54,16 +62,24 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
 
             Frame::new()
                 .fill(tokens.l1_chrome)
-                .stroke(Stroke::new(1.0, tokens.border_glass))
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
                 .corner_radius(CornerRadius::same(RADIUS_POPOVER))
-                .inner_margin(Margin::symmetric(14, 9))
+                .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
-                    // Row 1: Timeline rail + left/right monospace timecodes
-                    render_timeline_row(state, ui, capsule_w - 28.0, win_w, &tokens, &mut hover_tip);
+                    // Row 1: Timeline rail + 58px/64px monospace timecodes
+                    render_timeline_row(
+                        state,
+                        ui,
+                        capsule_w - 24.0,
+                        win_w,
+                        &tokens,
+                        &mut hover_tip,
+                        &mut timeline_preview,
+                    );
 
-                    ui.add_space(4.0);
+                    ui.add_space(3.0);
 
-                    // Row 2: Left transport + Volume | Right speed / tune / tracks / playlist / fullscreen
+                    // Row 2: Left transport | Volume   ||   Right [Speed] [Video] [Audio] [Sub/Lyrics] | [Playlist] [MoreDots] [Fullscreen]
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
 
@@ -72,14 +88,18 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             ui,
                             &mut state.icons,
                             IconKind::Prev,
-                            30.0,
-                            14.5,
+                            32.0,
+                            16.0,
                             &tokens,
                             false,
                             is_empty,
                         );
-                        if prev_r.hovered() {
-                            hover_tip = Some((prev_r.rect, state.i18n.tr("tip_prev").to_string(), Some("PgUp")));
+                        if prev_r.hovered() && !is_empty {
+                            hover_tip = Some((
+                                prev_r.rect,
+                                state.i18n.tr("tip_prev").to_string(),
+                                Some("PgUp"),
+                            ));
                         }
                         if prev_r.clicked() {
                             state.step_playlist(ctx, -1);
@@ -87,7 +107,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
 
                         // Primary Play/Pause anchor (`34×34` Candy Blue circle)
                         let play_tip = if is_empty {
-                            "续播上次内容 / 打开文件".to_string()
+                            state.i18n.tr("open_file").to_string()
                         } else if state.is_playing() {
                             state.i18n.tr("tip_pause").to_string()
                         } else {
@@ -111,31 +131,36 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             ui,
                             &mut state.icons,
                             IconKind::Next,
-                            30.0,
-                            14.5,
+                            32.0,
+                            16.0,
                             &tokens,
                             false,
                             is_empty,
                         );
-                        if next_r.hovered() {
-                            hover_tip = Some((next_r.rect, state.i18n.tr("tip_next").to_string(), Some("PgDn")));
+                        if next_r.hovered() && !is_empty {
+                            hover_tip = Some((
+                                next_r.rect,
+                                state.i18n.tr("tip_next").to_string(),
+                                Some("PgDn"),
+                            ));
                         }
                         if next_r.clicked() {
                             state.step_playlist(ctx, 1);
                         }
 
-                        if is_wide {
+                        // Stop (`!is_mini`, `12.5px` icon)
+                        if !is_mini {
                             let stop_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 IconKind::Stop,
-                                30.0,
-                                13.5,
+                                32.0,
+                                12.5,
                                 &tokens,
                                 false,
                                 is_empty,
                             );
-                            if stop_r.hovered() {
+                            if stop_r.hovered() && !is_empty {
                                 hover_tip = Some((
                                     stop_r.rect,
                                     state.i18n.tr("ctx_stop_playback").to_string(),
@@ -147,61 +172,95 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             }
                         }
 
-                        ui.add_space(4.0);
+                        // 1×16px `border_glass` divider between Transport and Volume
+                        paint_ctrl_divider(ui, &tokens);
 
-                        // Volume mute toggle + inline slider (100% standard, up to 500% boost)
-                        let vol_icon = if state.muted || state.volume == 0 {
+                        // Compact GPUI Volume Mute button (`32×32`) + floating vertical hover popover
+                        let (vr, vresp) =
+                            ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                        vol_btn_rect = vr;
+                        vol_btn_hovered = vresp.hovered();
+                        let muted_or_zero = state.muted || state.volume == 0;
+                        let boosted = !muted_or_zero && state.volume > 100;
+                        let v_bg = if vresp.is_pointer_button_down_on() {
+                            tokens.row_pressed
+                        } else if vresp.hovered() {
+                            tokens.icon_hover
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        if v_bg != Color32::TRANSPARENT {
+                            ui.painter().rect_filled(vr, CornerRadius::same(8), v_bg);
+                        }
+                        if vresp.is_pointer_button_down_on() {
+                            ui.painter().rect_stroke(
+                                vr,
+                                CornerRadius::same(8),
+                                Stroke::new(1.0, tokens.border_control_pressed),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        let v_icon = if muted_or_zero {
                             IconKind::VolumeMute
                         } else {
                             IconKind::VolumeOn
                         };
-                        let vol_r = icon_button(
+                        let v_tint = if muted_or_zero {
+                            tokens.fg_muted
+                        } else if boosted {
+                            tokens.accent_hdr
+                        } else if vresp.hovered() {
+                            tokens.fg_icon_hover
+                        } else {
+                            tokens.fg_icon
+                        };
+                        let shift = if vresp.is_pointer_button_down_on() {
+                            Vec2::new(0.0, 1.0)
+                        } else {
+                            Vec2::ZERO
+                        };
+                        paint_icon_in_rect(
                             ui,
                             &mut state.icons,
-                            vol_icon,
-                            30.0,
-                            15.0,
-                            &tokens,
-                            state.muted,
-                            false,
+                            v_icon,
+                            vr.translate(shift),
+                            16.0,
+                            v_tint,
                         );
-                        if vol_r.hovered() {
-                            hover_tip = Some((vol_r.rect, format!("音量 {}% · 静音", state.volume), Some("M")));
+                        // GPUI `5×5` amber boost dot at top-right when volume > 100%
+                        if boosted {
+                            ui.painter().circle_filled(
+                                Pos2::new(vr.right() - 5.5, vr.top() + 5.5),
+                                2.5,
+                                tokens.accent_hdr,
+                            );
                         }
-                        if vol_r.clicked() {
+                        if vresp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
+                            if scroll_y.abs() > 1.0 {
+                                let delta = if scroll_y > 0.0 { 5i32 } else { -5i32 };
+                                let next = (i32::from(state.volume) + delta).clamp(0, 500) as u16;
+                                state.set_volume(next);
+                            }
+                        }
+                        if vresp.clicked() {
                             state.toggle_mute();
                         }
 
-                        if !is_mini {
-                            let slider_w = if is_wide { 74.0 } else { 56.0 };
-                            if let Some(new_vol) = draw_volume_rail(ui, state.volume, state.muted, slider_w, &tokens) {
-                                state.set_volume(new_vol);
-                            }
-                            if is_wide {
-                                let vol_color = if state.volume > 100 {
-                                    tokens.accent_hdr
-                                } else {
-                                    tokens.fg_muted
-                                };
-                                ui.label(
-                                    RichText::new(format!("{}%", state.volume))
-                                        .font(FontId::monospace(FONT_XS))
-                                        .color(vol_color),
-                                );
-                            }
-                        }
-
-                        // Right-aligned feature cluster (exact GPUI order right-to-left)
+                        // Right-aligned feature cluster in EXACT GPUI L→R order:
+                        // [Speed] [Video] [Audio] [Sub/Lyrics] | [Playlist] [MoreDots] [Fullscreen]
+                        // (emitted right-to-left below!)
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
 
-                            // Fullscreen
+                            // 1. Fullscreen (rightmost)
                             let fs_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 IconKind::Fullscreen,
-                                30.0,
-                                15.0,
+                                32.0,
+                                16.0,
                                 &tokens,
                                 state.is_fullscreen,
                                 false,
@@ -218,44 +277,55 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 state.toggle_fullscreen(ctx);
                             }
 
-                            // Playlist Drawer toggle
-                            let pl_r = icon_button(
-                                ui,
-                                &mut state.icons,
-                                IconKind::Playlist,
-                                30.0,
-                                15.0,
-                                &tokens,
-                                state.show_playlist,
-                                false,
-                            );
-                            if pl_r.hovered() {
-                                hover_tip = Some((pl_r.rect, state.i18n.tr("playlist").to_string(), Some("L")));
-                            }
-                            if pl_r.clicked() {
-                                state.show_playlist = !state.show_playlist;
-                            }
-
-                            // Tools More Dots
+                            // 2. Tools More Dots (left of Fullscreen — GPUI exact order!)
                             let tools_r = icon_button(
                                 ui,
                                 &mut state.icons,
                                 IconKind::MoreDots,
-                                30.0,
-                                15.0,
+                                32.0,
+                                16.0,
                                 &tokens,
                                 state.active_popover == Some(ActivePopover::Tools),
-                                false,
+                                is_empty,
                             );
-                            if tools_r.hovered() {
-                                hover_tip = Some((tools_r.rect, state.i18n.tr("tools_more").to_string(), None));
+                            if tools_r.hovered() && !is_empty {
+                                hover_tip = Some((
+                                    tools_r.rect,
+                                    state.i18n.tr("tools_more").to_string(),
+                                    None,
+                                ));
                             }
                             if tools_r.clicked() {
                                 state.toggle_popover(ActivePopover::Tools);
                             }
 
-                            // Subtitle or Lyrics button
+                            // 3. Playlist Drawer toggle (left of MoreDots, hidden on `is_mini`)
                             if !is_mini {
+                                let pl_r = icon_button(
+                                    ui,
+                                    &mut state.icons,
+                                    IconKind::Playlist,
+                                    32.0,
+                                    16.0,
+                                    &tokens,
+                                    state.show_playlist,
+                                    false,
+                                );
+                                if pl_r.hovered() {
+                                    hover_tip = Some((
+                                        pl_r.rect,
+                                        state.i18n.tr("playlist").to_string(),
+                                        Some("L"),
+                                    ));
+                                }
+                                if pl_r.clicked() {
+                                    state.show_playlist = !state.show_playlist;
+                                }
+
+                                // 1×16px `border_glass` divider between [Sub/Lyrics] and [Playlist]
+                                paint_ctrl_divider(ui, &tokens);
+
+                                // 4. Subtitle or Lyrics button (active ONLY when popover open!)
                                 let sub_icon = if is_audio {
                                     IconKind::LyricsNote
                                 } else {
@@ -263,7 +333,6 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 };
                                 let sub_active = if is_audio {
                                     state.active_popover == Some(ActivePopover::Lyrics)
-                                        || state.show_lyrics_panel
                                 } else {
                                     state.active_popover == Some(ActivePopover::Subtitle)
                                 };
@@ -272,18 +341,27 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 } else {
                                     state.i18n.tr("sub_tracks")
                                 };
-                                let sub_r = icon_button(
+                                let sub_badge: Option<String> = if !is_empty
+                                    && is_wide
+                                    && !is_audio
+                                    && state.telemetry.sub_tracks.len() >= 2
+                                {
+                                    Some(state.telemetry.sub_tracks.len().to_string())
+                                } else {
+                                    None
+                                };
+                                let sub_r = tagged_icon_button(
                                     ui,
                                     &mut state.icons,
                                     sub_icon,
-                                    30.0,
-                                    15.0,
+                                    sub_badge.as_deref(),
                                     &tokens,
                                     sub_active,
-                                    false,
+                                    is_empty,
                                 );
-                                if sub_r.hovered() {
-                                    hover_tip = Some((sub_r.rect, sub_tip.to_string(), Some("Alt+H")));
+                                if sub_r.hovered() && !is_empty {
+                                    hover_tip =
+                                        Some((sub_r.rect, sub_tip.to_string(), Some("Alt+H")));
                                 }
                                 if sub_r.clicked() {
                                     if is_audio {
@@ -293,18 +371,25 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     }
                                 }
 
-                                // Audio tracks & boost popover
-                                let aud_r = icon_button(
+                                // 5. Audio tracks & boost popover
+                                let aud_badge: Option<String> = if !is_empty
+                                    && is_wide
+                                    && state.telemetry.audio_tracks.len() >= 2
+                                {
+                                    Some(state.telemetry.audio_tracks.len().to_string())
+                                } else {
+                                    None
+                                };
+                                let aud_r = tagged_icon_button(
                                     ui,
                                     &mut state.icons,
                                     IconKind::Waveform,
-                                    30.0,
-                                    15.0,
+                                    aud_badge.as_deref(),
                                     &tokens,
                                     state.active_popover == Some(ActivePopover::Audio),
-                                    false,
+                                    is_empty,
                                 );
-                                if aud_r.hovered() {
+                                if aud_r.hovered() && !is_empty {
                                     hover_tip = Some((
                                         aud_r.rect,
                                         state.i18n.tr("audio_tracks").to_string(),
@@ -315,74 +400,108 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     state.toggle_popover(ActivePopover::Audio);
                                 }
 
-                                // Video tune popover (hidden in audio stage)
-                                if !is_audio {
-                                    let vid_r = icon_button(
-                                        ui,
-                                        &mut state.icons,
-                                        IconKind::Sliders,
-                                        30.0,
-                                        15.0,
-                                        &tokens,
-                                        state.active_popover == Some(ActivePopover::Video),
-                                        false,
-                                    );
-                                    if vid_r.hovered() {
-                                        hover_tip = Some((
-                                            vid_r.rect,
-                                            state.i18n.tr("video_tune").to_string(),
-                                            Some("Q"),
-                                        ));
-                                    }
-                                    if vid_r.clicked() {
-                                        state.toggle_popover(ActivePopover::Video);
-                                    }
+                                // 6. Video tune popover (GPUI parity: visible & disabled in Audio mode)
+                                let vid_disabled = is_empty || is_audio;
+                                let vid_r = icon_button(
+                                    ui,
+                                    &mut state.icons,
+                                    IconKind::Sliders,
+                                    32.0,
+                                    16.0,
+                                    &tokens,
+                                    state.active_popover == Some(ActivePopover::Video),
+                                    vid_disabled,
+                                );
+                                if vid_r.hovered() && !vid_disabled {
+                                    hover_tip = Some((
+                                        vid_r.rect,
+                                        state.i18n.tr("video_tune").to_string(),
+                                        Some("Ctrl+E"),
+                                    ));
+                                }
+                                if vid_r.clicked() {
+                                    state.toggle_popover(ActivePopover::Video);
                                 }
                             }
 
-                            // Speed pill (`1.0x`)
-                            let speed_active = state.active_popover == Some(ActivePopover::Speed)
-                                || (state.speed - 1.0).abs() > 0.02;
-                            let speed_label = if (state.speed - state.speed.round()).abs() < 0.01 {
-                                format!("{:.1}x", state.speed)
+                            // 7. Speed pill (`h: 32px`, `12px` mono, borderless, shows hold_speed when active)
+                            let display_speed = state.ui.hold_speed_active.unwrap_or(state.speed);
+                            let speed_open = state.active_popover == Some(ActivePopover::Speed);
+                            let speed_modified =
+                                (display_speed - 1.0).abs() > 0.02 || state.ui.hold_speed_active.is_some();
+                            let speed_label =
+                                if (display_speed - display_speed.round()).abs() < 0.01 {
+                                    format!("{:.1}x", display_speed)
+                                } else {
+                                    format!("{:.2}x", display_speed)
+                                };
+                            let sg = ui.painter().layout_no_wrap(
+                                speed_label.clone(),
+                                FontId::monospace(12.0),
+                                tokens.fg_secondary,
+                            );
+                            let sp_w = (sg.size().x + 14.0).max(40.0).ceil();
+                            let (sp_rect, speed_resp) = ui.allocate_exact_size(
+                                Vec2::new(sp_w, 32.0),
+                                if is_empty {
+                                    Sense::hover()
+                                } else {
+                                    Sense::click()
+                                },
+                            );
+                            let sp_bg = if is_empty {
+                                Color32::TRANSPARENT
+                            } else if speed_resp.is_pointer_button_down_on() {
+                                tokens.row_pressed
+                            } else if speed_open {
+                                tokens.pin_active_bg
+                            } else if speed_resp.hovered() {
+                                tokens.icon_hover
                             } else {
-                                format!("{:.2}x", state.speed)
+                                Color32::TRANSPARENT
                             };
-                            let speed_resp = Frame::new()
-                                .fill(if speed_active {
-                                    tokens.selected_row_bg
-                                } else {
-                                    Color32::TRANSPARENT
-                                })
-                                .stroke(if speed_active {
-                                    Stroke::new(1.0, tokens.selected_row_border)
-                                } else {
-                                    Stroke::NONE
-                                })
-                                .corner_radius(CornerRadius::same(RADIUS_SM))
-                                .inner_margin(Margin::symmetric(8, 5))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(speed_label)
-                                            .font(FontId::monospace(FONT_XS))
-                                            .color(if speed_active {
-                                                tokens.accent_primary_hover
-                                            } else {
-                                                tokens.fg_secondary
-                                            }),
-                                    );
-                                })
-                                .response
-                                .interact(Sense::click());
-                            if speed_resp.hovered() {
+                            if sp_bg != Color32::TRANSPARENT {
+                                ui.painter().rect_filled(
+                                    sp_rect,
+                                    CornerRadius::same(RADIUS_SM),
+                                    sp_bg,
+                                );
+                            }
+                            if !is_empty && speed_resp.is_pointer_button_down_on() {
+                                ui.painter().rect_stroke(
+                                    sp_rect,
+                                    CornerRadius::same(RADIUS_SM),
+                                    Stroke::new(1.0, tokens.border_control_pressed),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            let sp_col = if is_empty {
+                                tokens.fg_secondary.gamma_multiply(0.32)
+                            } else if state.ui.hold_speed_active.is_some() {
+                                tokens.accent_hdr
+                            } else if speed_open || speed_modified {
+                                tokens.accent_primary_hover
+                            } else if speed_resp.hovered() {
+                                tokens.fg_primary
+                            } else {
+                                tokens.fg_secondary
+                            };
+                            ui.painter().text(
+                                sp_rect.center(),
+                                Align2::CENTER_CENTER,
+                                &speed_label,
+                                FontId::monospace(12.0),
+                                sp_col,
+                            );
+                            if !is_empty && speed_resp.hovered() {
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                 hover_tip = Some((
-                                    speed_resp.rect,
+                                    sp_rect,
                                     state.i18n.tr("tip_speed").to_string(),
                                     Some("C / X"),
                                 ));
                             }
-                            if speed_resp.clicked() {
+                            if !is_empty && speed_resp.clicked() {
                                 state.toggle_popover(ActivePopover::Speed);
                             }
                         });
@@ -390,8 +509,229 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                 });
         });
 
+    // Floating vertical Volume micro-popover (`44×148px`, `Order::Tooltip`, `140ms` leave grace)
+    let now = Instant::now();
+    if vol_btn_hovered && hud_t > 0.35 && state.active_popover.is_none() && state.ui.context_menu.is_none() {
+        state.ui.volume_popover_hover_until = Some(now + Duration::from_millis(140));
+    }
+    let vol_pop_open = state
+        .ui
+        .volume_popover_hover_until
+        .is_some_and(|until| now < until)
+        && hud_t > 0.35
+        && state.active_popover.is_none()
+        && state.ui.context_menu.is_none();
+    if vol_pop_open && vol_btn_rect != Rect::NOTHING {
+        ctx.request_repaint_after(Duration::from_millis(40));
+        render_vertical_volume_popover(state, ctx, vol_btn_rect, &tokens);
+    }
+
+    // Unclipped Timeline scrub preview pill rendered in its own `Order::Tooltip` Area!
+    if state.active_popover.is_none()
+        && state.ui.context_menu.is_none()
+        && let Some((anchor, tc, ch_title, t)) = timeline_preview
+    {
+        Area::new(Id::unique("candy_timeline_scrub_preview"))
+            .fixed_pos(anchor)
+            .pivot(Align2::CENTER_BOTTOM)
+            .order(Order::Tooltip)
+            .fade_in(false)
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(t);
+                Frame::new()
+                    .fill(tokens.l_osd_badge)
+                    .stroke(Stroke::new(1.0, tokens.border_osd))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(8, 4))
+                    .shadow(Shadow {
+                        offset: [0, 4],
+                        blur: 14,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    })
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            if let Some(title) = ch_title {
+                                ui.set_max_width(220.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(title)
+                                            .size(10.5)
+                                            .color(tokens.fg_secondary),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                            ui.label(
+                                RichText::new(tc)
+                                    .font(FontId::monospace(FONT_XS))
+                                    .strong()
+                                    .color(tokens.fg_primary),
+                            );
+                        });
+                    });
+            });
+    }
+
+    // Suppress mute tooltip while the vertical volume popover is visible
     if let Some((anchor, label, shortcut)) = hover_tip {
         show_tooltip_pill(ctx, anchor, &label, shortcut, &tokens);
+    }
+}
+
+fn paint_ctrl_divider(ui: &mut Ui, tokens: &ThemeTokens) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(7.0, 32.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(r.center().x, r.center().y - 8.0),
+            Pos2::new(r.center().x, r.center().y + 8.0),
+        ],
+        Stroke::new(1.0, tokens.border_glass),
+    );
+}
+
+fn tagged_icon_button(
+    ui: &mut Ui,
+    atlas: &mut crate::components::icons::IconAtlas,
+    kind: IconKind,
+    badge: Option<&str>,
+    tokens: &ThemeTokens,
+    active: bool,
+    disabled: bool,
+) -> egui::Response {
+    let resp = icon_button(ui, atlas, kind, 32.0, 16.0, tokens, active, disabled);
+    if let Some(tag) = badge {
+        let br = Rect::from_min_size(
+            Pos2::new(resp.rect.right() - 13.0, resp.rect.top() + 1.0),
+            Vec2::new(12.0, 11.0),
+        );
+        ui.painter()
+            .rect_filled(br, CornerRadius::same(3), tokens.selected_row_bg);
+        ui.painter().text(
+            br.center(),
+            Align2::CENTER_CENTER,
+            tag,
+            FontId::monospace(8.5),
+            tokens.accent_primary_hover,
+        );
+    }
+    resp
+}
+
+fn render_vertical_volume_popover(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    anchor_btn: Rect,
+    tokens: &ThemeTokens,
+) {
+    let pop_w = 44.0;
+    let pop_h = 148.0;
+    let pop_pos = Pos2::new(anchor_btn.center().x, anchor_btn.top() - 8.0);
+    let max_vol = if state.volume > 100 { 200.0f32 } else { 100.0f32 };
+
+    let resp = Area::new(Id::unique("candy_vertical_volume_popover"))
+        .fixed_pos(pop_pos)
+        .pivot(Align2::CENTER_BOTTOM)
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l2_popover)
+                .stroke(Stroke::new(1.0, tokens.border_glass))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(6, 10))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 22,
+                    spread: 0,
+                    color: Color32::from_black_alpha(150),
+                })
+                .show(ui, |ui| {
+                    ui.set_min_size(Vec2::new(pop_w - 12.0, pop_h - 20.0));
+                    ui.set_max_size(Vec2::new(pop_w - 12.0, pop_h - 20.0));
+                    ui.vertical_centered(|ui| {
+                        let vol_col = if state.muted || state.volume == 0 {
+                            tokens.fg_muted
+                        } else if state.volume > 100 {
+                            tokens.accent_hdr
+                        } else {
+                            tokens.fg_primary
+                        };
+                        ui.label(
+                            RichText::new(format!("{}%", if state.muted { 0 } else { state.volume }))
+                                .font(FontId::monospace(10.5))
+                                .color(vol_col),
+                        );
+                        ui.add_space(8.0);
+                        // Vertical `6×96px` drag/click rail
+                        let (hit_rect, rail_resp) =
+                            ui.allocate_exact_size(Vec2::new(24.0, 96.0), Sense::click_and_drag());
+                        let track = Rect::from_center_size(hit_rect.center(), Vec2::new(6.0, 96.0));
+                        let ratio = if state.muted {
+                            0.0
+                        } else {
+                            (f32::from(state.volume) / max_vol).clamp(0.0, 1.0)
+                        };
+                        let fill_col = if state.volume > 100 && !state.muted {
+                            tokens.accent_hdr
+                        } else {
+                            tokens.accent_primary
+                        };
+                        ui.painter().rect_filled(
+                            track,
+                            CornerRadius::same(RADIUS_PILL),
+                            tokens.slider_track,
+                        );
+                        let fill_h = track.height() * ratio;
+                        if fill_h > 0.5 {
+                            let fill_rect = Rect::from_min_max(
+                                Pos2::new(track.left(), track.bottom() - fill_h),
+                                track.max,
+                            );
+                            ui.painter().rect_filled(
+                                fill_rect,
+                                CornerRadius::same(RADIUS_PILL),
+                                fill_col,
+                            );
+                        }
+                        let knob_y = track.bottom() - fill_h;
+                        ui.painter().circle_filled(
+                            Pos2::new(track.center().x, knob_y),
+                            5.5,
+                            tokens.playhead_thumb,
+                        );
+                        if rail_resp.hovered() || rail_resp.dragged() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if (rail_resp.clicked() || rail_resp.dragged())
+                            && let Some(p) = rail_resp.interact_pointer_pos()
+                        {
+                            let r = ((track.bottom() - p.y) / track.height()).clamp(0.0, 1.0);
+                            let new_vol = (r * max_vol).round() as u16;
+                            if new_vol != state.volume || state.muted {
+                                state.set_volume(new_vol);
+                            }
+                        }
+                    });
+                });
+        });
+
+    let pop_rect = resp.response.rect.expand(6.0);
+    let pointer_inside = ctx
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| pop_rect.contains(p));
+    let dragging = ctx.input(|i| i.pointer.primary_down()) && pointer_inside;
+    if pointer_inside || dragging {
+        state.ui.volume_popover_hover_until = Some(Instant::now() + Duration::from_millis(140));
+        let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 1.0 {
+            let delta = if scroll_y > 0.0 { 5i32 } else { -5i32 };
+            let next = (i32::from(state.volume) + delta).clamp(0, 500) as u16;
+            state.set_volume(next);
+        }
     }
 }
 
@@ -402,6 +742,7 @@ fn render_timeline_row(
     win_w: f32,
     tokens: &ThemeTokens,
     hover_tip: &mut Option<(Rect, String, Option<&'static str>)>,
+    timeline_preview: &mut Option<(Pos2, String, Option<String>, f32)>,
 ) {
     let is_empty = state.stage_mode == StageMode::Empty;
     let pos = state.active_position_sec();
@@ -414,22 +755,28 @@ fn render_timeline_row(
     } else {
         format_timecode(dur, false)
     };
+    let tc_alpha = if is_empty { 0.36 } else { 1.0 };
 
     let mut seek_target: Option<f64> = None;
     let mut ctx_menu_target: Option<(Pos2, f64)> = None;
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        ui.add_sized(
-            Vec2::new(50.0, 18.0),
-            egui::Label::new(
-                RichText::new(left_label)
-                    .font(FontId::monospace(FONT_XS))
-                    .color(tokens.fg_secondary),
-            ),
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (lr, _) = ui.allocate_exact_size(Vec2::new(58.0, 18.0), Sense::hover());
+        ui.painter().text(
+            Pos2::new(lr.left() + 2.0, lr.center().y),
+            Align2::LEFT_CENTER,
+            &left_label,
+            FontId::monospace(FONT_XS),
+            tokens.fg_secondary.gamma_multiply(tc_alpha),
         );
 
-        let rail_w = (row_w - if show_right_time { 122.0 } else { 62.0 }).max(80.0);
+        let reserved = if show_right_time {
+            58.0 + 64.0 + 16.0
+        } else {
+            58.0 + 8.0
+        };
+        let rail_w = (row_w - reserved).max(60.0);
         let (rail_rect, resp) = ui.allocate_exact_size(
             Vec2::new(rail_w, 18.0),
             if is_empty {
@@ -446,7 +793,8 @@ fn render_timeline_row(
             crate::components::motion::ease_out_cubic,
         );
         let track_h = 3.0 + 2.5 * hover_t;
-        let track_rect = Rect::from_center_size(rail_rect.center(), Vec2::new(rail_rect.width(), track_h));
+        let track_rect =
+            Rect::from_center_size(rail_rect.center(), Vec2::new(rail_rect.width(), track_h));
         let ratio = if dur > 0.1 {
             (pos / dur).clamp(0.0, 1.0) as f32
         } else {
@@ -454,10 +802,25 @@ fn render_timeline_row(
         };
 
         let painter = ui.painter();
-        painter.rect_filled(track_rect, CornerRadius::same(RADIUS_PILL), tokens.slider_track);
+        painter.rect_filled(
+            track_rect,
+            CornerRadius::same(RADIUS_PILL),
+            tokens.slider_track.gamma_multiply(tc_alpha),
+        );
 
-        // A-B loop highlight range
-        if dur > 0.1
+        // Filled progress (painted BEFORE A-B highlight so A-B loop range stays visible on top!)
+        let fill_w = track_rect.width() * ratio;
+        if fill_w > 0.5 && !is_empty {
+            painter.rect_filled(
+                Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_h)),
+                CornerRadius::same(RADIUS_PILL),
+                tokens.accent_primary,
+            );
+        }
+
+        // A-B loop highlight range painted AFTER progress fill (1:1 GPUI)
+        if !is_empty
+            && dur > 0.1
             && let Some(a) = state.ab_loop_a
         {
             let ar = (a / dur).clamp(0.0, 1.0) as f32;
@@ -467,29 +830,25 @@ fn render_timeline_row(
                 .unwrap_or((ar + 0.015).min(1.0));
             let ab_rect = Rect::from_min_max(
                 Pos2::new(track_rect.left() + track_rect.width() * ar, track_rect.top()),
-                Pos2::new(track_rect.left() + track_rect.width() * br, track_rect.bottom()),
+                Pos2::new(
+                    track_rect.left() + track_rect.width() * br.max(ar + 0.008),
+                    track_rect.bottom(),
+                ),
             );
             painter.rect_filled(ab_rect, CornerRadius::same(RADIUS_PILL), tokens.accent_hdr);
         }
 
-        // Filled progress
-        let fill_w = track_rect.width() * ratio;
-        if fill_w > 0.5 {
-            painter.rect_filled(
-                Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_h)),
-                CornerRadius::same(RADIUS_PILL),
-                tokens.accent_primary,
-            );
-        }
-
         // Chapter tick markers
-        if dur > 1.0 && !state.telemetry.chapters.is_empty() {
+        if !is_empty && dur > 1.0 && !state.telemetry.chapters.is_empty() {
             for ch in &state.telemetry.chapters {
                 let cr = (ch.start_sec / dur).clamp(0.0, 1.0) as f32;
                 if cr > 0.01 && cr < 0.99 {
                     let cx = track_rect.left() + track_rect.width() * cr;
                     painter.rect_filled(
-                        Rect::from_center_size(Pos2::new(cx, track_rect.center().y), Vec2::new(1.5, track_h + 2.0)),
+                        Rect::from_center_size(
+                            Pos2::new(cx, track_rect.center().y),
+                            Vec2::new(1.5, track_h + 2.0),
+                        ),
                         0.0,
                         Color32::from_white_alpha(150),
                     );
@@ -498,7 +857,7 @@ fn render_timeline_row(
         }
 
         // Smoothly scaling glowing playhead thumb on hover/drag
-        if hover_t > 0.01 {
+        if hover_t > 0.01 && !is_empty {
             let tx = track_rect.left() + fill_w;
             let center = Pos2::new(tx, track_rect.center().y);
             painter.circle_filled(
@@ -516,37 +875,30 @@ fn render_timeline_row(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
-        // Floating scrub timecode preview pill
+        // Export hover scrub preview coordinates to top-level Tooltip Area (zero clipping!)
         if expanded
             && dur > 0.1
             && let Some(pointer) = resp.hover_pos().or_else(|| resp.interact_pointer_pos())
         {
             let hr = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
             let preview_sec = f64::from(hr) * dur;
-            let preview = format_timecode(preview_sec, false);
-            let pill_center = Pos2::new(
-                pointer.x.clamp(track_rect.left() + 26.0, track_rect.right() - 26.0),
-                track_rect.top() - 18.0 + crate::components::motion::travel_px(3.0) * (1.0 - hover_t),
+            let preview_tc = format_timecode(preview_sec, false);
+            let ch_title = state
+                .telemetry
+                .chapters
+                .iter()
+                .rposition(|c| preview_sec + 0.25 >= c.start_sec)
+                .and_then(|i| state.telemetry.chapters.get(i))
+                .map(|c| c.title.clone());
+            let anchor = Pos2::new(
+                pointer
+                    .x
+                    .clamp(track_rect.left() + 26.0, track_rect.right() - 26.0),
+                track_rect.top()
+                    - 10.0
+                    + crate::components::motion::travel_px(3.0) * (1.0 - hover_t),
             );
-            let pill_rect = Rect::from_center_size(pill_center, Vec2::new(54.0, 20.0));
-            painter.rect_filled(
-                pill_rect,
-                CornerRadius::same(6),
-                tokens.l_osd_badge.gamma_multiply(hover_t),
-            );
-            painter.rect_stroke(
-                pill_rect,
-                CornerRadius::same(6),
-                Stroke::new(1.0, tokens.border_osd.gamma_multiply(hover_t)),
-                egui::StrokeKind::Inside,
-            );
-            painter.text(
-                pill_center,
-                Align2::CENTER_CENTER,
-                preview,
-                FontId::monospace(FONT_XS),
-                tokens.fg_primary.gamma_multiply(hover_t),
-            );
+            *timeline_preview = Some((anchor, preview_tc, ch_title, hover_t));
         }
 
         if !is_empty && dur > 0.1 {
@@ -564,20 +916,30 @@ fn render_timeline_row(
         }
 
         if show_right_time {
-            let right_resp = ui.add_sized(
-                Vec2::new(52.0, 18.0),
-                egui::Label::new(
-                    RichText::new(right_label)
-                        .font(FontId::monospace(FONT_XS))
-                        .color(tokens.fg_muted),
-                )
-                .sense(Sense::click()),
+            let (rr, right_resp) = ui.allocate_exact_size(
+                Vec2::new(64.0, 18.0),
+                if is_empty {
+                    Sense::hover()
+                } else {
+                    Sense::click()
+                },
             );
-            if right_resp.hovered() {
+            ui.painter().text(
+                Pos2::new(rr.right() - 2.0, rr.center().y),
+                Align2::RIGHT_CENTER,
+                &right_label,
+                FontId::monospace(FONT_XS),
+                if !is_empty && right_resp.hovered() {
+                    tokens.fg_primary
+                } else {
+                    tokens.fg_muted.gamma_multiply(tc_alpha)
+                },
+            );
+            if !is_empty && right_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                *hover_tip = Some((right_resp.rect, "点击切换总时长 / 剩余时长".to_string(), None));
+                *hover_tip = Some((rr, "点击切换总时长 / 剩余时长".to_string(), None));
             }
-            if right_resp.clicked() {
+            if !is_empty && right_resp.clicked() {
                 state.show_remaining_time = !state.show_remaining_time;
             }
         }
@@ -589,64 +951,4 @@ fn render_timeline_row(
     if let Some(sec) = seek_target {
         state.seek_to(sec);
     }
-}
-
-fn draw_volume_rail(
-    ui: &mut Ui,
-    volume: u16,
-    muted: bool,
-    width: f32,
-    tokens: &ThemeTokens,
-) -> Option<u16> {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click_and_drag());
-    let hovered = resp.hovered() || resp.dragged();
-    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
-        Id::unique("candy_volume_rail_hover"),
-        hovered,
-        crate::components::motion::motion_secs(120.0),
-        crate::components::motion::ease_out_cubic,
-    );
-    let track_h = 3.0 + 1.5 * hover_t;
-    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h));
-    let ratio = if muted {
-        0.0
-    } else {
-        (f32::from(volume.min(100)) / 100.0).clamp(0.0, 1.0)
-    };
-    let fill_color = if volume > 100 && !muted {
-        tokens.accent_hdr
-    } else {
-        tokens.accent_primary
-    };
-
-    let painter = ui.painter();
-    painter.rect_filled(track, CornerRadius::same(RADIUS_PILL), tokens.slider_track);
-    let fill_w = track.width() * ratio;
-    if fill_w > 0.5 {
-        painter.rect_filled(
-            Rect::from_min_size(track.min, Vec2::new(fill_w, track_h)),
-            CornerRadius::same(RADIUS_PILL),
-            fill_color,
-        );
-    }
-    if hover_t > 0.01 {
-        painter.circle_filled(
-            Pos2::new(track.left() + fill_w, track.center().y),
-            4.5 * hover_t,
-            tokens.playhead_thumb.gamma_multiply(hover_t),
-        );
-    }
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if (resp.clicked() || resp.dragged())
-        && let Some(p) = resp.interact_pointer_pos()
-    {
-        let r = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
-        let new_vol = (r * 100.0).round() as u16;
-        if new_vol != volume || muted {
-            return Some(new_vol);
-        }
-    }
-    None
 }

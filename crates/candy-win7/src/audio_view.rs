@@ -1,18 +1,27 @@
 //! 1:1 Pure-Audio Stage (`album_stage` + `lrc_scroller`) and Compact Mini Music Mode (`364px` `mini_bar`):
 //! - 640×360 linear-light 4-Cloud Gaussian backdrop with 720ms Sine Ease-In-Out crossfade
-//! - Responsive compact horizontal Hero mode on short/wide windows with unclipped cover shadow
-//! - Bilingual synced LRC/ELRC/TTML lyrics scroller with click-to-seek + actionable empty-lyrics loader
-//! - 364px Mini Music Bar with Lucide SVG icons, toggleable monospace clock, and expandable O(1) tracklist
+//! - Continuous responsive Hero & compact-horizontal scaling down to `480×270` (never blank)
+//! - Borderless metadata strip `[● spec · engine]` + `"加载歌词"` / `"恢复视频画面"` ghost actions
+//! - Uniform-size zero-jitter bilingual LRC/ELRC/TTML lyrics scroller with GPUI focal opacity ladder
+//! - Exact GPUI `364px` Mini Music Bar: optional `44px` Lyrics Dock + single-row `54px` Main Capsule
+//!   (bottom hover-expanding scrubber, `28px` play, wheel ±5% vol, double-click restore) + optional `172px` Playlist Dock.
 
 use crate::backdrop::{BACKDROP_CROSSFADE_SECS, ease_in_out_sine};
-use crate::components::icons::{IconKind, icon_button, primary_play_button, window_caption_button};
+use crate::components::icons::{
+    IconKind, icon_button, paint_icon_in_rect, primary_play_button_sized,
+};
+use crate::components::widgets::{
+    ButtonTone, ghost_button, secondary_button, show_tooltip_pill,
+};
 use crate::state::PlayerState;
 use crate::theme::tokens::{
-    FONT_BASE, FONT_LG, FONT_MD, FONT_SM, FONT_XS, RADIUS_MD, RADIUS_PILL, RADIUS_SM, format_timecode,
+    FONT_BASE, FONT_LG, FONT_MD, FONT_SM, FONT_XS, RADIUS_MD, RADIUS_PILL, ThemeTokens,
+    format_timecode,
 };
+use candy_core::state::LoopMode;
 use egui::{
-    Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2, ViewportCommand,
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
+    Rect, RichText, ScrollArea, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
 };
 
 pub fn paint_audio_backdrop(state: &PlayerState, painter: &egui::Painter, rect: Rect) {
@@ -39,66 +48,137 @@ pub fn render_audio_stage(state: &mut PlayerState, ui: &mut Ui, rect: Rect) {
     paint_audio_backdrop(state, ui.painter(), rect);
     let tokens = state.tokens();
 
-    let right_pad = if state.show_playlist { 372.0 } else { 36.0 };
+    let side_pad = (rect.width() * 0.03).clamp(16.0, 36.0);
+    let right_pad = if state.show_playlist && rect.width() >= 580.0 {
+        368.0
+    } else {
+        side_pad
+    };
     let safe = Rect::from_min_max(
-        Pos2::new(rect.left() + 36.0, rect.top() + 56.0),
-        Pos2::new(rect.right() - right_pad, rect.bottom() - 104.0),
+        Pos2::new(rect.left() + side_pad, rect.top() + 50.0),
+        Pos2::new(
+            (rect.right() - right_pad).max(rect.left() + side_pad + 140.0),
+            (rect.bottom() - 96.0).max(rect.top() + 140.0),
+        ),
     );
-    if safe.width() < 220.0 || safe.height() < 150.0 {
-        return;
-    }
 
-    let split_lyrics = state.show_lyrics_panel && safe.width() >= 620.0;
-    let compact_horizontal = !split_lyrics && safe.height() < 370.0 && safe.width() >= 460.0;
+    // Exact GPUI rule: only split 2-column lyrics when lyrics actually exist & safe width >= 620px!
+    let split_lyrics =
+        state.show_lyrics_panel && state.lyrics.is_some() && safe.width() >= 620.0;
+    let compact_horizontal = !split_lyrics && safe.height() < 370.0 && safe.width() >= 360.0;
+    let show_meta_strip = safe.height() >= 230.0;
+
+    let mut load_lyrics_clicked = false;
+    let mut restore_video_clicked = false;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(safe), |ui| {
         if split_lyrics {
-            ui.columns(2, |cols| {
-                let left_h = safe.height();
-                let cover_edge = (left_h * 0.54).clamp(150.0, 272.0);
-                cols[0].vertical_centered(|ui| {
-                    ui.add_space(((left_h - cover_edge - 94.0) * 0.46).max(8.0));
-                    draw_cover_art(state, ui, cover_edge, &tokens);
-                    ui.add_space(18.0);
-                    draw_track_meta(state, ui, true, &tokens);
-                });
+            let left_w = (safe.width() * 0.44).clamp(220.0, 360.0);
+            let left_rect = Rect::from_min_max(
+                safe.min,
+                Pos2::new(safe.left() + left_w, safe.bottom()),
+            );
+            let lyric_rect = Rect::from_min_max(
+                Pos2::new(left_rect.right() + 18.0, safe.top()),
+                safe.max,
+            );
+            let cover_edge = (left_rect.height() * 0.50)
+                .min(left_rect.width() - 32.0)
+                .clamp(112.0, 264.0);
+            let meta_block_h = if show_meta_strip { 104.0 } else { 72.0 };
+            let block_h = cover_edge + 16.0 + meta_block_h;
+            let top_off = ((left_rect.height() - block_h) * 0.46).max(6.0);
 
-                let lyric_rect = cols[1].available_rect_before_wrap();
-                draw_lyrics_panel(state, &mut cols[1], lyric_rect, &tokens);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(top_off);
+                    draw_cover_art(state, ui, cover_edge, &tokens);
+                    ui.add_space(16.0);
+                    draw_track_meta(
+                        state,
+                        ui,
+                        true,
+                        left_rect.width() - 24.0,
+                        show_meta_strip,
+                        false,
+                        &tokens,
+                        &mut load_lyrics_clicked,
+                        &mut restore_video_clicked,
+                    );
+                });
             });
+
+            draw_lyrics_panel(state, ui, lyric_rect, &tokens);
         } else if compact_horizontal {
-            // Compact horizontal Hero mode on short windows (1:1 with GPUI PR #6/#7!)
-            let cover_edge = (safe.height() - 32.0).clamp(112.0, 196.0);
-            let row_h = cover_edge;
-            ui.add_space(((safe.height() - row_h) * 0.5).max(4.0));
-            ui.horizontal_centered(|ui| {
-                let content_w = (cover_edge + 24.0 + 300.0).min(safe.width());
-                ui.add_space(((safe.width() - content_w) * 0.5).max(0.0));
+            // Exact GPUI compact horizontal Hero mode — precisely centered vertically & horizontally!
+            let cover_edge = (safe.height() - 24.0).clamp(96.0, 196.0);
+            let gap = (safe.width() * 0.04).clamp(16.0, 28.0);
+            let meta_w = (safe.width() - cover_edge - gap - 12.0).clamp(160.0, 340.0);
+            let total_w = cover_edge + gap + meta_w;
+            let hero_rect = Rect::from_center_size(safe.center(), Vec2::new(total_w, cover_edge));
+
+            let cover_rect =
+                Rect::from_min_size(hero_rect.min, Vec2::splat(cover_edge));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(cover_rect), |ui| {
                 draw_cover_art(state, ui, cover_edge, &tokens);
-                ui.add_space(24.0);
-                ui.vertical(|ui| {
-                    ui.add_space((cover_edge * 0.24).max(8.0));
-                    draw_track_meta(state, ui, false, &tokens);
+            });
+
+            let meta_rect = Rect::from_min_max(
+                Pos2::new(cover_rect.right() + gap, hero_rect.top()),
+                hero_rect.max,
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(meta_rect), |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        draw_track_meta(
+                            state,
+                            ui,
+                            false,
+                            meta_w,
+                            show_meta_strip,
+                            state.lyrics.is_none(),
+                            &tokens,
+                            &mut load_lyrics_clicked,
+                            &mut restore_video_clicked,
+                        );
+                    });
                 });
             });
         } else {
-            let cover_edge = (safe.height() * 0.50).clamp(140.0, 280.0);
+            // Standard vertical centered Hero stage (scales continuously down to 480×270)
+            let cover_edge = (safe.height() * 0.48)
+                .min(safe.width() - 32.0)
+                .clamp(92.0, 272.0);
+            let meta_h = if show_meta_strip { 116.0 } else { 72.0 };
+            let top_pad = ((safe.height() - cover_edge - meta_h) * 0.44).max(6.0);
             ui.vertical_centered(|ui| {
-                ui.add_space(((safe.height() - cover_edge - 104.0) * 0.44).max(10.0));
+                ui.add_space(top_pad);
                 draw_cover_art(state, ui, cover_edge, &tokens);
-                ui.add_space(18.0);
-                draw_track_meta(state, ui, true, &tokens);
+                ui.add_space(16.0);
+                draw_track_meta(
+                    state,
+                    ui,
+                    true,
+                    (safe.width() - 24.0).clamp(160.0, 460.0),
+                    show_meta_strip,
+                    state.lyrics.is_none(),
+                    &tokens,
+                    &mut load_lyrics_clicked,
+                    &mut restore_video_clicked,
+                );
             });
         }
     });
+
+    if load_lyrics_clicked {
+        state.load_external_lyrics_dialog();
+    }
+    if restore_video_clicked {
+        state.set_audio_only_mode(false);
+    }
 }
 
-fn draw_cover_art(
-    state: &PlayerState,
-    ui: &mut Ui,
-    edge: f32,
-    tokens: &crate::theme::tokens::ThemeTokens,
-) {
+fn draw_cover_art(state: &mut PlayerState, ui: &mut Ui, edge: f32, tokens: &ThemeTokens) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(edge), Sense::hover());
     // Unclipped layered ambient drop shadow
     ui.painter().rect_filled(
@@ -121,33 +201,52 @@ fn draw_cover_art(
             Color32::WHITE,
         );
     } else {
+        // Category-aware default cover placeholder with centered music icon
         ui.painter()
             .rect_filled(rect, CornerRadius::same(14), tokens.l2_popover);
+        paint_icon_in_rect(
+            ui,
+            &mut state.icons,
+            IconKind::LyricsNote,
+            rect,
+            (edge * 0.28).clamp(24.0, 56.0),
+            tokens.fg_muted,
+        );
     }
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(14),
         Stroke::new(1.0, Color32::from_white_alpha(36)),
-        egui::StrokeKind::Inside,
+        StrokeKind::Inside,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_track_meta(
     state: &PlayerState,
     ui: &mut Ui,
     centered: bool,
-    tokens: &crate::theme::tokens::ThemeTokens,
+    max_w: f32,
+    show_meta_strip: bool,
+    show_load_lyrics_btn: bool,
+    tokens: &ThemeTokens,
+    load_lyrics_clicked: &mut bool,
+    restore_video_clicked: &mut bool,
 ) {
+    ui.set_max_width(max_w);
     let title = if state.track_title.is_empty() {
         &state.filename
     } else {
         &state.track_title
     };
-    ui.label(
-        RichText::new(title)
-            .size(FONT_LG + 3.0)
-            .strong()
-            .color(tokens.fg_primary),
+    ui.add(
+        egui::Label::new(
+            RichText::new(title)
+                .size(FONT_LG + 3.0)
+                .strong()
+                .color(tokens.fg_primary),
+        )
+        .truncate(),
     );
     ui.add_space(4.0);
     let sub = if state.track_album.is_empty() {
@@ -158,68 +257,84 @@ fn draw_track_meta(
         format!("{} · {}", state.track_artist, state.track_album)
     };
     if !sub.is_empty() {
-        ui.label(RichText::new(sub).size(FONT_BASE).color(tokens.fg_secondary));
+        ui.add(
+            egui::Label::new(RichText::new(sub).size(FONT_BASE).color(tokens.fg_secondary))
+                .truncate(),
+        );
     }
-    if !state.track_spec_badge.is_empty() {
+
+    // Borderless GPUI metadata strip: `[5px green dot] {spec_badge} · {engine_note}`
+    if show_meta_strip && !state.track_spec_badge.is_empty() {
         ui.add_space(8.0);
-        let badge = |ui: &mut Ui| {
-            Frame::new()
-                .fill(tokens.selected_row_bg)
-                .stroke(Stroke::new(1.0, tokens.selected_row_border))
-                .corner_radius(CornerRadius::same(RADIUS_PILL))
-                .inner_margin(Margin::symmetric(10, 3))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(&state.track_spec_badge)
+        let engine_note = if state.settings.av.exclusive_bit_perfect {
+            state.i18n.tr("specs_chain_bit_perfect")
+        } else {
+            state.i18n.tr("specs_chain_sox_float")
+        };
+        let strip_text = format!("{} · {}", state.track_spec_badge, engine_note);
+        let paint_strip = |ui: &mut Ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dr, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(dr.center(), 2.5, tokens.accent_ok);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&strip_text)
                             .font(FontId::monospace(FONT_XS))
-                            .color(tokens.accent_primary_hover),
-                    );
-                });
+                            .color(tokens.fg_muted),
+                    )
+                    .truncate(),
+                );
+            });
         };
         if centered {
-            ui.vertical_centered(badge);
+            ui.vertical_centered(paint_strip);
         } else {
-            badge(ui);
+            paint_strip(ui);
+        }
+    }
+
+    // Actionable ghost buttons: `"恢复视频画面"` (when audio_only_mode) & `"加载歌词"` (when no lyrics)
+    let show_restore = state.audio_only_mode;
+    if show_restore || show_load_lyrics_btn {
+        ui.add_space(10.0);
+        let restore_lbl = state.i18n.tr("restore_video").to_string();
+        let lyrics_lbl = state.i18n.tr("lyrics_add_ext").to_string();
+        let mut draw_actions = |ui: &mut Ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if show_restore && ghost_button(ui, &restore_lbl, false, tokens).clicked() {
+                    *restore_video_clicked = true;
+                }
+                if show_load_lyrics_btn && ghost_button(ui, &lyrics_lbl, false, tokens).clicked() {
+                    *load_lyrics_clicked = true;
+                }
+            });
+        };
+        if centered {
+            ui.vertical_centered(draw_actions);
+        } else {
+            draw_actions(ui);
         }
     }
 }
 
-fn draw_lyrics_panel(
-    state: &mut PlayerState,
-    ui: &mut Ui,
-    rect: Rect,
-    tokens: &crate::theme::tokens::ThemeTokens,
-) {
+fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &ThemeTokens) {
     let Some(doc) = state.lyrics.clone() else {
         state.ui.last_lyric_active_idx = None;
-        // Actionable empty lyrics state (1:1 with GPUI PR #11!)
+        let load_lbl = state.i18n.tr("lyrics_add_ext").to_string();
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("暂无同步歌词")
+                        RichText::new("暂无歌词")
                             .size(FONT_MD)
                             .color(tokens.fg_secondary),
                     );
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("支持 LRC / ELRC / TTML / YRC / QRC / SRT / ASS")
-                            .size(FONT_XS)
-                            .color(tokens.fg_muted),
-                    );
-                    ui.add_space(12.0);
-                    let btn = ui.add(
-                        egui::Button::new(
-                            RichText::new("加载本地歌词文件…")
-                                .size(FONT_SM)
-                                .color(tokens.fg_primary),
-                        )
-                        .fill(tokens.control_fill)
-                        .stroke(Stroke::new(1.0, tokens.border_control))
-                        .corner_radius(CornerRadius::same(RADIUS_SM))
-                        .min_size(Vec2::new(148.0, 30.0)),
-                    );
-                    if btn.clicked() {
+                    ui.add_space(10.0);
+                    if secondary_button(ui, &load_lbl, ButtonTone::Normal, false, tokens).clicked()
+                    {
                         state.load_external_lyrics_dialog();
                     }
                 });
@@ -228,7 +343,8 @@ fn draw_lyrics_panel(
         return;
     };
 
-    let pos_ms = ((state.active_position_sec() + state.ui.lyrics_offset_sec) * 1000.0).max(0.0) as u64;
+    // Exact GPUI offset convention: positive lyrics_offset_sec delays lyrics -> subtract offset from playback clock!
+    let pos_ms = ((state.active_position_sec() - state.ui.lyrics_offset_sec) * 1000.0).max(0.0) as u64;
     let active_idx = if doc.is_timed {
         doc.lines
             .iter()
@@ -240,8 +356,9 @@ fn draw_lyrics_panel(
     let should_auto_scroll = doc.is_timed && state.ui.last_lyric_active_idx != Some(active_idx);
     state.ui.last_lyric_active_idx = Some(active_idx);
 
-    let active_font_px = f32::from(state.settings.av.lyric_font_size_px).clamp(14.0, 34.0);
-    let inactive_font_px = (active_font_px * 0.78).clamp(12.0, 26.0);
+    // Uniform `main_px` (`16..=30`) across ALL lines eliminates vertical height reflow jitter!
+    let main_px = f32::from(state.settings.av.lyric_font_size_px).clamp(16.0, 30.0);
+    let trans_px = (main_px * 0.68).clamp(11.5, 20.0);
     let show_bilingual = state.settings.av.show_bilingual_lyric_translation;
 
     let mut seek_target: Option<f64> = None;
@@ -250,66 +367,71 @@ fn draw_lyrics_panel(
             .id_salt("candy_lrc_scroller")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add_space(28.0);
+                ui.add_space(rect.height() * 0.22);
                 for (idx, line) in doc.lines.iter().enumerate() {
                     let is_active = doc.is_timed && idx == active_idx;
-                    let text_color = if is_active {
-                        Color32::WHITE
+                    let dist = idx.abs_diff(active_idx);
+                    // Exact GPUI focal depth opacity ladder: 1.0 / 0.48 / 0.31 / 0.20 (untimed = 1.0)
+                    let opacity = if !doc.is_timed || is_active {
+                        1.0
                     } else {
-                        Color32::from_rgba_unmultiplied(0xEE, 0xF1, 0xF6, 0x72)
+                        match dist {
+                            1 => 0.48,
+                            2 => 0.31,
+                            _ => 0.20,
+                        }
                     };
-                    let bg = if is_active {
-                        tokens.selected_row_bg
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let resp = Frame::new()
-                        .fill(bg)
+                    let row_w = (rect.width() - 24.0).max(120.0);
+                    let resp_outer = Frame::new()
                         .corner_radius(CornerRadius::same(RADIUS_MD))
-                        .inner_margin(Margin::symmetric(14, 8))
+                        .inner_margin(Margin::symmetric(12, 7))
                         .show(ui, |ui| {
-                            ui.set_min_width((rect.width() - 32.0).max(120.0));
+                            ui.set_min_width(row_w);
+                            let main_col = if is_active {
+                                tokens.fg_primary
+                            } else {
+                                tokens.fg_primary.gamma_multiply(opacity)
+                            };
                             ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(&line.text)
-                                        .size(if is_active { active_font_px } else { inactive_font_px })
-                                        .strong()
-                                        .color(text_color),
-                                );
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                let mut rt = RichText::new(&line.text).size(main_px).color(main_col);
+                                if is_active {
+                                    rt = rt.strong();
+                                }
+                                ui.label(rt);
                                 if show_bilingual
                                     && let Some(trans) = &line.translation
                                 {
-                                    ui.add_space(2.0);
-                                    ui.label(
-                                        RichText::new(trans)
-                                            .size(if is_active {
-                                                (active_font_px * 0.68).clamp(11.5, 20.0)
-                                            } else {
-                                                (inactive_font_px * 0.76).clamp(10.5, 17.0)
-                                            })
-                                            .color(if is_active {
-                                                tokens.accent_primary_hover
-                                            } else {
-                                                tokens.fg_muted
-                                            }),
-                                    );
+                                    let trans_col = if is_active {
+                                        tokens.fg_secondary
+                                    } else {
+                                        tokens.fg_secondary.gamma_multiply(opacity)
+                                    };
+                                    ui.label(RichText::new(trans).size(trans_px).color(trans_col));
                                 }
                             });
                         })
                         .response
                         .interact(Sense::click());
-                    if resp.hovered() && doc.is_timed {
+                    // Borderless hover feedback (no heavy active box)
+                    if resp_outer.hovered() && doc.is_timed {
+                        ui.painter().rect_filled(
+                            resp_outer.rect,
+                            CornerRadius::same(RADIUS_MD),
+                            tokens.control_fill,
+                        );
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if is_active && should_auto_scroll {
-                        resp.scroll_to_me(Some(Align::Center));
+                        resp_outer.scroll_to_me(Some(Align::Center));
                     }
-                    if resp.clicked() && doc.is_timed {
-                        seek_target = Some((line.start_ms as f64 / 1000.0 - state.ui.lyrics_offset_sec).max(0.0));
+                    if resp_outer.clicked() && doc.is_timed {
+                        seek_target =
+                            Some((line.start_ms as f64 / 1000.0 + state.ui.lyrics_offset_sec).max(0.0));
                     }
                     ui.add_space(4.0);
                 }
-                ui.add_space(36.0);
+                ui.add_space(rect.height() * 0.28);
             });
     });
 
@@ -318,217 +440,288 @@ fn draw_lyrics_panel(
     }
 }
 
-/// 1:1 Compact `364px` Mini Music Mode (`candy-ui/src/audio_view/mini_bar.rs`).
+/// 1:1 Compact `364px` Mini Music Mode (`candy-ui/src/audio_view/mini_bar.rs`):
+/// - Optional `44px` upper Mini Lyrics Dock
+/// - Single-row `54px` Main Capsule (`34×34` cover, draggable title/artist, clickable mono clock,
+///   `24/28/24` transport, `1px` divider, `[Lyrics | Queue | Restore]`, bottom hover-expanding scrubber,
+///   double-click restore, mouse-wheel ±5% volume)
+/// - Optional `172px` lower Mini Playlist Dock (`播放列表 · N 项` + Loop Mode popover + audio-only filter).
 pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context, rect: Rect) {
     paint_audio_backdrop(state, ui.painter(), rect);
     let tokens = state.tokens();
-    ui.painter().rect_filled(
-        rect,
-        0.0,
-        Color32::from_rgba_unmultiplied(0x0E, 0x11, 0x18, 0xC8),
-    );
-    ui.painter().rect_stroke(
-        rect,
-        0.0,
-        Stroke::new(1.0, tokens.border_glass),
-        egui::StrokeKind::Inside,
-    );
+    let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
+    let mut loop_trigger_rect = Rect::NOTHING;
 
-    let inner = rect.shrink2(Vec2::new(10.0, 6.0));
+    let inner = rect.shrink(2.0);
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-        ui.horizontal(|ui| {
-            // Draggable square cover thumbnail (`52×52`)
-            let (thumb_rect, thumb_resp) =
-                ui.allocate_exact_size(Vec2::splat(52.0), Sense::click_and_drag());
-            if thumb_resp.drag_started_by(egui::PointerButton::Primary) {
-                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-            }
-            if let Some(tex) = &state.cover_tex {
-                ui.painter().image(
-                    tex.id(),
-                    thumb_rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            } else {
-                let logo = state.icons.brand_logo(ctx);
-                ui.painter().image(
-                    logo.id(),
-                    thumb_rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            ui.painter().rect_stroke(
-                thumb_rect,
-                CornerRadius::same(8),
-                Stroke::new(1.0, tokens.border_subtle),
-                egui::StrokeKind::Inside,
-            );
+        ui.spacing_mut().item_spacing.y = 6.0;
 
-            ui.add_space(6.0);
+        // 1. Optional `44px` upper Mini Lyrics Dock
+        if state.ui.mini_lyrics_open {
+            render_mini_lyrics_dock(state, ui, ctx, inner.width(), &tokens);
+        }
 
-            let right_col_w = (inner.width() - 52.0 - 6.0).max(120.0);
-            ui.vertical(|ui| {
-                // Row 1: Draggable title (strictly bounded) + Mini window controls
-                ui.horizontal(|ui| {
-                    let title = if state.track_title.is_empty() {
-                        "CandyPlayer"
+        // 2. Single-row `54px` Main Capsule
+        let capsule_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(inner.width(), 54.0));
+        let mut do_restore = false;
+        let mut do_toggle_lyrics = false;
+        let mut do_toggle_playlist = false;
+
+        Frame::new()
+            .fill(tokens.l1_chrome)
+            .stroke(Stroke::new(1.0, tokens.border_glass))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin {
+                left: 10,
+                right: 10,
+                top: 6,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.set_min_size(Vec2::new(inner.width() - 20.0, 40.0));
+                ui.set_max_size(Vec2::new(inner.width() - 20.0, 40.0));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    // `34×34` draggable & double-click-to-restore cover thumbnail
+                    let (thumb_rect, thumb_resp) =
+                        ui.allocate_exact_size(Vec2::splat(34.0), Sense::click_and_drag());
+                    if thumb_resp.double_clicked() {
+                        do_restore = true;
+                    } else if thumb_resp.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    if let Some(tex) = &state.cover_tex {
+                        ui.painter().image(
+                            tex.id(),
+                            thumb_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
                     } else {
-                        &state.track_title
-                    };
-                    let max_title_w = (right_col_w - 94.0).max(48.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(max_title_w, 26.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_max_width(max_title_w);
-                            let lbl = ui.add(
-                                egui::Label::new(
-                                    RichText::new(title)
-                                        .size(FONT_SM)
-                                        .strong()
-                                        .color(tokens.fg_primary),
-                                )
-                                .truncate()
-                                .sense(Sense::drag()),
-                            );
-                            if lbl.drag_started_by(egui::PointerButton::Primary) {
-                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                            }
-                        },
-                    );
-
-                    let mut mini_tip: Option<(Rect, &'static str, Option<&'static str>)> = None;
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let close_r = window_caption_button(
+                        ui.painter().rect_filled(
+                            thumb_rect,
+                            CornerRadius::same(8),
+                            tokens.l2_popover,
+                        );
+                        paint_icon_in_rect(
                             ui,
                             &mut state.icons,
-                            IconKind::Close,
-                            true,
-                            &tokens,
+                            IconKind::LyricsNote,
+                            thumb_rect,
+                            16.0,
+                            tokens.fg_muted,
                         );
-                        if close_r.hovered() {
-                            mini_tip = Some((close_r.rect, "关闭", Some("Alt+F4")));
-                        }
-                        if close_r.clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
-                        }
+                    }
+                    ui.painter().rect_stroke(
+                        thumb_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0, tokens.border_subtle),
+                        StrokeKind::Inside,
+                    );
+
+                    // Right-side controls reserved width:
+                    // clock (~38) + 24 + 28 + 24 + div(5) + 24 + 24 + 24 + gaps(~30) ≈ 218px
+                    let right_cluster_w = 216.0;
+                    let title_w = (inner.width() - 20.0 - 34.0 - 6.0 - right_cluster_w).max(52.0);
+                    let title = if !state.track_title.is_empty() {
+                        state.track_title.as_str()
+                    } else if !state.filename.is_empty() {
+                        state.filename.as_str()
+                    } else {
+                        "CandyPlayer"
+                    };
+                    let artist = if !state.track_artist.is_empty() {
+                        state.track_artist.as_str()
+                    } else {
+                        state.track_album.as_str()
+                    };
+
+                    let (title_rect, title_resp) =
+                        ui.allocate_exact_size(Vec2::new(title_w, 34.0), Sense::click_and_drag());
+                    if title_resp.double_clicked() {
+                        do_restore = true;
+                    } else if title_resp.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    ui.painter().with_clip_rect(title_rect).text(
+                        Pos2::new(
+                            title_rect.left(),
+                            if artist.is_empty() {
+                                title_rect.center().y
+                            } else {
+                                title_rect.top() + 10.0
+                            },
+                        ),
+                        Align2::LEFT_CENTER,
+                        title,
+                        FontId::proportional(FONT_SM),
+                        tokens.fg_primary,
+                    );
+                    if !artist.is_empty() {
+                        ui.painter().with_clip_rect(title_rect).text(
+                            Pos2::new(title_rect.left(), title_rect.bottom() - 8.0),
+                            Align2::LEFT_CENTER,
+                            artist,
+                            FontId::proportional(10.5),
+                            tokens.fg_muted,
+                        );
+                    }
+
+                    // Right cluster (right-to-left): Restore, Queue, Lyrics | divider | Next, Play(28), Prev, Clock
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+
                         let exp_r = icon_button(
                             ui,
                             &mut state.icons,
                             IconKind::ExpandWindow,
-                            26.0,
+                            24.0,
                             13.0,
                             &tokens,
                             false,
                             false,
                         );
                         if exp_r.hovered() {
-                            mini_tip = Some((exp_r.rect, "还原主窗口", Some("Ctrl+M")));
+                            hover_tip = Some((
+                                exp_r.rect,
+                                state.i18n.tr("ctx_exit_mini").to_string(),
+                                Some("Ctrl+M"),
+                            ));
                         }
                         if exp_r.clicked() {
-                            state.toggle_mini_mode(ctx);
+                            do_restore = true;
                         }
+
                         let pl_r = icon_button(
                             ui,
                             &mut state.icons,
                             IconKind::Playlist,
-                            26.0,
+                            24.0,
                             13.0,
                             &tokens,
                             state.mini_show_playlist,
                             false,
                         );
                         if pl_r.hovered() {
-                            mini_tip = Some((pl_r.rect, "展开 / 收起播放列表", None));
+                            hover_tip =
+                                Some((pl_r.rect, state.i18n.tr("playlist").to_string(), None));
                         }
                         if pl_r.clicked() {
-                            state.mini_show_playlist = !state.mini_show_playlist;
-                            let h = if state.mini_show_playlist { 318.0 } else { 96.0 };
-                            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(364.0, h)));
+                            do_toggle_playlist = true;
                         }
-                    });
-                    if let Some((anchor, lbl, sc)) = mini_tip {
-                        crate::components::widgets::show_tooltip_pill(ctx, anchor, lbl, sc, &tokens);
-                    }
-                });
 
-                ui.add_space(2.0);
-
-                // Row 2: Transport icons + toggleable zero-jitter monospace clock
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if icon_button(
-                        ui,
-                        &mut state.icons,
-                        IconKind::Prev,
-                        26.0,
-                        13.0,
-                        &tokens,
-                        false,
-                        state.playlist.is_empty(),
-                    )
-                    .clicked()
-                    {
-                        state.step_playlist(ctx, -1);
-                    }
-                    let playing = state.is_playing();
-                    if primary_play_button(ui, &mut state.icons, playing, &tokens).clicked() {
-                        if state.current_index.is_none() {
-                            state.resume_last_or_open(ctx);
-                        } else {
-                            state.toggle_play_pause();
+                        let lrc_r = icon_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::LyricsNote,
+                            24.0,
+                            13.0,
+                            &tokens,
+                            state.ui.mini_lyrics_open,
+                            false,
+                        );
+                        if lrc_r.hovered() {
+                            hover_tip = Some((
+                                lrc_r.rect,
+                                state.i18n.tr("lyrics_panel").to_string(),
+                                None,
+                            ));
                         }
-                    }
-                    if icon_button(
-                        ui,
-                        &mut state.icons,
-                        IconKind::Next,
-                        26.0,
-                        13.0,
-                        &tokens,
-                        false,
-                        state.playlist.is_empty(),
-                    )
-                    .clicked()
-                    {
-                        state.step_playlist(ctx, 1);
-                    }
+                        if lrc_r.clicked() {
+                            do_toggle_lyrics = true;
+                        }
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // `1×16px` glass divider
+                        let (dr, _) = ui.allocate_exact_size(Vec2::new(5.0, 24.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(dr.center().x, dr.center().y - 7.0),
+                                Pos2::new(dr.center().x, dr.center().y + 7.0),
+                            ],
+                            Stroke::new(1.0, tokens.border_glass),
+                        );
+
+                        let next_r = icon_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::Next,
+                            24.0,
+                            13.0,
+                            &tokens,
+                            false,
+                            state.playlist.is_empty(),
+                        );
+                        if next_r.hovered() && !state.playlist.is_empty() {
+                            hover_tip =
+                                Some((next_r.rect, state.i18n.tr("tip_next").to_string(), None));
+                        }
+                        if next_r.clicked() {
+                            state.step_playlist(ctx, 1);
+                        }
+
+                        let playing = state.is_playing();
+                        let play_r = primary_play_button_sized(
+                            ui,
+                            &mut state.icons,
+                            playing,
+                            28.0,
+                            12.5,
+                            &tokens,
+                        );
+                        if play_r.hovered() {
+                            let tip = if playing {
+                                state.i18n.tr("tip_pause")
+                            } else {
+                                state.i18n.tr("tip_play")
+                            };
+                            hover_tip = Some((play_r.rect, tip.to_string(), Some("Space")));
+                        }
+                        if play_r.clicked() {
+                            if state.current_index.is_none() {
+                                state.resume_last_or_open(ctx);
+                            } else {
+                                state.toggle_play_pause();
+                            }
+                        }
+
+                        let prev_r = icon_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::Prev,
+                            24.0,
+                            13.0,
+                            &tokens,
+                            false,
+                            state.playlist.is_empty(),
+                        );
+                        if prev_r.hovered() && !state.playlist.is_empty() {
+                            hover_tip =
+                                Some((prev_r.rect, state.i18n.tr("tip_prev").to_string(), None));
+                        }
+                        if prev_r.clicked() {
+                            state.step_playlist(ctx, -1);
+                        }
+
+                        // Compact clickable mono clock (`MM:SS` or `-MM:SS`)
                         let pos = state.active_position_sec();
                         let dur = state.active_duration_sec();
                         let clock_text = if state.mini_show_clock && dur > 0.1 {
-                            format!(
-                                "{} / {}",
-                                format_timecode(pos, false),
-                                format_timecode((dur - pos).max(0.0), true)
-                            )
+                            format_timecode((dur - pos).max(0.0), true)
                         } else {
-                            format!(
-                                "{} / {}",
-                                format_timecode(pos, false),
-                                format_timecode(dur, false)
-                            )
+                            format_timecode(pos, false)
                         };
                         let clk = ui.add(
                             egui::Label::new(
                                 RichText::new(clock_text)
-                                    .font(FontId::monospace(FONT_XS))
-                                    .color(tokens.fg_secondary),
+                                    .font(FontId::monospace(10.5))
+                                    .color(tokens.fg_muted),
                             )
                             .sense(Sense::click()),
                         );
                         if clk.hovered() {
-                            crate::components::widgets::show_tooltip_pill(
-                                ctx,
-                                clk.rect,
-                                "点击切换剩余时间显示",
-                                None,
-                                &tokens,
-                            );
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            hover_tip = Some((clk.rect, "点击切换剩余时间".to_string(), None));
                         }
                         if clk.clicked() {
                             state.mini_show_clock = !state.mini_show_clock;
@@ -536,93 +729,452 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                     });
                 });
             });
-        });
 
-        // Mini progress bar
-        ui.add_space(5.0);
+        // Bottom inset `2px -> 4px` hover-expanding scrubber inside Main Capsule
+        let scrub_hit = Rect::from_min_max(
+            Pos2::new(capsule_rect.left() + 12.0, capsule_rect.bottom() - 8.0),
+            Pos2::new(capsule_rect.right() - 12.0, capsule_rect.bottom()),
+        );
+        let scrub_resp = ui.interact(
+            scrub_hit,
+            Id::unique("candy_mini_scrubber"),
+            Sense::click_and_drag(),
+        );
         let pos = state.active_position_sec();
         let dur = state.active_duration_sec();
-        let (bar_rect, bar_resp) =
-            ui.allocate_exact_size(Vec2::new(inner.width(), 10.0), Sense::click_and_drag());
-        let track = Rect::from_center_size(bar_rect.center(), Vec2::new(bar_rect.width(), 3.5));
         let ratio = if dur > 0.1 {
             (pos / dur).clamp(0.0, 1.0) as f32
         } else {
             0.0
         };
+        let scrub_hot = scrub_resp.hovered() || scrub_resp.dragged();
+        let scrub_h = if scrub_hot { 4.0 } else { 2.0 };
+        let track = Rect::from_min_max(
+            Pos2::new(scrub_hit.left(), capsule_rect.bottom() - 2.0 - scrub_h),
+            Pos2::new(scrub_hit.right(), capsule_rect.bottom() - 2.0),
+        );
         ui.painter()
             .rect_filled(track, CornerRadius::same(RADIUS_PILL), tokens.slider_track);
         if track.width() * ratio > 0.5 {
             ui.painter().rect_filled(
-                Rect::from_min_size(track.min, Vec2::new(track.width() * ratio, 3.5)),
+                Rect::from_min_size(track.min, Vec2::new(track.width() * ratio, scrub_h)),
                 CornerRadius::same(RADIUS_PILL),
                 tokens.accent_primary,
             );
         }
-        if (bar_resp.clicked() || bar_resp.dragged())
+        if scrub_hot {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if (scrub_resp.clicked() || scrub_resp.dragged())
             && dur > 0.1
-            && let Some(p) = bar_resp.interact_pointer_pos()
+            && let Some(p) = scrub_resp.interact_pointer_pos()
         {
             let r = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
             state.seek_to(f64::from(r) * dur);
         }
 
-        // Expandable O(1) virtualized mini tracklist (`show_rows`)
-        if state.mini_show_playlist && rect.height() > 150.0 {
-            ui.add_space(6.0);
-            let total_rows = state.playlist.len();
-            let mut clicked = None;
-            ScrollArea::vertical()
-                .id_salt("candy_mini_virtual_playlist")
-                .auto_shrink([false, false])
-                .show_rows(ui, 30.0, total_rows, |ui, range| {
-                    for idx in range {
-                        let item = &state.playlist[idx];
-                        let selected = state.current_index == Some(idx);
-                        let resp = Frame::new()
-                            .fill(if selected {
-                                tokens.selected_row_bg
+        // Mouse wheel over Main Capsule adjusts volume ±5%
+        if ctx
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| capsule_rect.contains(p))
+        {
+            let sy = ctx.input(|i| i.smooth_scroll_delta.y);
+            if sy.abs() > 1.0 {
+                let delta = if sy > 0.0 { 5i32 } else { -5i32 };
+                let next = (i32::from(state.volume) + delta).clamp(0, 500) as u16;
+                state.set_volume(next);
+            }
+        }
+
+        if do_restore {
+            state.toggle_mini_mode(ctx);
+            return;
+        }
+        if do_toggle_lyrics {
+            state.ui.mini_lyrics_open = !state.ui.mini_lyrics_open;
+            state.sync_mini_window_size(ctx);
+        }
+        if do_toggle_playlist {
+            state.mini_show_playlist = !state.mini_show_playlist;
+            if !state.mini_show_playlist {
+                state.ui.mini_loop_menu_open = false;
+            }
+            state.sync_mini_window_size(ctx);
+        }
+
+        // 3. Optional `172px` lower Mini Playlist Dock (audio-only filter + Loop Mode button)
+        if state.mini_show_playlist && rect.height() > 120.0 {
+            loop_trigger_rect =
+                render_mini_playlist_dock(state, ui, ctx, inner.width(), &tokens, &mut hover_tip);
+        }
+    });
+
+    if state.ui.mini_loop_menu_open && loop_trigger_rect != Rect::NOTHING {
+        render_mini_loop_popover(state, ctx, loop_trigger_rect, &tokens);
+    }
+
+    if let Some((anchor, label, shortcut)) = hover_tip {
+        show_tooltip_pill(ctx, anchor, &label, shortcut, &tokens);
+    }
+}
+
+fn render_mini_lyrics_dock(
+    state: &mut PlayerState,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    w: f32,
+    tokens: &ThemeTokens,
+) {
+    let mut load_clicked = false;
+    Frame::new()
+        .fill(tokens.l2_popover)
+        .stroke(Stroke::new(1.0, tokens.border_glass))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.set_min_size(Vec2::new(w - 24.0, 32.0));
+            ui.set_max_size(Vec2::new(w - 24.0, 32.0));
+            if let Some(doc) = &state.lyrics {
+                let pos_ms = ((state.active_position_sec() - state.ui.lyrics_offset_sec) * 1000.0)
+                    .max(0.0) as u64;
+                let idx = if doc.is_timed {
+                    doc.lines
+                        .iter()
+                        .rposition(|l| l.start_ms <= pos_ms)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let cur_line = doc.lines.get(idx).map(|l| l.text.as_str()).unwrap_or("");
+                let sub_line = doc
+                    .lines
+                    .get(idx)
+                    .and_then(|l| l.translation.as_deref())
+                    .or_else(|| doc.lines.get(idx + 1).map(|l| l.text.as_str()))
+                    .unwrap_or("");
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(cur_line)
+                                .size(FONT_SM)
+                                .strong()
+                                .color(tokens.fg_primary),
+                        )
+                        .truncate(),
+                    );
+                    if !sub_line.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sub_line)
+                                    .size(10.5)
+                                    .color(tokens.fg_muted),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
+            } else {
+                let (r, resp) =
+                    ui.allocate_exact_size(Vec2::new(w - 24.0, 32.0), Sense::click());
+                ui.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    "暂无歌词 · 点击加载歌词",
+                    FontId::proportional(FONT_XS),
+                    if resp.hovered() {
+                        tokens.fg_primary
+                    } else {
+                        tokens.fg_muted
+                    },
+                );
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    load_clicked = true;
+                }
+            }
+        });
+    if load_clicked {
+        state.load_external_lyrics_dialog();
+    }
+}
+
+fn render_mini_playlist_dock(
+    state: &mut PlayerState,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    w: f32,
+    tokens: &ThemeTokens,
+    hover_tip: &mut Option<(Rect, String, Option<&'static str>)>,
+) -> Rect {
+    let audio_items: Vec<(usize, String)> = state
+        .playlist
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.is_audio)
+        .map(|(i, e)| (i, e.title.clone()))
+        .collect();
+    let pl_title = state.i18n.tr("playlist").to_string();
+    let loop_icon = match state.loop_mode {
+        LoopMode::Sequential => IconKind::ListOrdered,
+        LoopMode::LoopPlaylist => IconKind::Repeat,
+        LoopMode::LoopSingle => IconKind::RepeatOne,
+        LoopMode::Shuffle => IconKind::Shuffle,
+        LoopMode::PauseAfterCurrent => IconKind::PauseCircle,
+    };
+    let loop_tip = match state.loop_mode {
+        LoopMode::Sequential => state.i18n.tr("loop_sequential"),
+        LoopMode::LoopPlaylist => state.i18n.tr("loop_playlist"),
+        LoopMode::LoopSingle => state.i18n.tr("loop_single"),
+        LoopMode::Shuffle => state.i18n.tr("loop_shuffle"),
+        LoopMode::PauseAfterCurrent => state.i18n.tr("loop_pause_after"),
+    }
+    .to_string();
+
+    let mut loop_rect = Rect::NOTHING;
+    let mut clicked_idx: Option<usize> = None;
+
+    Frame::new()
+        .fill(tokens.l2_popover)
+        .stroke(Stroke::new(1.0, tokens.border_glass))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            let inner_w = (w - 16.0).max(100.0);
+            ui.set_min_size(Vec2::new(inner_w, 156.0));
+            ui.set_max_size(Vec2::new(inner_w, 156.0));
+
+            // `26px` header: `"播放列表 · N 项"` + Loop Mode button
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, 24.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let lr = icon_button(
+                        ui,
+                        &mut state.icons,
+                        loop_icon,
+                        24.0,
+                        13.0,
+                        tokens,
+                        state.ui.mini_loop_menu_open,
+                        false,
+                    );
+                    loop_rect = lr.rect;
+                    if lr.hovered() {
+                        *hover_tip = Some((lr.rect, loop_tip.clone(), None));
+                    }
+                    if lr.clicked() {
+                        state.ui.mini_loop_menu_open = !state.ui.mini_loop_menu_open;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{pl_title} · {} 项", audio_items.len()))
+                                .size(FONT_XS)
+                                .strong()
+                                .color(tokens.fg_secondary),
+                        );
+                    });
+                },
+            );
+            ui.add_space(4.0);
+
+            if audio_items.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(42.0);
+                    ui.label(
+                        RichText::new("暂无音频曲目")
+                            .size(FONT_SM)
+                            .color(tokens.fg_muted),
+                    );
+                });
+            } else {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ScrollArea::vertical()
+                        .id_salt("candy_mini_virtual_playlist")
+                        .max_height(124.0)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 28.0, audio_items.len(), |ui, range| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for row_i in range {
+                                let (orig_idx, title) = &audio_items[row_i];
+                                let selected = state.current_index == Some(*orig_idx);
+                                let (r, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 28.0),
+                                    Sense::click(),
+                                );
+                                if selected {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(7),
+                                        tokens.selected_row_bg,
+                                    );
+                                } else if resp.is_pointer_button_down_on() {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(7),
+                                        tokens.row_pressed,
+                                    );
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(7),
+                                        tokens.control_fill,
+                                    );
+                                }
+                                let tx = if selected {
+                                    ui.painter().circle_filled(
+                                        Pos2::new(r.left() + 10.0, r.center().y),
+                                        2.6,
+                                        tokens.accent_primary,
+                                    );
+                                    r.left() + 20.0
+                                } else {
+                                    r.left() + 10.0
+                                };
+                                let clip = Rect::from_min_max(
+                                    Pos2::new(tx, r.top()),
+                                    Pos2::new(r.right() - 8.0, r.bottom()),
+                                );
+                                ui.painter().with_clip_rect(clip).text(
+                                    Pos2::new(tx, r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    title,
+                                    FontId::proportional(FONT_SM),
+                                    if selected {
+                                        tokens.accent_primary_hover
+                                    } else {
+                                        tokens.fg_primary
+                                    },
+                                );
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    clicked_idx = Some(*orig_idx);
+                                }
+                            }
+                        });
+                });
+            }
+        });
+
+    if let Some(i) = clicked_idx {
+        state.play_index(ctx, i);
+    }
+    loop_rect
+}
+
+fn render_mini_loop_popover(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    trigger_rect: Rect,
+    tokens: &ThemeTokens,
+) {
+    let modes: [(LoopMode, IconKind, String); 5] = [
+        (
+            LoopMode::Sequential,
+            IconKind::ListOrdered,
+            state.i18n.tr("loop_sequential").to_string(),
+        ),
+        (
+            LoopMode::LoopPlaylist,
+            IconKind::Repeat,
+            state.i18n.tr("loop_playlist").to_string(),
+        ),
+        (
+            LoopMode::LoopSingle,
+            IconKind::RepeatOne,
+            state.i18n.tr("loop_single").to_string(),
+        ),
+        (
+            LoopMode::Shuffle,
+            IconKind::Shuffle,
+            state.i18n.tr("loop_shuffle").to_string(),
+        ),
+        (
+            LoopMode::PauseAfterCurrent,
+            IconKind::PauseCircle,
+            state.i18n.tr("loop_pause_after").to_string(),
+        ),
+    ];
+    let mut close = false;
+    let resp = Area::new(Id::unique("candy_mini_loop_menu"))
+        .fixed_pos(Pos2::new(trigger_rect.right(), trigger_rect.bottom() + 4.0))
+        .pivot(Align2::RIGHT_TOP)
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l3_modal)
+                .stroke(Stroke::new(1.0, tokens.border_modal))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(4))
+                .shadow(Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(150),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(168.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (mode, icon, label) in &modes {
+                        let active = state.loop_mode == *mode;
+                        let (r, row_resp) =
+                            ui.allocate_exact_size(Vec2::new(168.0, 26.0), Sense::click());
+                        if active {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(6), tokens.selected_row_bg);
+                        } else if row_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(6), tokens.control_hover);
+                        }
+                        let ir = Rect::from_center_size(
+                            Pos2::new(r.left() + 14.0, r.center().y),
+                            Vec2::splat(14.0),
+                        );
+                        paint_icon_in_rect(
+                            ui,
+                            &mut state.icons,
+                            *icon,
+                            ir,
+                            12.5,
+                            if active {
+                                tokens.accent_primary
                             } else {
-                                Color32::TRANSPARENT
-                            })
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(8, 5))
-                            .show(ui, |ui| {
-                                ui.set_min_width(inner.width() - 24.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("{:02}", idx + 1))
-                                            .font(FontId::monospace(FONT_XS))
-                                            .color(if selected {
-                                                tokens.accent_primary_hover
-                                            } else {
-                                                tokens.fg_muted
-                                            }),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&item.title)
-                                                .size(FONT_SM)
-                                                .color(if selected {
-                                                    Color32::WHITE
-                                                } else {
-                                                    tokens.fg_primary
-                                                }),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
-                            })
-                            .response
-                            .interact(Sense::click());
-                        if resp.clicked() {
-                            clicked = Some(idx);
+                                tokens.fg_icon
+                            },
+                        );
+                        ui.painter().text(
+                            Pos2::new(r.left() + 28.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(FONT_XS),
+                            if active {
+                                tokens.accent_primary_hover
+                            } else {
+                                tokens.fg_primary
+                            },
+                        );
+                        if row_resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if row_resp.clicked() {
+                            state.loop_mode = *mode;
+                            close = true;
                         }
                     }
                 });
-            if let Some(i) = clicked {
-                state.play_index(ctx, i);
-            }
-        }
-    });
+        });
+    let outside_click = ctx.input(|i| i.pointer.any_pressed())
+        && ctx
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| !resp.response.rect.contains(p) && !trigger_rect.contains(p));
+    if close || outside_click {
+        state.ui.mini_loop_menu_open = false;
+    }
 }

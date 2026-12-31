@@ -5,8 +5,8 @@
 
 use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect};
 use crate::components::widgets::{
-    ButtonTone, menu_item_row, menu_separator, paint_candy_checkbox_in, paint_kbd_badge_right,
-    pill_group, primary_button, secondary_button,
+    ButtonTone, menu_item_row, menu_item_row_ex, menu_separator, paint_candy_checkbox_in,
+    pill_group, secondary_button,
 };
 use crate::state::{ContextMenuKind, PlayerState, PlaylistEntry, PlaylistTab};
 use crate::theme::tokens::{
@@ -67,7 +67,7 @@ pub fn render_playlist_drawer(
                     ui.set_width(inner_w);
                     ui.set_min_height(inner_h);
                     ui.set_max_height(inner_h);
-                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.spacing_mut().item_spacing.y = 10.0;
 
                     loop_btn_rect = render_drawer_header(state, ui, ctx, tokens);
 
@@ -88,7 +88,13 @@ pub fn render_playlist_drawer(
                 });
         });
 
-    // Floating LoopMode / Sort / More sub-popovers anchored cleanly near the drawer top-right.
+    // Floating LoopMode / Sort / More sub-popovers anchored cleanly near drawer top-right
+    // (`pop_top` shifts down when search bar is open, 1:1 with GPUI drawer.rs:834, 952!).
+    let pop_top = if state.ui.playlist_search_open && !state.playlist.is_empty() {
+        top_y + 120.0
+    } else {
+        top_y + 82.0
+    };
     if state.show_playlist && state.ui.playlist_loop_menu_open {
         render_loop_mode_popover(
             state,
@@ -102,7 +108,7 @@ pub fn render_playlist_drawer(
         render_sort_popover(
             state,
             ctx,
-            Pos2::new(drawer_pos.x + drawer_w - 50.0, top_y + 82.0),
+            Pos2::new(drawer_pos.x + drawer_w - 50.0, pop_top),
             sort_btn_rect,
             tokens,
         );
@@ -111,7 +117,7 @@ pub fn render_playlist_drawer(
         render_more_popover(
             state,
             ctx,
-            Pos2::new(drawer_pos.x + drawer_w - 14.0, top_y + 82.0),
+            Pos2::new(drawer_pos.x + drawer_w - 14.0, pop_top),
             more_btn_rect,
             tokens,
         );
@@ -121,7 +127,7 @@ pub fn render_playlist_drawer(
 fn render_drawer_header(
     state: &mut PlayerState,
     ui: &mut egui::Ui,
-    _ctx: &egui::Context,
+    ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) -> Rect {
     let has_chapters = !state.telemetry.chapters.is_empty();
@@ -130,7 +136,12 @@ fn render_drawer_header(
     }
 
     let mut loop_btn_rect = Rect::NOTHING;
+    let mut tip: Option<(Rect, String)> = None;
     let w = ui.available_width();
+    let tab_queue = state.i18n.tr("playlist_queue_tab").to_string();
+    let tab_recent = state.i18n.tr("recent").to_string();
+    let tab_chap = state.i18n.tr("chapters").to_string();
+
     ui.allocate_ui_with_layout(
         Vec2::new(w, 30.0),
         Layout::left_to_right(Align::Center),
@@ -142,7 +153,12 @@ fn render_drawer_header(
                     PlaylistTab::Recent => 1,
                     PlaylistTab::Chapters => 2,
                 };
-                if let Some(idx) = pill_group(ui, &["列表", "最近", "章节"], Some(active), tokens) {
+                if let Some(idx) = pill_group(
+                    ui,
+                    &[tab_queue.as_str(), tab_recent.as_str(), tab_chap.as_str()],
+                    Some(active),
+                    tokens,
+                ) {
                     state.playlist_tab = match idx {
                         0 => PlaylistTab::Current,
                         1 => PlaylistTab::Recent,
@@ -154,7 +170,9 @@ fn render_drawer_header(
                 }
             } else {
                 let active = usize::from(state.playlist_tab == PlaylistTab::Recent);
-                if let Some(idx) = pill_group(ui, &["列表", "最近"], Some(active), tokens) {
+                if let Some(idx) =
+                    pill_group(ui, &[tab_queue.as_str(), tab_recent.as_str()], Some(active), tokens)
+                {
                     state.playlist_tab = if idx == 0 {
                         PlaylistTab::Current
                     } else {
@@ -164,69 +182,106 @@ fn render_drawer_header(
                 }
             }
 
+            let is_queue = state.playlist_tab == PlaylistTab::Current;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if icon_button(ui, &mut state.icons, IconKind::Close, 26.0, 12.5, tokens, false, false).clicked() {
+                let close_r =
+                    icon_button(ui, &mut state.icons, IconKind::Close, 26.0, 12.5, tokens, false, false);
+                if close_r.hovered() {
+                    tip = Some((close_r.rect, state.i18n.tr("pl_tip_close").to_string()));
+                }
+                if close_r.clicked() {
                     state.show_playlist = false;
                 }
-                let loop_icon = match state.loop_mode {
-                    LoopMode::LoopSingle => IconKind::RepeatOne,
-                    LoopMode::Shuffle => IconKind::Shuffle,
-                    _ => IconKind::Repeat,
-                };
-                let loop_r = icon_button(
-                    ui,
-                    &mut state.icons,
-                    loop_icon,
-                    26.0,
-                    13.0,
-                    tokens,
-                    state.ui.playlist_loop_menu_open || state.loop_mode != LoopMode::LoopPlaylist,
-                    false,
-                );
-                loop_btn_rect = loop_r.rect;
-                if loop_r.clicked() {
-                    state.ui.playlist_loop_menu_open = !state.ui.playlist_loop_menu_open;
-                    state.ui.playlist_sort_menu_open = false;
-                    state.ui.playlist_more_menu_open = false;
-                }
-                let view_icon = if state.settings.general.playlist_thumbnail_view {
-                    IconKind::ViewThumb
-                } else {
-                    IconKind::ViewCompact
-                };
-                if icon_button(ui, &mut state.icons, view_icon, 26.0, 13.0, tokens, false, false).clicked() {
-                    state.settings.general.playlist_thumbnail_view =
-                        !state.settings.general.playlist_thumbnail_view;
-                    state.save_settings();
-                }
-                if !state.playlist.is_empty()
-                    && state.playlist_tab == PlaylistTab::Current
-                    && icon_button(
+
+                // Loop Mode & View Toggle ONLY on Queue tab (1:1 GPUI drawer.rs:1059, 1097!)
+                if is_queue {
+                    let loop_icon = match state.loop_mode {
+                        LoopMode::Sequential => IconKind::ListOrdered,
+                        LoopMode::LoopPlaylist => IconKind::Repeat,
+                        LoopMode::LoopSingle => IconKind::RepeatOne,
+                        LoopMode::Shuffle => IconKind::Shuffle,
+                        LoopMode::PauseAfterCurrent => IconKind::PauseCircle,
+                    };
+                    let loop_r = icon_button(
                         ui,
                         &mut state.icons,
-                        IconKind::Search,
+                        loop_icon,
                         26.0,
                         13.0,
                         tokens,
-                        state.ui.playlist_search_open,
+                        state.ui.playlist_loop_menu_open
+                            || state.loop_mode != LoopMode::Sequential,
                         false,
-                    )
-                    .clicked()
-                {
-                    state.ui.playlist_search_open = !state.ui.playlist_search_open;
-                    if !state.ui.playlist_search_open {
-                        state.playlist_filter.clear();
+                    );
+                    loop_btn_rect = loop_r.rect;
+                    if loop_r.hovered() {
+                        let mode_lbl = match state.loop_mode {
+                            LoopMode::Sequential => state.i18n.tr("loop_sequential"),
+                            LoopMode::LoopPlaylist => state.i18n.tr("loop_playlist"),
+                            LoopMode::LoopSingle => state.i18n.tr("loop_single"),
+                            LoopMode::Shuffle => state.i18n.tr("loop_shuffle"),
+                            LoopMode::PauseAfterCurrent => state.i18n.tr("loop_pause_after"),
+                        };
+                        tip = Some((loop_r.rect, mode_lbl.to_string()));
+                    }
+                    if loop_r.clicked() {
+                        state.ui.playlist_loop_menu_open = !state.ui.playlist_loop_menu_open;
+                        state.ui.playlist_sort_menu_open = false;
+                        state.ui.playlist_more_menu_open = false;
+                    }
+
+                    let thumb_on = state.settings.general.playlist_thumbnail_view;
+                    let view_icon = if thumb_on {
+                        IconKind::ViewThumb
+                    } else {
+                        IconKind::ViewCompact
+                    };
+                    let view_r =
+                        icon_button(ui, &mut state.icons, view_icon, 26.0, 13.0, tokens, thumb_on, false);
+                    if view_r.hovered() {
+                        let k = if thumb_on { "pl_tip_compact" } else { "pl_tip_thumbs" };
+                        tip = Some((view_r.rect, state.i18n.tr(k).to_string()));
+                    }
+                    if view_r.clicked() {
+                        state.settings.general.playlist_thumbnail_view = !thumb_on;
+                        state.save_settings();
+                    }
+
+                    if !state.playlist.is_empty() {
+                        let sr = icon_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::Search,
+                            26.0,
+                            13.0,
+                            tokens,
+                            state.ui.playlist_search_open,
+                            false,
+                        );
+                        if sr.hovered() {
+                            tip = Some((sr.rect, state.i18n.tr("pl_tip_search").to_string()));
+                        }
+                        if sr.clicked() {
+                            state.ui.playlist_search_open = !state.ui.playlist_search_open;
+                            if !state.ui.playlist_search_open {
+                                state.playlist_filter.clear();
+                            }
+                        }
                     }
                 }
             });
         },
     );
+    if let Some((anchor, lbl)) = tip {
+        crate::components::widgets::show_tooltip_pill(ctx, anchor, &lbl, None, tokens);
+    }
     loop_btn_rect
 }
 
 fn render_drawer_search_bar(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let w = ui.available_width();
+    let placeholder = state.i18n.tr("pl_search_placeholder").to_string();
     Frame::new()
         .fill(tokens.control_fill)
         .stroke(Stroke::new(
@@ -240,7 +295,9 @@ fn render_drawer_search_bar(state: &mut PlayerState, ui: &mut egui::Ui, tokens: 
         .corner_radius(CornerRadius::same(RADIUS_SM))
         .inner_margin(Margin::symmetric(9, 4))
         .show(ui, |ui| {
-            ui.set_width((w - 18.0).max(60.0));
+            let inner_w = (w - 18.0).max(60.0);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.set_min_height(22.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -249,13 +306,18 @@ fn render_drawer_search_bar(state: &mut PlayerState, ui: &mut egui::Ui, tokens: 
                 ui.add(
                     egui::TextEdit::singleline(&mut state.playlist_filter)
                         .frame(Frame::NONE)
-                        .hint_text("筛选播放列表…")
-                        .desired_width((ui.available_width() - 24.0).max(40.0)),
+                        .hint_text(&placeholder)
+                        .desired_width((inner_w - 46.0).max(40.0)),
                 );
-                if !state.playlist_filter.is_empty()
-                    && icon_button(ui, &mut state.icons, IconKind::Close, 20.0, 10.0, tokens, false, false).clicked()
+                // Always visible Close button: clears query if non-empty, else collapses search bar (1:1 GPUI!)
+                if icon_button(ui, &mut state.icons, IconKind::Close, 20.0, 10.0, tokens, false, false)
+                    .clicked()
                 {
-                    state.playlist_filter.clear();
+                    if !state.playlist_filter.is_empty() {
+                        state.playlist_filter.clear();
+                    } else {
+                        state.ui.playlist_search_open = false;
+                    }
                 }
             });
         });
@@ -269,17 +331,17 @@ fn render_drawer_toolbar(
 ) -> (Rect, Rect) {
     let w = ui.available_width();
     if state.ui.playlist_select_mode {
-        // GPUI Batch Multi-Select Bar (`全选 / ↑ / ↓ / 移除(n) / 完成`)
+        // Exact GPUI Batch Multi-Select Bar (`全选/取消全选 | ↑ ↓ ... 移除(n) | 完成`)
+        let sel_count = state.ui.playlist_selected.len();
+        let all_sel = !state.playlist.is_empty() && sel_count == state.playlist.len();
         ui.allocate_ui_with_layout(
             Vec2::new(w, 28.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let all_sel = !state.playlist.is_empty()
-                    && state.ui.playlist_selected.len() == state.playlist.len();
                 if secondary_button(
                     ui,
-                    if all_sel { "取消" } else { "全选" },
+                    if all_sel { "取消全选" } else { "全选" },
                     ButtonTone::Normal,
                     false,
                     tokens,
@@ -292,22 +354,59 @@ fn render_drawer_toolbar(
                         state.ui.playlist_selected = (0..state.playlist.len()).collect();
                     }
                 }
-                let sel_count = state.ui.playlist_selected.len();
-                if secondary_button(
+                if icon_button(
                     ui,
-                    &format!("移除({sel_count})"),
-                    ButtonTone::Danger,
-                    sel_count == 0,
+                    &mut state.icons,
+                    IconKind::ChevronUp,
+                    26.0,
+                    12.5,
                     tokens,
+                    false,
+                    sel_count == 0,
                 )
                 .clicked()
                 {
-                    state.remove_selected_playlist_items();
+                    state.move_selected_playlist_items(-1);
+                }
+                if icon_button(
+                    ui,
+                    &mut state.icons,
+                    IconKind::ChevronDown,
+                    26.0,
+                    12.5,
+                    tokens,
+                    false,
+                    sel_count == 0,
+                )
+                .clicked()
+                {
+                    state.move_selected_playlist_items(1);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary_button(ui, "完成", false, tokens).clicked() {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if secondary_button(ui, "完成", ButtonTone::Normal, false, tokens).clicked() {
                         state.ui.playlist_select_mode = false;
                         state.ui.playlist_selected.clear();
+                    }
+                    let rm_lbl = if sel_count == 0 {
+                        "移除".to_string()
+                    } else {
+                        format!("移除 ({sel_count})")
+                    };
+                    if secondary_button(
+                        ui,
+                        &rm_lbl,
+                        if sel_count > 0 {
+                            ButtonTone::Amber
+                        } else {
+                            ButtonTone::Normal
+                        },
+                        sel_count == 0,
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        state.remove_selected_playlist_items();
                     }
                 });
             },
@@ -400,6 +499,7 @@ fn render_current_queue(
 
     let query = state.playlist_filter.trim().to_ascii_lowercase();
     let media_filter = state.ui.playlist_media_filter;
+    let watch_filter = state.ui.playlist_watch_filter;
     let filtered: Vec<(usize, PlaylistEntry)> = state
         .playlist
         .iter()
@@ -407,6 +507,11 @@ fn render_current_queue(
         .filter(|(_, e)| match media_filter {
             1 => !e.is_audio,
             2 => e.is_audio,
+            _ => true,
+        })
+        .filter(|(_, e)| match watch_filter {
+            1 => !state.is_playlist_entry_watched(e),
+            2 => state.is_playlist_entry_watched(e),
             _ => true,
         })
         .filter(|(_, e)| {
@@ -418,77 +523,92 @@ fn render_current_queue(
         .collect();
 
     if filtered.is_empty() {
+        let no_match = state.i18n.tr("playlist_no_match").to_string();
+        let reset_lbl = state.i18n.tr("playlist_reset_filter").to_string();
         ui.vertical_centered(|ui| {
             ui.add_space(48.0);
             ui.label(
-                egui::RichText::new("没有匹配的媒体项")
+                egui::RichText::new(&no_match)
                     .size(FONT_MD)
                     .color(tokens.fg_muted),
             );
+            ui.add_space(10.0);
+            if secondary_button(ui, &reset_lbl, ButtonTone::Normal, false, tokens).clicked() {
+                state.playlist_filter.clear();
+                state.ui.playlist_media_filter = 0;
+                state.ui.playlist_watch_filter = 0;
+            }
         });
         return;
     }
 
     let thumb_mode = state.settings.general.playlist_thumbnail_view;
+    let all_audio = media_filter == 2 || filtered.iter().all(|(_, e)| e.is_audio);
     let row_h = if thumb_mode { 59.0 } else { 38.0 };
     let mut play_idx: Option<usize> = None;
     let mut toggle_sel: Option<usize> = None;
     let mut open_ctx_menu: Option<(Pos2, usize)> = None;
 
-    ScrollArea::vertical()
-        .id_salt("candy_playlist_queue_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, row_h, filtered.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for row_i in range {
-                let (orig_idx, entry) = &filtered[row_i];
-                let is_active = state.current_index == Some(*orig_idx);
-                let is_checked = state.ui.playlist_selected.contains(orig_idx);
-                let w = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
+    // CRITICAL: set `item_spacing.y = 4.0` BEFORE `ScrollArea::show_rows` so `show_rows`
+    // computes total scroll height & viewport spacers with the exact same `4.0` row stride!
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ScrollArea::vertical()
+            .id_salt("candy_playlist_queue_scroll")
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, filtered.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for row_i in range {
+                    let (orig_idx, entry) = &filtered[row_i];
+                    let is_active = state.current_index == Some(*orig_idx);
+                    let is_checked = state.ui.playlist_selected.contains(orig_idx);
+                    let w = ui.available_width();
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
 
-                let bg = if is_active {
-                    tokens.selected_row_bg
-                } else if resp.hovered() {
-                    tokens.control_fill
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let radius = if thumb_mode { 10 } else { 8 };
-                if bg != Color32::TRANSPARENT {
-                    ui.painter().rect_filled(rect, CornerRadius::same(radius), bg);
-                }
-                if is_active {
-                    ui.painter().rect_stroke(
-                        rect,
-                        CornerRadius::same(radius),
-                        Stroke::new(1.0, tokens.selected_row_border),
-                        StrokeKind::Inside,
-                    );
-                }
+                    let bg = if is_active {
+                        tokens.selected_row_bg
+                    } else if resp.is_pointer_button_down_on() {
+                        tokens.row_pressed
+                    } else if resp.hovered() {
+                        tokens.control_fill
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let radius = if thumb_mode { 10 } else { 8 };
+                    if bg != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(rect, CornerRadius::same(radius), bg);
+                    }
+                    if is_active {
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(radius),
+                            Stroke::new(1.0, tokens.selected_row_border),
+                            StrokeKind::Inside,
+                        );
+                    }
 
-                let mut x = rect.left() + if thumb_mode { 6.0 } else { 10.0 };
-                if state.ui.playlist_select_mode {
-                    let cb_rect = Rect::from_center_size(
-                        Pos2::new(x + 8.0, rect.center().y),
-                        Vec2::splat(15.0),
-                    );
-                    paint_candy_checkbox_in(ui, &mut state.icons, cb_rect, is_checked, tokens);
-                    x += 22.0;
-                }
+                    let mut x = rect.left() + if thumb_mode { 6.0 } else { 10.0 };
+                    if state.ui.playlist_select_mode {
+                        let cb_rect = Rect::from_center_size(
+                            Pos2::new(x + 8.0, rect.center().y),
+                            Vec2::splat(15.0),
+                        );
+                        paint_candy_checkbox_in(ui, &mut state.icons, cb_rect, is_checked, tokens);
+                        x += 22.0;
+                    }
 
-                if thumb_mode {
-                    // GPUI Thumb Row (`59px`): `80×45` video / `46×46` audio cover tile + title `12px` + sub `11px`
-                    let (tw, th) = if entry.is_audio { (46.0, 46.0) } else { (80.0, 45.0) };
-                    let thumb_rect = Rect::from_min_size(
-                        Pos2::new(x, rect.center().y - th * 0.5),
-                        Vec2::new(tw, th),
-                    );
-                    ui.painter()
-                        .rect_filled(thumb_rect, CornerRadius::same(7), tokens.l0_stage);
-                    ui.painter().rect_stroke(
-                        thumb_rect,
-                        CornerRadius::same(7),
+                    if thumb_mode {
+                        // GPUI Thumb Row (`59px`): uniform `80×45` in mixed lists, `46×46` in pure-audio lists!
+                        let (tw, th) = if all_audio { (46.0, 46.0) } else { (80.0, 45.0) };
+                        let thumb_rect = Rect::from_min_size(
+                            Pos2::new(x, rect.center().y - th * 0.5),
+                            Vec2::new(tw, th),
+                        );
+                        ui.painter()
+                            .rect_filled(thumb_rect, CornerRadius::same(7), tokens.l0_stage);
+                        ui.painter().rect_stroke(
+                            thumb_rect,
+                            CornerRadius::same(7),
                         Stroke::new(1.0, tokens.border_subtle),
                         StrokeKind::Inside,
                     );
@@ -632,22 +752,23 @@ fn render_current_queue(
                     }
                 }
 
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if resp.secondary_clicked()
-                    && let Some(ptr) = resp.interact_pointer_pos()
-                {
-                    open_ctx_menu = Some((ptr, *orig_idx));
-                } else if resp.clicked() {
-                    if state.ui.playlist_select_mode {
-                        toggle_sel = Some(*orig_idx);
-                    } else {
-                        play_idx = Some(*orig_idx);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.secondary_clicked()
+                        && let Some(ptr) = resp.interact_pointer_pos()
+                    {
+                        open_ctx_menu = Some((ptr, *orig_idx));
+                    } else if resp.clicked() {
+                        if state.ui.playlist_select_mode {
+                            toggle_sel = Some(*orig_idx);
+                        } else {
+                            play_idx = Some(*orig_idx);
+                        }
                     }
                 }
-            }
-        });
+            });
+    });
 
     if let Some(idx) = play_idx {
         state.play_index(ctx, idx);
@@ -662,139 +783,195 @@ fn render_current_queue(
     }
 }
 
-/// Exact GPUI Playlist Empty State (`54×54` icon box + `14px` title + `11.5px` hint + 2×`36px` CTAs + `pill_track` source rows).
+/// Exact GPUI Playlist Empty State (`54×54` icon box + `14px` title + `11.5px` hint + 2×`36px` icon CTAs + `pill_track` source rows).
 fn render_gpui_playlist_empty_state(
     state: &mut PlayerState,
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
-    let w = ui.available_width();
-    let avail_h = ui.available_height();
-    let top_pad = ((avail_h - 268.0) * 0.42).max(18.0);
-    ui.add_space(top_pad);
+    let empty_msg = state.i18n.tr("playlist_empty_msg").to_string();
+    let empty_hint = state.i18n.tr("playlist_empty_hint").to_string();
+    let add_files_lbl = state.i18n.tr("playlist_add_files").to_string();
+    let add_folder_lbl = state.i18n.tr("playlist_add_folder").to_string();
+    let open_url_lbl = state.i18n.tr("open_url_nas").to_string();
+    let import_list_lbl = state.i18n.tr("playlist_import_list").to_string();
 
-    ui.vertical_centered(|ui| {
-        let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
-        ui.painter()
-            .rect_filled(icon_box, CornerRadius::same(16), tokens.pill_track);
-        ui.painter().rect_stroke(
-            icon_box,
-            CornerRadius::same(16),
-            Stroke::new(1.0, tokens.border_subtle),
-            StrokeKind::Inside,
-        );
-        paint_icon_in_rect(
-            ui,
-            &mut state.icons,
-            IconKind::Playlist,
-            icon_box,
-            22.0,
-            tokens.accent_primary,
-        );
-        ui.add_space(12.0);
-        ui.label(
-            egui::RichText::new("播放列表为空")
-                .size(FONT_LG)
-                .strong()
-                .color(tokens.fg_primary),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("拖放视频、音频或文件夹到窗口，或从下方添加")
-                .size(11.5)
-                .color(tokens.fg_muted),
-        );
-    });
-
-    ui.add_space(16.0);
-    // Two equal `h: 36px, r: 10` CTA buttons (`+ 添加文件` primary + `添加文件夹` secondary)
     let mut act: Option<u8> = None;
-    ui.allocate_ui_with_layout(
-        Vec2::new(w, 36.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            let half = ((w - 8.0) * 0.5).floor();
-            let (r1, resp1) = ui.allocate_exact_size(Vec2::new(half, 36.0), Sense::click());
-            ui.painter().rect_filled(
-                r1,
-                CornerRadius::same(10),
-                if resp1.hovered() {
-                    tokens.accent_primary_hover
-                } else {
-                    tokens.accent_primary
-                },
-            );
-            ui.painter().text(
-                r1.center(),
-                Align2::CENTER_CENTER,
-                "+ 添加文件",
-                FontId::proportional(FONT_SM),
-                tokens.fg_inverse,
-            );
-            if resp1.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp1.clicked() {
-                act = Some(1);
-            }
 
-            ui.add_space(8.0);
-            let (r2, resp2) = ui.allocate_exact_size(Vec2::new(half, 36.0), Sense::click());
-            ui.painter().rect_filled(
-                r2,
-                CornerRadius::same(10),
-                if resp2.hovered() {
-                    tokens.control_hover
-                } else {
-                    tokens.control_fill
-                },
-            );
-            ui.painter().rect_stroke(
-                r2,
-                CornerRadius::same(10),
-                Stroke::new(1.0, tokens.border_control),
-                StrokeKind::Inside,
-            );
-            ui.painter().text(
-                r2.center(),
-                Align2::CENTER_CENTER,
-                "添加文件夹",
-                FontId::proportional(FONT_SM),
-                tokens.fg_primary,
-            );
-            if resp2.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp2.clicked() {
-                act = Some(2);
-            }
-        },
-    );
-
-    ui.add_space(10.0);
-    // `pill_track` source card (`p: 4, r: 11`) with `h: 32px` source rows + optical-centered `kbd_badge`
-    Frame::new()
-        .fill(tokens.pill_track)
-        .stroke(Stroke::new(1.0, tokens.border_subtle))
-        .corner_radius(CornerRadius::same(11))
-        .inner_margin(Margin::same(4))
+    ScrollArea::vertical()
+        .id_salt("candy_playlist_empty_scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_width((w - 8.0).max(60.0));
-            ui.spacing_mut().item_spacing.y = 2.0;
-            if empty_source_row(ui, &mut state.icons, IconKind::TabLink, "打开网络地址 / NAS", "Ctrl+U", tokens).clicked() {
-                act = Some(3);
-            }
-            if empty_source_row(ui, &mut state.icons, IconKind::LyricsNote, "体验音频 / 歌词演示", "Demo", tokens).clicked() {
-                act = Some(4);
-            }
+            let w = ui.available_width();
+            let avail_h = ui.available_height();
+            let top_pad = ((avail_h - 268.0) * 0.42).max(16.0);
+            ui.add_space(top_pad);
+
+            ui.vertical_centered(|ui| {
+                let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(icon_box, CornerRadius::same(16), tokens.pill_track);
+                ui.painter().rect_stroke(
+                    icon_box,
+                    CornerRadius::same(16),
+                    Stroke::new(1.0, tokens.border_subtle),
+                    StrokeKind::Inside,
+                );
+                paint_icon_in_rect(
+                    ui,
+                    &mut state.icons,
+                    IconKind::Playlist,
+                    icon_box,
+                    22.0,
+                    tokens.accent_primary,
+                );
+                ui.add_space(12.0);
+                ui.label(
+                    egui::RichText::new(&empty_msg)
+                        .size(FONT_LG)
+                        .strong()
+                        .color(tokens.fg_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(&empty_hint)
+                        .size(11.5)
+                        .color(tokens.fg_muted),
+                );
+            });
+
+            ui.add_space(16.0);
+            // Two equal `h: 36px, r: 10` CTA buttons with exact `8px` gap (no double-spacing overflow!)
+            ui.allocate_ui_with_layout(
+                Vec2::new(w, 36.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let half = ((w - 8.0) * 0.5).floor().max(64.0);
+
+                    // Primary: [+ 添加文件]
+                    let (r1, resp1) = ui.allocate_exact_size(Vec2::new(half, 36.0), Sense::click());
+                    let bg1 = if resp1.is_pointer_button_down_on() {
+                        tokens.accent_primary.gamma_multiply(0.86)
+                    } else if resp1.hovered() {
+                        tokens.accent_primary_hover
+                    } else {
+                        tokens.accent_primary
+                    };
+                    ui.painter().rect_filled(r1, CornerRadius::same(10), bg1);
+                    let g1 = ui.painter().layout_no_wrap(
+                        add_files_lbl.clone(),
+                        FontId::proportional(FONT_SM),
+                        tokens.fg_inverse,
+                    );
+                    let total_w1 = 14.0 + 5.0 + g1.size().x;
+                    let sx1 = (r1.center().x - total_w1 * 0.5).max(r1.left() + 8.0);
+                    let ir1 = Rect::from_center_size(
+                        Pos2::new(sx1 + 7.0, r1.center().y),
+                        Vec2::splat(14.0),
+                    );
+                    paint_icon_in_rect(ui, &mut state.icons, IconKind::Plus, ir1, 13.0, tokens.fg_inverse);
+                    ui.painter().with_clip_rect(r1.shrink(4.0)).text(
+                        Pos2::new(sx1 + 19.0, r1.center().y),
+                        Align2::LEFT_CENTER,
+                        &add_files_lbl,
+                        FontId::proportional(FONT_SM),
+                        tokens.fg_inverse,
+                    );
+                    if resp1.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp1.clicked() {
+                        act = Some(1);
+                    }
+
+                    // Secondary: [📁 添加文件夹]
+                    let (r2, resp2) = ui.allocate_exact_size(Vec2::new(half, 36.0), Sense::click());
+                    let bg2 = if resp2.is_pointer_button_down_on() {
+                        tokens.row_pressed
+                    } else if resp2.hovered() {
+                        tokens.control_hover
+                    } else {
+                        tokens.control_fill
+                    };
+                    ui.painter().rect_filled(r2, CornerRadius::same(10), bg2);
+                    ui.painter().rect_stroke(
+                        r2,
+                        CornerRadius::same(10),
+                        Stroke::new(1.0, tokens.border_control),
+                        StrokeKind::Inside,
+                    );
+                    let g2 = ui.painter().layout_no_wrap(
+                        add_folder_lbl.clone(),
+                        FontId::proportional(FONT_SM),
+                        tokens.fg_primary,
+                    );
+                    let total_w2 = 14.0 + 5.0 + g2.size().x;
+                    let sx2 = (r2.center().x - total_w2 * 0.5).max(r2.left() + 8.0);
+                    let ir2 = Rect::from_center_size(
+                        Pos2::new(sx2 + 7.0, r2.center().y),
+                        Vec2::splat(14.0),
+                    );
+                    paint_icon_in_rect(ui, &mut state.icons, IconKind::Folder, ir2, 13.0, tokens.fg_icon);
+                    ui.painter().with_clip_rect(r2.shrink(4.0)).text(
+                        Pos2::new(sx2 + 19.0, r2.center().y),
+                        Align2::LEFT_CENTER,
+                        &add_folder_lbl,
+                        FontId::proportional(FONT_SM),
+                        tokens.fg_primary,
+                    );
+                    if resp2.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp2.clicked() {
+                        act = Some(2);
+                    }
+                },
+            );
+
+            ui.add_space(10.0);
+            // GPUI `pill_track` source card (`p: 4, r: 11`) with `h: 32px` source rows + bare `10.5px` muted hint
+            Frame::new()
+                .fill(tokens.pill_track)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::same(4))
+                .show(ui, |ui| {
+                    ui.set_width((w - 8.0).max(60.0));
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if empty_source_row(
+                        ui,
+                        &mut state.icons,
+                        IconKind::TabLink,
+                        &open_url_lbl,
+                        "Ctrl+U",
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        act = Some(3);
+                    }
+                    if empty_source_row(
+                        ui,
+                        &mut state.icons,
+                        IconKind::ListOrdered,
+                        &import_list_lbl,
+                        ".m3u8",
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        act = Some(4);
+                    }
+                });
         });
 
     match act {
         Some(1) => state.open_files_dialog(ctx),
         Some(2) => state.open_folder_dialog(ctx),
         Some(3) => state.show_open_url = true,
-        Some(4) => state.load_demo_showcase(ctx),
+        Some(4) => state.import_m3u8_dialog(ctx),
         _ => {}
     }
 }
@@ -804,20 +981,41 @@ fn empty_source_row(
     atlas: &mut crate::components::icons::IconAtlas,
     icon: IconKind,
     label: &str,
-    badge: &str,
+    hint: &str,
     tokens: &ThemeTokens,
 ) -> egui::Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
-    if resp.hovered() {
+    if resp.is_pointer_button_down_on() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(8), tokens.row_pressed);
+    } else if resp.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(8), tokens.control_fill);
+    }
+    if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let ir = Rect::from_center_size(Pos2::new(rect.left() + 16.0, rect.center().y), Vec2::splat(16.0));
     paint_icon_in_rect(ui, atlas, icon, ir, 13.5, tokens.fg_icon);
-    let _ = paint_kbd_badge_right(ui, rect, 8.0, badge, tokens);
+    let hint_g = ui.painter().layout_no_wrap(
+        hint.to_owned(),
+        FontId::monospace(10.5),
+        tokens.fg_muted,
+    );
+    let right_lim = rect.right() - 10.0 - hint_g.size().x - 8.0;
     ui.painter().text(
+        Pos2::new(rect.right() - 10.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        hint,
+        FontId::monospace(10.5),
+        tokens.fg_muted,
+    );
+    let clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 32.0, rect.top()),
+        Pos2::new(right_lim.max(rect.left() + 48.0), rect.bottom()),
+    );
+    ui.painter().with_clip_rect(clip).text(
         Pos2::new(rect.left() + 32.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
@@ -856,6 +1054,9 @@ fn render_chapters_tab(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
                         Stroke::new(1.0, tokens.selected_row_border),
                         StrokeKind::Inside,
                     );
+                } else if resp.is_pointer_button_down_on() {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(8), tokens.row_pressed);
                 } else if resp.hovered() {
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(8), tokens.control_fill);
@@ -913,7 +1114,7 @@ fn render_recent_tab(
             );
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("播放过的文件会自动保存在本地历史中")
+                egui::RichText::new("播放过的文件会自动按日期归档")
                     .size(FONT_SM)
                     .color(tokens.fg_muted),
             );
@@ -959,9 +1160,14 @@ fn render_recent_tab(
 
                 let w = ui.available_width();
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
-                if resp.hovered() {
+                if resp.is_pointer_button_down_on() {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(8), tokens.row_pressed);
+                } else if resp.hovered() {
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(8), tokens.control_fill);
+                }
+                if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let tc = format_timecode(item.duration_sec * f64::from(item.progress_ratio), false);
@@ -1013,12 +1219,33 @@ fn render_loop_mode_popover(
     trigger_rect: Rect,
     tokens: &ThemeTokens,
 ) {
-    let modes = [
-        (LoopMode::LoopPlaylist, "列表循环"),
-        (LoopMode::LoopSingle, "单曲循环"),
-        (LoopMode::Shuffle, "随机播放"),
-        (LoopMode::Sequential, "顺序播放"),
-        (LoopMode::PauseAfterCurrent, "播完当前暂停"),
+    // Exact GPUI order & leading icons: Sequential -> LoopPlaylist -> LoopSingle -> Shuffle -> PauseAfterCurrent
+    let modes: [(LoopMode, IconKind, String); 5] = [
+        (
+            LoopMode::Sequential,
+            IconKind::ListOrdered,
+            state.i18n.tr("loop_sequential").to_string(),
+        ),
+        (
+            LoopMode::LoopPlaylist,
+            IconKind::Repeat,
+            state.i18n.tr("loop_playlist").to_string(),
+        ),
+        (
+            LoopMode::LoopSingle,
+            IconKind::RepeatOne,
+            state.i18n.tr("loop_single").to_string(),
+        ),
+        (
+            LoopMode::Shuffle,
+            IconKind::Shuffle,
+            state.i18n.tr("loop_shuffle").to_string(),
+        ),
+        (
+            LoopMode::PauseAfterCurrent,
+            IconKind::PauseCircle,
+            state.i18n.tr("loop_pause_after").to_string(),
+        ),
     ];
     let mut close = false;
     let resp = Area::new(Id::unique("candy_pl_loop_menu"))
@@ -1040,20 +1267,40 @@ fn render_loop_mode_popover(
                     color: Color32::from_black_alpha(140),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(182.0);
+                    ui.set_width(188.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for (mode, label) in modes {
-                        let active = state.loop_mode == mode;
-                        let (r, row_resp) = ui.allocate_exact_size(Vec2::new(182.0, 30.0), Sense::click());
+                    for (mode, icon, label) in &modes {
+                        let active = state.loop_mode == *mode;
+                        let (r, row_resp) =
+                            ui.allocate_exact_size(Vec2::new(188.0, 30.0), Sense::click());
                         if active {
                             ui.painter()
                                 .rect_filled(r, CornerRadius::same(7), tokens.selected_row_bg);
+                        } else if row_resp.is_pointer_button_down_on() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(7), tokens.row_pressed);
                         } else if row_resp.hovered() {
                             ui.painter()
-                                .rect_filled(r, CornerRadius::same(7), tokens.control_fill);
+                                .rect_filled(r, CornerRadius::same(7), tokens.control_hover);
                         }
+                        let ir = Rect::from_center_size(
+                            Pos2::new(r.left() + 15.0, r.center().y),
+                            Vec2::splat(16.0),
+                        );
+                        paint_icon_in_rect(
+                            ui,
+                            &mut state.icons,
+                            *icon,
+                            ir,
+                            13.5,
+                            if active {
+                                tokens.accent_primary
+                            } else {
+                                tokens.fg_icon
+                            },
+                        );
                         ui.painter().text(
-                            Pos2::new(r.left() + 10.0, r.center().y),
+                            Pos2::new(r.left() + 30.0, r.center().y),
                             Align2::LEFT_CENTER,
                             label,
                             FontId::proportional(FONT_SM),
@@ -1068,14 +1315,22 @@ fn render_loop_mode_popover(
                                 Pos2::new(r.right() - 14.0, r.center().y),
                                 Vec2::splat(16.0),
                             );
-                            paint_icon_in_rect(ui, &mut state.icons, IconKind::Check, ck, 12.0, tokens.accent_primary);
+                            paint_icon_in_rect(
+                                ui,
+                                &mut state.icons,
+                                IconKind::Check,
+                                ck,
+                                12.0,
+                                tokens.accent_primary,
+                            );
                         }
                         if row_resp.hovered() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if row_resp.clicked() {
-                            state.loop_mode = mode;
-                            state.show_toast(format!("循环模式: {label}"));
+                            state.loop_mode = *mode;
+                            let msg = state.i18n.tr_fmt("hud_loop_mode_fmt", &[("mode", label)]);
+                            state.show_toast(msg);
                             close = true;
                         }
                     }
@@ -1097,7 +1352,19 @@ fn render_sort_popover(
     trigger_rect: Rect,
     tokens: &ThemeTokens,
 ) {
-    let modes = ["自然排序 (默认)", "按名称 A→Z", "按名称 Z→A"];
+    let sort_hdr = state.i18n.tr("pl_sort_by").to_string();
+    let watch_hdr = state.i18n.tr("pl_watch_state").to_string();
+    let sort_modes = [
+        state.i18n.tr("pl_sort_name_asc").to_string(),
+        state.i18n.tr("pl_sort_name_desc").to_string(),
+        state.i18n.tr("pl_sort_duration_desc").to_string(),
+        state.i18n.tr("pl_sort_added").to_string(),
+    ];
+    let watch_modes = [
+        state.i18n.tr("pl_watch_all").to_string(),
+        state.i18n.tr("pl_watch_unwatched").to_string(),
+        state.i18n.tr("pl_watch_watched").to_string(),
+    ];
     let mut close = false;
     let resp = Area::new(Id::unique("candy_pl_sort_menu"))
         .fixed_pos(anchor_right_top)
@@ -1111,13 +1378,123 @@ fn render_sort_popover(
                 .stroke(Stroke::new(1.0, tokens.border_modal))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(5))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(140),
+                })
                 .show(ui, |ui| {
-                    ui.set_width(154.0);
+                    ui.set_width(176.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for (idx, label) in modes.iter().enumerate() {
-                        if menu_item_row(ui, &mut state.icons, None, label, None, false, tokens).clicked() {
+
+                    ui.label(
+                        egui::RichText::new(format!("  {sort_hdr}"))
+                            .size(10.5)
+                            .strong()
+                            .color(tokens.fg_muted),
+                    );
+                    for (idx, label) in sort_modes.iter().enumerate() {
+                        let active = state.ui.playlist_sort_mode == idx;
+                        let (r, row_resp) =
+                            ui.allocate_exact_size(Vec2::new(176.0, 28.0), Sense::click());
+                        if active {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(7), tokens.selected_row_bg);
+                        } else if row_resp.is_pointer_button_down_on() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(7), tokens.row_pressed);
+                        } else if row_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(7), tokens.control_hover);
+                        }
+                        ui.painter().text(
+                            Pos2::new(r.left() + 10.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(FONT_SM),
+                            if active {
+                                tokens.accent_primary_hover
+                            } else {
+                                tokens.fg_primary
+                            },
+                        );
+                        if active {
+                            let ck = Rect::from_center_size(
+                                Pos2::new(r.right() - 14.0, r.center().y),
+                                Vec2::splat(16.0),
+                            );
+                            paint_icon_in_rect(
+                                ui,
+                                &mut state.icons,
+                                IconKind::Check,
+                                ck,
+                                12.0,
+                                tokens.accent_primary,
+                            );
+                        }
+                        if row_resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if row_resp.clicked() {
                             state.ui.playlist_sort_mode = idx;
                             state.sort_playlist(idx);
+                            close = true;
+                        }
+                    }
+
+                    menu_separator(ui, tokens);
+
+                    ui.label(
+                        egui::RichText::new(format!("  {watch_hdr}"))
+                            .size(10.5)
+                            .strong()
+                            .color(tokens.fg_muted),
+                    );
+                    for (idx, label) in watch_modes.iter().enumerate() {
+                        let active = state.ui.playlist_watch_filter == idx;
+                        let (r, row_resp) =
+                            ui.allocate_exact_size(Vec2::new(176.0, 28.0), Sense::click());
+                        if active {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(7), tokens.selected_row_bg);
+                        } else if row_resp.is_pointer_button_down_on() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(7), tokens.row_pressed);
+                        } else if row_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(7), tokens.control_hover);
+                        }
+                        ui.painter().text(
+                            Pos2::new(r.left() + 10.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(FONT_SM),
+                            if active {
+                                tokens.accent_primary_hover
+                            } else {
+                                tokens.fg_primary
+                            },
+                        );
+                        if active {
+                            let ck = Rect::from_center_size(
+                                Pos2::new(r.right() - 14.0, r.center().y),
+                                Vec2::splat(16.0),
+                            );
+                            paint_icon_in_rect(
+                                ui,
+                                &mut state.icons,
+                                IconKind::Check,
+                                ck,
+                                12.0,
+                                tokens.accent_primary,
+                            );
+                        }
+                        if row_resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if row_resp.clicked() {
+                            state.ui.playlist_watch_filter = idx;
                             close = true;
                         }
                     }
@@ -1146,6 +1523,18 @@ fn render_more_popover(
     if confirm_active {
         ctx.request_repaint_after(Duration::from_millis(250));
     }
+    let add_files_lbl = state.i18n.tr("playlist_add_files").to_string();
+    let add_folder_lbl = state.i18n.tr("playlist_add_folder").to_string();
+    let import_lbl = state.i18n.tr("pl_import_m3u8").to_string();
+    let export_lbl = state.i18n.tr("pl_export_m3u8").to_string();
+    let prune_lbl = state.i18n.tr("pl_prune_missing").to_string();
+    let clear_lbl = if confirm_active {
+        state.i18n.tr("pl_clear_confirm").to_string()
+    } else {
+        state.i18n.tr("pl_clear_all").to_string()
+    };
+    let is_empty = state.playlist.is_empty();
+
     let mut close = false;
     let resp = Area::new(Id::unique("candy_pl_more_menu"))
         .fixed_pos(anchor_right_top)
@@ -1159,28 +1548,102 @@ fn render_more_popover(
                 .stroke(Stroke::new(1.0, tokens.border_modal))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(5))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(140),
+                })
                 .show(ui, |ui| {
                     ui.set_width(206.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    if menu_item_row(ui, &mut state.icons, Some(IconKind::Plus), "添加文件…", Some("Ctrl+O"), false, tokens).clicked() {
+                    if menu_item_row(
+                        ui,
+                        &mut state.icons,
+                        Some(IconKind::Plus),
+                        &add_files_lbl,
+                        Some("Ctrl+O"),
+                        false,
+                        tokens,
+                    )
+                    .clicked()
+                    {
                         state.open_files_dialog(ctx);
                         close = true;
                     }
-                    if menu_item_row(ui, &mut state.icons, Some(IconKind::Folder), "添加文件夹…", None, false, tokens).clicked() {
+                    if menu_item_row(
+                        ui,
+                        &mut state.icons,
+                        Some(IconKind::Folder),
+                        &add_folder_lbl,
+                        None,
+                        false,
+                        tokens,
+                    )
+                    .clicked()
+                    {
                         state.open_folder_dialog(ctx);
                         close = true;
                     }
-                    if menu_item_row(ui, &mut state.icons, Some(IconKind::TabLink), "打开网络地址…", Some("Ctrl+U"), false, tokens).clicked() {
-                        state.show_open_url = true;
+                    menu_separator(ui, tokens);
+                    if menu_item_row(
+                        ui,
+                        &mut state.icons,
+                        Some(IconKind::ListOrdered),
+                        &import_lbl,
+                        None,
+                        false,
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        state.import_m3u8_dialog(ctx);
+                        close = true;
+                    }
+                    if menu_item_row_ex(
+                        ui,
+                        &mut state.icons,
+                        Some(IconKind::Folder),
+                        &export_lbl,
+                        None,
+                        false,
+                        is_empty,
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        state.export_m3u8_dialog();
+                        close = true;
+                    }
+                    if menu_item_row_ex(
+                        ui,
+                        &mut state.icons,
+                        Some(IconKind::RotateCcw),
+                        &prune_lbl,
+                        None,
+                        false,
+                        is_empty,
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        state.prune_missing_playlist_items();
                         close = true;
                     }
                     menu_separator(ui, tokens);
-                    let clear_lbl = if confirm_active {
-                        "再次点击确认清空列表"
-                    } else {
-                        "清空播放列表"
-                    };
-                    if menu_item_row(ui, &mut state.icons, Some(IconKind::Trash), clear_lbl, None, true, tokens).clicked() {
+                    // GPUI two-stage clear: normal styling first, amber/danger highlight on confirm stage
+                    if menu_item_row_ex(
+                        ui,
+                        &mut state.icons,
+                        Some(IconKind::Trash),
+                        &clear_lbl,
+                        None,
+                        confirm_active,
+                        is_empty,
+                        tokens,
+                    )
+                    .clicked()
+                    {
                         if confirm_active {
                             state.clear_playlist_with_undo();
                             state.ui.playlist_clear_confirm_until = None;

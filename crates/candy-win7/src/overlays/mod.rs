@@ -3,26 +3,39 @@
 //! - Top-Left Media Specs Card (`400px`, `[概览 | 详情]`)
 //! - Right Floating Playlist Drawer (`340px`, `right: 16, top: 48, bottom: 90, r: 16`)
 //! - L4 Scrim + L3 Modals (`OpenUrl 520×236`, `GotoTime 420×244`, `FolderImport 496×284`, `QuickSearch 540×344`, `ContactSheet 620×524`, `GifSnap 460×398`, `Settings 780×540`)
-//! - Top-Left Status HUD (`h: 30, r: 9`, semantic icon + meter), Hold-Speed Pill, Top-Right Format Certification OSD (`48px`), Split Drag-Drop Zones, Right-Click Context Menus, Bottom-Left Undo Toast (`Ctrl+Z`), Error Recovery Card, and Fullscreen Clock/Battery status pill.
+//! - Top-Left Status HUD (`h: 30, r: 9`, semantic icon + 3px meter, true MinimalText mode), Hold-Speed Pill,
+//!   15s After-Play Power Countdown Banner, Centered Loading Pill, Top-Right Format Certification OSD (`48px`),
+//!   Split Drag-Drop Zones, Scrollable Right-Click Context Menus, Bottom-Left Undo Toast (`Ctrl+Z`), and Error Recovery Card.
 
 pub mod modals;
 pub mod playlist_drawer;
 pub mod popovers;
 pub mod settings_modal;
 
-use crate::components::icons::{IconKind, paint_icon_in_rect};
+use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect};
 use crate::components::widgets::{
-    ButtonTone, kbd_badge_inline, menu_item_row, menu_separator, modal_footer_bar, modal_header_bar,
+    ButtonTone, menu_item_row, menu_item_row_ex, menu_separator, modal_footer_bar, pill_group,
     primary_button, secondary_button, show_modal_dialog,
 };
-use crate::state::{ActivePopover, ContextMenuKind, PlayerState, StageMode, ToastKind};
-use crate::theme::tokens::{
-    FONT_LG, FONT_SM, FONT_XS, RADIUS_PILL, ThemeTokens, format_timecode,
+use crate::state::{
+    ActivePopover, ContextMenuKind, PlayerState, PlaylistSource, StageMode, ToastKind,
 };
+use crate::theme::tokens::{
+    FONT_LG, FONT_MD, FONT_SM, FONT_XS, RADIUS_PILL, ThemeTokens, format_timecode,
+};
+use candy_core::state::{AfterPlayAction, OsdStyle};
 use egui::{
     Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, Sense, Shadow, Stroke, StrokeKind, Vec2,
+    Rect, ScrollArea, Sense, Shadow, Stroke, StrokeKind, Vec2,
 };
+use std::time::{Duration, Instant};
+
+/// Shared split X coordinate between Left (Play Now ~70%) and Right (Add to Queue ~30%) drop zones.
+/// Used by both `render_split_drop_zones` and `app.rs` file drop ingestion so hit-testing matches visuals 1:1.
+pub fn drop_split_x(stage_rect: Rect) -> f32 {
+    let inner = stage_rect.shrink(16.0);
+    inner.left() + (inner.width() * 0.70).min(inner.width() - 176.0).max(160.0)
+}
 
 pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect: Rect) {
     let tokens = state.tokens();
@@ -39,9 +52,7 @@ pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect:
         playlist_drawer::render_playlist_drawer(state, ctx, stage_rect, &tokens, drawer_t);
     }
 
-    // 2. Bottom Control Bar Popovers — exact GPUI Iron Law #7:
-    //    first open rises 8px (175ms), sibling switch glides horizontally (170ms) with zero bounce,
-    //    close fades out cleanly (125ms).
+    // 2. Bottom Control Bar Popovers — exact GPUI Iron Law #7
     let active_bottom_pop = state
         .active_popover
         .filter(|p| *p != ActivePopover::OpenSplitMenu && !state.mini_mode);
@@ -58,7 +69,8 @@ pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect:
         .data(|d| d.get_temp::<Option<ActivePopover>>(last_pop_id))
         .flatten();
     let fresh_open = prev_pop.is_none() && active_bottom_pop.is_some();
-    let switched = matches!((prev_pop, active_bottom_pop), (Some(prev), Some(curr)) if prev != curr);
+    let switched =
+        matches!((prev_pop, active_bottom_pop), (Some(prev), Some(curr)) if prev != curr);
     let display_pop = active_bottom_pop.or(prev_pop);
     if let Some(curr) = active_bottom_pop {
         ctx.data_mut(|d| d.insert_temp(last_pop_id, Some(curr)));
@@ -103,9 +115,9 @@ pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect:
         crate::components::motion::reset_enter(ctx, "candy_context_menu_enter");
     }
 
-    // 5. Fullscreen Status Pill (Live Clock & Battery when fullscreen)
-    if state.is_fullscreen && !state.mini_mode {
-        render_fullscreen_status_pill(state, ctx, stage_rect, &tokens);
+    // 5. Centered Loading Spinner Pill (when media is opening/buffering)
+    if state.ui.loading_since.is_some() && !state.mini_mode {
+        render_loading_overlay(state, ctx, stage_rect, &tokens);
     }
 
     // 6. Top-Right Format Certification OSD (`48px`, Dolby / HDR10 / DTS / Hi-Res)
@@ -161,40 +173,197 @@ pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect:
         crate::components::motion::reset_enter(ctx, "candy_error_recovery_enter");
     }
 
-    // 9. Hold-Speed Top-Center Pill (`2.0x 长按加速中`)
-    if let Some(rate) = state.ui.hold_speed_active {
+    // 9. 15-Second After-Play Power Countdown Banner (suppresses Hold-Speed pill while active)
+    if state.ui.power_countdown_until.is_some() && !state.mini_mode {
+        render_power_countdown_banner(state, ctx, stage_rect, &tokens);
+    } else if let Some(rate) = state.ui.hold_speed_active {
+        // 10. Hold-Speed Top-Center Pill (`2.0x 倍速播放中`)
         render_hold_speed_pill(state, ctx, stage_rect, rate, &tokens);
     }
 
-    // 10. Top-Left Status Toast HUD (`left: 20, top: 48/18, h: 30, r: 9`, semantic icon + meter)
+    // 11. Top-Left Status Toast HUD (`left: 20, top: 48/18, h: 30, r: 9`, semantic icon + 3px meter)
     if let Some((msg, ts)) = state.toast_message.clone() {
         render_status_toast_hud(state, ctx, stage_rect, &msg, ts, &tokens);
     }
 
-    // 11. Bottom-Left Playlist Undo Toast (`Ctrl+Z`, 4.5s with smooth entrance & fade-out)
+    // 12. Bottom-Left Playlist Undo Toast (`Ctrl+Z`, 4.5s with smooth entrance & fade-out)
     if let Some((_, _, _, ts)) = state.ui.undo_deleted_playlist {
         let elapsed = ts.elapsed().as_secs_f32();
         if elapsed < 4.5 {
             render_undo_toast(state, ctx, stage_rect, elapsed, &tokens);
             let next_ms = if elapsed < 0.2 || elapsed > 4.2 { 16 } else { 150 };
-            ctx.request_repaint_after(std::time::Duration::from_millis(next_ms));
+            ctx.request_repaint_after(Duration::from_millis(next_ms));
         } else {
             state.ui.undo_deleted_playlist = None;
         }
     }
 }
 
-/// Exact GPUI Top-Left Status Toast HUD (`left: 20, top: 48, h: 30, max_w: 360, px: 12, r: 9`)
-/// with restrained `140ms` entrance and `240ms` fade-out before expiry.
+/// Exact GPUI Centered Loading Pill (`h: 34, px: 14, r: 999, l_osd_badge, border_subtle`, animated arc spinner).
+fn render_loading_overlay(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    tokens: &ThemeTokens,
+) {
+    let label = state.i18n.tr("loading_default").to_string();
+    let t = ctx.input(|i| i.time) as f32;
+    ctx.request_repaint_after(Duration::from_millis(16));
+
+    Area::new(Id::unique("candy_loading_overlay"))
+        .fixed_pos(stage_rect.center())
+        .pivot(Align2::CENTER_CENTER)
+        .order(Order::Middle)
+        .fade_in(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l_osd_badge)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(RADIUS_PILL))
+                .inner_margin(Margin::symmetric(14, 7))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(130),
+                })
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (sr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        let center = sr.center();
+                        let rad = 6.0;
+                        ui.painter()
+                            .circle_stroke(center, rad, Stroke::new(1.75, tokens.slider_track));
+                        let start = t * 5.2;
+                        let segs = 12;
+                        let arc_len = std::f32::consts::PI * 0.85;
+                        let pts: Vec<Pos2> = (0..=segs)
+                            .map(|k| {
+                                let a = start + arc_len * (k as f32 / segs as f32);
+                                Pos2::new(center.x + rad * a.cos(), center.y + rad * a.sin())
+                            })
+                            .collect();
+                        ui.painter().add(egui::Shape::line(
+                            pts,
+                            Stroke::new(1.9, tokens.accent_primary),
+                        ));
+                        ui.label(
+                            egui::RichText::new(&label)
+                                .size(FONT_SM)
+                                .color(tokens.fg_primary),
+                        );
+                    });
+                });
+        });
+}
+
+/// Exact GPUI 15-second After-Play Power Countdown Banner (`top-center`, amber accent + `立即执行` / `取消`).
+fn render_power_countdown_banner(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    tokens: &ThemeTokens,
+) {
+    let Some(until) = state.ui.power_countdown_until else {
+        return;
+    };
+    let Some(action) = state.ui.power_countdown_action else {
+        state.ui.power_countdown_until = None;
+        return;
+    };
+    let rem_secs = until.saturating_duration_since(Instant::now()).as_secs().max(1);
+    ctx.request_repaint_after(Duration::from_millis(250));
+
+    let action_key = match action {
+        AfterPlayAction::QuitPlayer => "after_play_quit",
+        AfterPlayAction::SystemSleep => "after_play_sleep",
+        AfterPlayAction::LockScreen => "after_play_lock",
+        AfterPlayAction::Shutdown => "after_play_shutdown",
+        AfterPlayAction::None => return,
+    };
+    let action_txt = state.i18n.tr(action_key).to_string();
+    let sec_s = rem_secs.to_string();
+    let msg = state
+        .i18n
+        .tr_fmt("power_countdown_fmt", &[("sec", &sec_s), ("action", &action_txt)]);
+    let run_now_lbl = state.i18n.tr("action_run_now").to_string();
+    let cancel_lbl = state.i18n.tr("action_cancel").to_string();
+
+    let top_y = stage_rect.top() + if state.chrome_visible() { 52.0 } else { 18.0 };
+    let mut act: Option<u8> = None;
+
+    Area::new(Id::unique("candy_power_countdown"))
+        .fixed_pos(Pos2::new(stage_rect.center().x, top_y))
+        .pivot(Align2::CENTER_TOP)
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l2_popover)
+                .stroke(Stroke::new(1.0, tokens.accent_hdr))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(14, 7))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 22,
+                    spread: 0,
+                    color: Color32::from_black_alpha(150),
+                })
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon_in_rect(
+                            ui,
+                            &mut state.icons,
+                            IconKind::WarningTriangle,
+                            ir,
+                            15.0,
+                            tokens.accent_hdr,
+                        );
+                        ui.label(
+                            egui::RichText::new(&msg)
+                                .size(FONT_SM)
+                                .strong()
+                                .color(tokens.fg_primary),
+                        );
+                        if secondary_button(ui, &run_now_lbl, ButtonTone::Amber, false, tokens)
+                            .clicked()
+                        {
+                            act = Some(1);
+                        }
+                        if secondary_button(ui, &cancel_lbl, ButtonTone::Normal, false, tokens)
+                            .clicked()
+                        {
+                            act = Some(2);
+                        }
+                    });
+                });
+        });
+
+    if act == Some(1) {
+        state.ui.power_countdown_until = None;
+        state.ui.power_countdown_action = None;
+        state.execute_after_play_action(ctx, action);
+    } else if act == Some(2) {
+        state.ui.power_countdown_until = None;
+        state.ui.power_countdown_action = None;
+    }
+}
+
+/// Exact GPUI Top-Left Status Toast HUD (`left: 20, top: 48/18, h: 30, max_w: 360, px: 12, r: 9`)
+/// with true borderless/backgroundless `OsdStyle::MinimalText`, 3px meter, and smooth fade.
 fn render_status_toast_hud(
     state: &mut PlayerState,
     ctx: &egui::Context,
     stage_rect: Rect,
     msg: &str,
-    updated_at: std::time::Instant,
+    updated_at: Instant,
     tokens: &ThemeTokens,
 ) {
-    use candy_core::state::OsdStyle;
     let osd_style = state.settings.playback.osd_style;
     if osd_style == OsdStyle::Off {
         return;
@@ -216,31 +385,41 @@ fn render_status_toast_hud(
     };
     let alpha = (t_in * t_out).clamp(0.0, 1.0);
     if in_elapsed < in_dur || out_elapsed >= total - out_dur - 0.02 {
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        ctx.request_repaint_after(Duration::from_millis(16));
     } else {
         let wait_ms = ((total - out_dur - out_elapsed).max(0.05) * 1000.0) as u64;
-        ctx.request_repaint_after(std::time::Duration::from_millis(wait_ms.min(250)));
+        ctx.request_repaint_after(Duration::from_millis(wait_ms.min(250)));
     }
     let drop_y = -crate::components::motion::travel_px(5.0) * (1.0 - t_in);
 
-    let top_y = stage_rect.top() + 48.0 + drop_y;
+    let base_top = if state.chrome_visible() { 48.0 } else { 18.0 };
+    let top_y = stage_rect.top() + base_top + drop_y;
     let (pos, pivot) = if state.show_specs_card {
         (Pos2::new(stage_rect.right() - 20.0, top_y), Align2::RIGHT_TOP)
     } else {
         (Pos2::new(stage_rect.left() + 20.0, top_y), Align2::LEFT_TOP)
     };
-    let (icon_kind, icon_color) = match state.ui.toast_kind {
-        ToastKind::Success => (IconKind::Check, tokens.accent_ok),
-        ToastKind::Warning => (IconKind::WarningTriangle, tokens.accent_hdr),
+    let (icon_kind, icon_color, text_color) = match state.ui.toast_kind {
+        ToastKind::Success => (IconKind::Check, tokens.accent_ok, tokens.fg_primary),
+        ToastKind::Warning => (
+            IconKind::WarningTriangle,
+            tokens.accent_hdr,
+            tokens.accent_hdr,
+        ),
         ToastKind::Volume => (
             if state.muted || state.volume == 0 {
                 IconKind::VolumeMute
             } else {
                 IconKind::VolumeOn
             },
-            tokens.accent_primary,
+            if state.volume > 100 {
+                tokens.accent_hdr
+            } else {
+                tokens.accent_primary
+            },
+            tokens.fg_primary,
         ),
-        ToastKind::Info => (IconKind::Play, tokens.accent_primary),
+        ToastKind::Info => (IconKind::Play, tokens.accent_primary, tokens.fg_primary),
     };
     let meter = state.ui.toast_meter;
     let minimal = osd_style == OsdStyle::MinimalText;
@@ -253,6 +432,27 @@ fn render_status_toast_hud(
         .interactable(false)
         .show(ctx, |ui| {
             ui.multiply_opacity(alpha);
+            if minimal {
+                // GPUI `MinimalText`: pure text with subtle readability shadow, zero pill chrome!
+                ui.set_max_width(360.0);
+                let g = ui.painter().layout(
+                    msg.to_owned(),
+                    FontId::proportional(13.0),
+                    text_color,
+                    360.0,
+                );
+                let (tr, _) = ui.allocate_exact_size(g.size() + Vec2::new(4.0, 2.0), Sense::hover());
+                let shadow_g = ui.painter().layout(
+                    msg.to_owned(),
+                    FontId::proportional(13.0),
+                    Color32::from_black_alpha(190),
+                    360.0,
+                );
+                ui.painter()
+                    .galley(tr.min + Vec2::new(1.0, 1.5), shadow_g, Color32::BLACK);
+                ui.painter().galley(tr.min, g, text_color);
+                return;
+            }
             Frame::new()
                 .fill(tokens.l_osd_badge)
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
@@ -268,20 +468,20 @@ fn render_status_toast_hud(
                     ui.set_max_width(360.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if !minimal {
-                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                            paint_icon_in_rect(ui, &mut state.icons, icon_kind, ir, 14.0, icon_color);
-                        }
-                        ui.label(
-                            egui::RichText::new(msg)
-                                .size(13.0)
-                                .strong()
-                                .color(tokens.fg_primary),
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon_in_rect(ui, &mut state.icons, icon_kind, ir, 14.0, icon_color);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(msg)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(text_color),
+                            )
+                            .truncate(),
                         );
-                        if !minimal
-                            && let Some(frac) = meter
-                        {
-                            let (mr, _) = ui.allocate_exact_size(Vec2::new(54.0, 4.0), Sense::hover());
+                        if let Some(frac) = meter {
+                            let (mr, _) =
+                                ui.allocate_exact_size(Vec2::new(54.0, 3.0), Sense::hover());
                             ui.painter().rect_filled(
                                 mr,
                                 CornerRadius::same(RADIUS_PILL),
@@ -294,7 +494,7 @@ fn render_status_toast_hud(
                             ui.painter().rect_filled(
                                 fill,
                                 CornerRadius::same(RADIUS_PILL),
-                                tokens.accent_primary,
+                                icon_color,
                             );
                         }
                     });
@@ -310,8 +510,11 @@ fn render_hold_speed_pill(
     rate: f64,
     tokens: &ThemeTokens,
 ) {
+    let suffix = state.i18n.tr("hold_speed_suffix").to_string();
+    let top_y = stage_rect.top() + if state.chrome_visible() { 54.0 } else { 18.0 };
+
     Area::new(Id::unique("candy_hold_speed_pill"))
-        .fixed_pos(Pos2::new(stage_rect.center().x, stage_rect.top() + 54.0))
+        .fixed_pos(Pos2::new(stage_rect.center().x, top_y))
         .pivot(Align2::CENTER_TOP)
         .order(Order::Tooltip)
         .fade_in(false)
@@ -335,7 +538,7 @@ fn render_hold_speed_pill(
                             tokens.accent_hdr,
                         );
                         ui.label(
-                            egui::RichText::new(format!("{rate:.1}x 长按加速中"))
+                            egui::RichText::new(format!("{rate:.1}x {suffix}"))
                                 .size(FONT_SM)
                                 .strong()
                                 .color(tokens.fg_primary),
@@ -352,10 +555,9 @@ fn render_format_certification_osd(
     stage_rect: Rect,
     tokens: &ThemeTokens,
 ) {
-    if state.settings.playback.osd_style == candy_core::state::OsdStyle::Off {
+    if state.settings.playback.osd_style == OsdStyle::Off || state.show_playlist {
         return;
     }
-    // Only show briefly when media carries HDR / Hi-Res / Dolby / DTS badge or during active HDR passthrough.
     let badge_upper = state.track_spec_badge.to_ascii_uppercase();
     let is_hires = badge_upper.contains("HI-RES")
         || badge_upper.contains("FLAC")
@@ -366,27 +568,40 @@ fn render_format_certification_osd(
     let is_dts = badge_upper.contains("DTS");
     let idle_sec = state.hud_last_activity.elapsed().as_secs_f32();
 
-    let (kind, title, sub) = if is_dolby {
-        (IconKind::DolbyDoubleD, "Dolby Vision / Atmos", "硬件直通")
+    let (kind, title, sub): (IconKind, &str, String) = if is_dolby {
+        (
+            IconKind::DolbyDoubleD,
+            "Dolby Vision / Atmos",
+            state.i18n.tr("osd_bitstream").to_string(),
+        )
     } else if is_hdr {
-        (IconKind::Hdr10Badge, "HDR10", "10-bit 广色域")
+        (
+            IconKind::Hdr10Badge,
+            "HDR10",
+            state.i18n.tr("specs_hdr_passthrough").to_string(),
+        )
     } else if is_dts {
-        (IconKind::DtsBadge, "DTS-HD MA", "多声道源码")
+        (
+            IconKind::DtsBadge,
+            "DTS-HD MA",
+            state.i18n.tr("osd_bitstream").to_string(),
+        )
     } else if is_hires && state.stage_mode == StageMode::Audio && idle_sec < 3.5 {
         let rem = (3.5 - idle_sec).max(0.05);
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(rem));
-        (IconKind::HiResWave, "Hi-Res Audio", "无损母带解析")
+        ctx.request_repaint_after(Duration::from_secs_f32(rem));
+        (
+            IconKind::HiResWave,
+            "Hi-Res Audio",
+            state.i18n.tr("osd_lossless").to_string(),
+        )
     } else {
         return;
     };
 
-    if state.show_playlist {
-        return;
-    }
-
+    let top_y = stage_rect.top() + if state.chrome_visible() { 54.0 } else { 18.0 };
     let icon_w = (22.0 * kind.aspect_ratio()).ceil().max(24.0);
     Area::new(Id::unique("candy_format_cert_osd"))
-        .fixed_pos(Pos2::new(stage_rect.right() - 22.0, stage_rect.top() + 54.0))
+        .fixed_pos(Pos2::new(stage_rect.right() - 22.0, top_y))
         .pivot(Align2::RIGHT_TOP)
         .order(Order::Middle)
         .fade_in(false)
@@ -401,20 +616,35 @@ fn render_format_certification_osd(
                     ui.set_min_height(34.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        let (ir, _) = ui.allocate_exact_size(Vec2::new(icon_w, 24.0), Sense::hover());
-                        paint_icon_in_rect(ui, &mut state.icons, kind, ir, 22.0, tokens.accent_hdr);
+                        let (ir, _) =
+                            ui.allocate_exact_size(Vec2::new(icon_w, 24.0), Sense::hover());
+                        // GPUI parity: certification logo uses `fg_primary`, sub-caption uses `accent_hdr`
+                        paint_icon_in_rect(
+                            ui,
+                            &mut state.icons,
+                            kind,
+                            ir,
+                            22.0,
+                            tokens.fg_primary,
+                        );
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(
-                                egui::RichText::new(title)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(tokens.fg_primary),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(title)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(tokens.fg_primary),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
                             );
-                            ui.label(
-                                egui::RichText::new(sub)
-                                    .size(FONT_XS)
-                                    .color(tokens.accent_hdr),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&sub)
+                                        .size(FONT_XS)
+                                        .color(tokens.accent_hdr),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
                             );
                         });
                     });
@@ -422,50 +652,7 @@ fn render_format_certification_osd(
         });
 }
 
-/// Fullscreen top-right live Clock & Battery pill using Win7-safe `PlatformServices`.
-fn render_fullscreen_status_pill(
-    state: &mut PlayerState,
-    ctx: &egui::Context,
-    stage_rect: Rect,
-    tokens: &ThemeTokens,
-) {
-    if state.ui.cached_clock_hhmm.is_empty() || state.ui.last_clock_poll.elapsed().as_secs() >= 15 {
-        state.ui.cached_clock_hhmm = state.platform.local_clock_hhmm();
-        state.ui.last_clock_poll = std::time::Instant::now();
-    }
-    ctx.request_repaint_after(std::time::Duration::from_secs(15));
-    let bat = state.platform.read_battery_status();
-    let label = if bat.has_battery {
-        let chg = if bat.is_charging { "⚡" } else { "" };
-        format!("{} · {}{}%", state.ui.cached_clock_hhmm, chg, bat.percent)
-    } else {
-        state.ui.cached_clock_hhmm.clone()
-    };
-
-    Area::new(Id::unique("candy_fullscreen_clock_pill"))
-        .fixed_pos(Pos2::new(stage_rect.right() - 20.0, stage_rect.top() + 14.0))
-        .pivot(Align2::RIGHT_TOP)
-        .order(Order::Middle)
-        .fade_in(false)
-        .interactable(false)
-        .show(ctx, |ui| {
-            Frame::new()
-                .fill(tokens.l_osd_badge)
-                .stroke(Stroke::new(1.0, tokens.border_subtle))
-                .corner_radius(CornerRadius::same(RADIUS_PILL))
-                .inner_margin(Margin::symmetric(10, 4))
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(label)
-                            .size(FONT_XS)
-                            .monospace()
-                            .color(tokens.fg_secondary),
-                    );
-                });
-        });
-}
-
-/// Exact GPUI Split Drag-and-Drop Overlay (`inset: 16, gap: 12`: Left `70%` 立即播放 / Right `30%` 加入列表).
+/// Exact GPUI Split Drag-and-Drop Overlay (`inset: 16, gap: 12`, horizontal `[15px icon][8px][label]`).
 fn render_split_drop_zones(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -473,11 +660,14 @@ fn render_split_drop_zones(
     tokens: &ThemeTokens,
 ) {
     let inner = stage_rect.shrink(16.0);
-    let split_x = inner.left() + (inner.width() * 0.70).min(inner.width() - 176.0).max(160.0);
+    let split_x = drop_split_x(stage_rect);
     let left_rect = Rect::from_min_max(inner.min, Pos2::new(split_x - 6.0, inner.max.y));
     let right_rect = Rect::from_min_max(Pos2::new(split_x + 6.0, inner.min.y), inner.max);
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let right_hot = pointer.is_some_and(|p| p.x >= split_x);
+
+    let play_lbl = state.i18n.tr("drop_play_now").to_string();
+    let queue_lbl = state.i18n.tr("drop_add_queue").to_string();
 
     Area::new(Id::unique("candy_split_drop_zones"))
         .fixed_pos(stage_rect.min)
@@ -508,16 +698,28 @@ fn render_split_drop_zones(
                     ),
                     StrokeKind::Inside,
                 );
+                let txt_col = if active {
+                    tokens.fg_primary
+                } else {
+                    tokens.fg_secondary
+                };
+                let g = ui.painter().layout_no_wrap(
+                    txt.to_owned(),
+                    FontId::proportional(FONT_LG),
+                    txt_col,
+                );
+                let total_w = 16.0 + 8.0 + g.size().x;
+                let sx = r.center().x - total_w * 0.5;
                 let ir = Rect::from_center_size(
-                    Pos2::new(r.center().x, r.center().y - 16.0),
-                    Vec2::splat(24.0),
+                    Pos2::new(sx + 8.0, r.center().y),
+                    Vec2::splat(16.0),
                 );
                 paint_icon_in_rect(
                     ui,
                     &mut state.icons,
                     kind,
                     ir,
-                    18.0,
+                    15.0,
                     if active {
                         tokens.accent_primary_hover
                     } else {
@@ -525,23 +727,19 @@ fn render_split_drop_zones(
                     },
                 );
                 ui.painter().text(
-                    Pos2::new(r.center().x, r.center().y + 12.0),
-                    Align2::CENTER_CENTER,
+                    Pos2::new(sx + 24.0, r.center().y),
+                    Align2::LEFT_CENTER,
                     txt,
                     FontId::proportional(FONT_LG),
-                    if active {
-                        tokens.fg_primary
-                    } else {
-                        tokens.fg_secondary
-                    },
+                    txt_col,
                 );
             };
-            paint_zone(ui, left_rect, !right_hot, IconKind::Play, "松开立即播放");
-            paint_zone(ui, right_rect, right_hot, IconKind::Plus, "加入播放列表");
+            paint_zone(ui, left_rect, !right_hot, IconKind::Play, &play_lbl);
+            paint_zone(ui, right_rect, right_hot, IconKind::Plus, &queue_lbl);
         });
 }
 
-/// Exact GPUI Bottom-Left Undo Toast (`left: 20, bottom: 96, h: 40, r: 11, l2_popover, border_glass` + `Ctrl+Z` `kbd_badge`).
+/// Exact GPUI Bottom-Left Undo Toast (`left: 20, bottom: 96, h: 40, r: 11, l2_popover, border_glass` + `Ctrl+Z`).
 fn render_undo_toast(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -561,6 +759,9 @@ fn render_undo_toast(
     };
     let alpha = (t_in * t_out).clamp(0.0, 1.0);
     let rise_y = crate::components::motion::travel_px(8.0) * (1.0 - t_in);
+    let msg = state.i18n.tr("undo_removed_one").to_string();
+    let undo_lbl = state.i18n.tr("action_undo").to_string();
+
     let mut do_undo = false;
     Area::new(Id::unique("candy_playlist_undo_toast"))
         .fixed_pos(Pos2::new(
@@ -593,33 +794,56 @@ fn render_undo_toast(
                     ui.set_max_width(420.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        ui.label(
-                            egui::RichText::new("已从播放列表移除项目")
-                                .size(FONT_SM)
-                                .color(tokens.fg_primary),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&msg)
+                                    .size(FONT_SM)
+                                    .color(tokens.fg_primary),
+                            )
+                            .truncate(),
                         );
-                        let btn = Frame::new()
-                            .fill(tokens.control_fill)
-                            .stroke(Stroke::new(1.0, tokens.border_control))
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(Margin::symmetric(8, 3))
-                            .show(ui, |ui| {
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    ui.label(
-                                        egui::RichText::new("撤销")
-                                            .size(FONT_SM)
-                                            .color(tokens.accent_primary_hover),
-                                    );
-                                    kbd_badge_inline(ui, "Ctrl+Z", tokens);
-                                });
-                            })
-                            .response
-                            .interact(Sense::click());
-                        if btn.hovered() {
+                        // Interactive Undo button with hover/press feedback + `Ctrl+Z` badge
+                        let btn_g = ui.painter().layout_no_wrap(
+                            undo_lbl.clone(),
+                            FontId::proportional(FONT_SM),
+                            tokens.fg_primary,
+                        );
+                        let badge_g = ui.painter().layout_no_wrap(
+                            "Ctrl+Z".to_owned(),
+                            FontId::monospace(10.0),
+                            tokens.fg_muted,
+                        );
+                        let bw = (16.0 + btn_g.size().x + 6.0 + badge_g.size().x + 12.0).ceil();
+                        let (br, resp) =
+                            ui.allocate_exact_size(Vec2::new(bw, 26.0), Sense::click());
+                        let fill = if resp.is_pointer_button_down_on() {
+                            tokens.row_pressed
+                        } else if resp.hovered() {
+                            tokens.control_hover
+                        } else {
+                            tokens.control_fill
+                        };
+                        ui.painter().rect_filled(br, CornerRadius::same(7), fill);
+                        ui.painter().rect_stroke(
+                            br,
+                            CornerRadius::same(7),
+                            Stroke::new(1.0, tokens.border_control),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            Pos2::new(br.left() + 8.0, br.center().y),
+                            Align2::LEFT_CENTER,
+                            &undo_lbl,
+                            FontId::proportional(FONT_SM),
+                            tokens.fg_primary,
+                        );
+                        let _ = crate::components::widgets::paint_kbd_badge_right(
+                            ui, br, 6.0, "Ctrl+Z", tokens,
+                        );
+                        if resp.hovered() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        if btn.clicked() {
+                        if resp.clicked() {
                             do_undo = true;
                         }
                     });
@@ -631,7 +855,7 @@ fn render_undo_toast(
     }
 }
 
-/// Exact GPUI Error Recovery Card (`l4_scrim` + centered `w: 420, r: 16, l3_modal, border_modal`).
+/// Exact GPUI Error Recovery Card (`l4_scrim` + centered `w: 420, r: 16`, semantic warning header, pinned footer).
 fn render_error_recovery_card(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -641,55 +865,143 @@ fn render_error_recovery_card(
     let Some((title, detail, path_opt)) = state.ui.error_card.clone() else {
         return;
     };
+    let relocate_lbl = state.i18n.tr("action_relocate").to_string();
+    let skip_lbl = state.i18n.tr("action_skip_next").to_string();
+    let remove_lbl = state.i18n.tr("action_remove_record").to_string();
+    let detail_line = state
+        .i18n
+        .tr_fmt("err_detail_fmt", &[("detail", &detail)]);
+    let can_skip = state.playlist.len() > 1;
+    let can_remove = path_opt.is_some() || state.current_index.is_some();
+
     let mut action: Option<u8> = None;
+    let dialog_h = (stage_rect.height() - 48.0).clamp(220.0, 268.0);
+    let body_h = (dialog_h - 48.0 - 54.0).max(96.0);
+
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
         "candy_error_recovery",
         stage_rect,
         420.0,
-        248.0,
+        dialog_h,
         tokens,
         |ui| {
-            if modal_header_bar(ui, &mut state.icons, &title, tokens) {
-                action = Some(0);
-            }
+            // Custom semantic warning header (`48px` with WarningTriangle + amber title + Close)
+            let w = ui.available_width();
             Frame::new()
-                .inner_margin(Margin::symmetric(20, 14))
+                .inner_margin(Margin::symmetric(20, 9))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if let Some(p) = &path_opt {
-                        Frame::new()
-                            .fill(tokens.pill_track)
-                            .stroke(Stroke::new(1.0, tokens.border_subtle))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    egui::RichText::new(p)
-                                        .size(FONT_XS)
-                                        .monospace()
-                                        .color(tokens.fg_secondary),
-                                );
-                            });
-                        ui.add_space(10.0);
-                    }
-                    ui.label(
-                        egui::RichText::new(&detail)
-                            .size(FONT_SM)
-                            .color(tokens.fg_secondary),
-                    );
+                    ui.set_width((w - 40.0).max(120.0));
+                    ui.set_min_height(30.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::Close,
+                            28.0,
+                            13.0,
+                            tokens,
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(0);
+                        }
+                        ui.add_space(8.0);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (ir, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            paint_icon_in_rect(
+                                ui,
+                                &mut state.icons,
+                                IconKind::WarningTriangle,
+                                ir,
+                                15.0,
+                                tokens.accent_hdr,
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&title)
+                                        .size(FONT_MD)
+                                        .strong()
+                                        .color(tokens.accent_hdr),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
                 });
+            let hy = ui.cursor().top();
+            ui.painter().line_segment(
+                [
+                    Pos2::new(ui.cursor().left(), hy),
+                    Pos2::new(ui.cursor().left() + w, hy),
+                ],
+                Stroke::new(1.0, tokens.border_subtle),
+            );
+
+            ScrollArea::vertical()
+                .id_salt("candy_error_card_scroll")
+                .max_height(body_h)
+                .min_scrolled_height(body_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(20, 14))
+                        .show(ui, |ui| {
+                            ui.set_width((w - 40.0).max(120.0));
+                            if let Some(p) = &path_opt {
+                                Frame::new()
+                                    .fill(tokens.pill_track)
+                                    .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            egui::RichText::new(p)
+                                                .size(FONT_XS)
+                                                .monospace()
+                                                .color(tokens.fg_secondary),
+                                        );
+                                    });
+                                ui.add_space(10.0);
+                            }
+                            ui.label(
+                                egui::RichText::new(&detail_line)
+                                    .size(FONT_SM)
+                                    .color(tokens.fg_secondary),
+                            );
+                        });
+                });
+
             modal_footer_bar(ui, tokens, |ui| {
-                if secondary_button(ui, "移除记录", ButtonTone::Danger, false, tokens).clicked() {
+                if secondary_button(
+                    ui,
+                    &remove_lbl,
+                    ButtonTone::Danger,
+                    !can_remove,
+                    tokens,
+                )
+                .clicked()
+                {
                     action = Some(1);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if primary_button(ui, "重新定位", false, tokens).clicked() {
+                    if primary_button(ui, &relocate_lbl, false, tokens).clicked() {
                         action = Some(3);
                     }
-                    if secondary_button(ui, "跳下一项", ButtonTone::Normal, false, tokens).clicked()
+                    if secondary_button(
+                        ui,
+                        &skip_lbl,
+                        ButtonTone::Normal,
+                        !can_skip,
+                        tokens,
+                    )
+                    .clicked()
                     {
                         action = Some(2);
                     }
@@ -701,7 +1013,17 @@ fn render_error_recovery_card(
     if scrim_clicked || action == Some(0) {
         state.ui.error_card = None;
     } else if action == Some(1) {
-        if let Some(cur) = state.current_index {
+        // Only remove the specific failed record (by path if provided) rather than deleting an unrelated playing item!
+        if let Some(target_path) = &path_opt {
+            if let Some(idx) = state.playlist.iter().position(|e| match &e.source {
+                PlaylistSource::LocalFile(p) => p.to_string_lossy() == target_path.as_str(),
+                PlaylistSource::RemoteUri(u) => u == target_path,
+                PlaylistSource::Demo(_) => false,
+            }) {
+                state.remove_playlist_index(idx);
+            }
+            state.recent_history.retain(|h| h.path != *target_path);
+        } else if let Some(cur) = state.current_index {
             state.remove_playlist_index(cur);
         }
         state.ui.error_card = None;
@@ -714,7 +1036,7 @@ fn render_error_recovery_card(
     }
 }
 
-/// Exact GPUI Right-Click Context Menus (`p: 6, r: 12, l3_modal, border_modal`, `h: 30` rows + optical `kbd_badge`).
+/// Exact GPUI Right-Click Context Menus (`p: 6, r: 12, l3_modal, border_modal`, `h: 30` rows + scrollable clamp).
 fn render_context_menu(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -722,19 +1044,28 @@ fn render_context_menu(
     menu: ContextMenuKind,
     tokens: &ThemeTokens,
 ) {
-    let (raw_pos, width, est_h) = match &menu {
-        ContextMenuKind::Canvas { pos } => (*pos, 260.0, 440.0),
-        ContextMenuKind::PlaylistRow { pos, .. } => (*pos, 216.0, 176.0),
-        ContextMenuKind::Timeline { pos, .. } => (*pos, 224.0, 200.0),
+    let max_menu_h = (stage_rect.height() - 24.0).max(120.0);
+    let (raw_pos, width, est_h, anchor_above) = match &menu {
+        ContextMenuKind::Canvas { pos } => (*pos, 264.0, 560.0f32.min(max_menu_h), false),
+        ContextMenuKind::PlaylistRow { pos, .. } => (*pos, 224.0, 210.0f32.min(max_menu_h), false),
+        ContextMenuKind::Timeline { pos, .. } => (*pos, 232.0, 264.0f32.min(max_menu_h), true),
     };
-    let pos = Pos2::new(
-        raw_pos
-            .x
-            .clamp(stage_rect.left() + 8.0, (stage_rect.right() - width - 8.0).max(stage_rect.left() + 8.0)),
-        raw_pos
-            .y
-            .clamp(stage_rect.top() + 8.0, (stage_rect.bottom() - est_h - 8.0).max(stage_rect.top() + 8.0)),
+    let pos_x = raw_pos.x.clamp(
+        stage_rect.left() + 8.0,
+        (stage_rect.right() - width - 8.0).max(stage_rect.left() + 8.0),
     );
+    let pos_y = if anchor_above {
+        (raw_pos.y - est_h - 8.0).clamp(
+            stage_rect.top() + 8.0,
+            (stage_rect.bottom() - est_h - 8.0).max(stage_rect.top() + 8.0),
+        )
+    } else {
+        raw_pos.y.clamp(
+            stage_rect.top() + 8.0,
+            (stage_rect.bottom() - est_h - 8.0).max(stage_rect.top() + 8.0),
+        )
+    };
+    let pos = Pos2::new(pos_x, pos_y);
 
     let t = crate::components::motion::animate_enter(
         ctx,
@@ -743,6 +1074,10 @@ fn render_context_menu(
         140.0,
     );
     let drop_y = -crate::components::motion::travel_px(5.0) * (1.0 - t);
+
+    let is_empty = state.stage_mode == StageMode::Empty;
+    let is_audio = state.stage_mode == StageMode::Audio;
+    let is_video = state.stage_mode == StageMode::Video;
 
     let mut close_menu = false;
     let resp = Area::new(Id::unique("candy_context_menu"))
@@ -765,127 +1100,579 @@ fn render_context_menu(
                 })
                 .show(ui, |ui| {
                     ui.set_width(width - 12.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    match &menu {
-                        ContextMenuKind::Canvas { .. } => {
-                            let play_lbl = if state.active_paused() { "播放" } else { "暂停" };
-                            let play_icon = if state.active_paused() {
-                                IconKind::Play
-                            } else {
-                                IconKind::Pause
-                            };
-                            if menu_item_row(ui, &mut state.icons, Some(play_icon), play_lbl, Some("Space"), false, tokens).clicked() {
-                                state.toggle_play_pause();
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Stop), "停止播放", None, false, tokens).clicked() {
-                                state.stop_playback();
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::FastForward), "跳转到时间…", Some("Ctrl+G"), false, tokens).clicked() {
-                                state.show_goto_time = true;
-                                close_menu = true;
-                            }
-                            menu_separator(ui, tokens);
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Folder), "打开文件…", Some("Ctrl+O"), false, tokens).clicked() {
-                                state.open_files_dialog(ctx);
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Folder), "打开文件夹…", None, false, tokens).clicked() {
-                                state.open_folder_dialog(ctx);
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::TabLink), "打开网络地址 / NAS…", Some("Ctrl+U"), false, tokens).clicked() {
-                                state.show_open_url = true;
-                                close_menu = true;
-                            }
-                            menu_separator(ui, tokens);
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Sliders), "画面与色彩调节", None, false, tokens).clicked() {
-                                state.toggle_popover(ActivePopover::Video);
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Camera), "视频截图", Some("S"), false, tokens).clicked() {
-                                state.take_screenshot();
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::GridSheet), "生成视频预览墙…", None, false, tokens).clicked() {
-                                state.ui.show_contact_sheet = true;
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::TabPlayCircle), "截取动态 GIF…", None, false, tokens).clicked() {
-                                state.ui.gif_start_sec = state.active_position_sec();
-                                state.ui.show_gif_snap = true;
-                                close_menu = true;
-                            }
-                            menu_separator(ui, tokens);
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::MiniPlayer), "迷你音乐模式", Some("Ctrl+M"), false, tokens).clicked() {
-                                state.toggle_mini_mode(ctx);
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Search), "全局快速搜索", Some("Ctrl+K"), false, tokens).clicked() {
-                                state.ui.show_quick_search = true;
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Playlist), "播放列表", Some("P"), false, tokens).clicked() {
-                                state.show_playlist = !state.show_playlist;
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::TabMonitorAv), "媒体与引擎规格", Some("Tab"), false, tokens).clicked() {
-                                state.show_specs_card = !state.show_specs_card;
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Settings), "偏好设置", None, false, tokens).clicked() {
-                                state.show_settings = true;
-                                close_menu = true;
-                            }
-                        }
-                        ContextMenuKind::PlaylistRow { index, .. } => {
-                            let idx = *index;
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Play), "立即播放", None, false, tokens).clicked() {
-                                state.play_index(ctx, idx);
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Folder), "在资源管理器中显示", None, false, tokens).clicked() {
-                                if let Some(crate::state::PlaylistSource::LocalFile(p)) = state.playlist.get(idx).map(|e| &e.source) {
-                                    let _ = state.platform.reveal_in_file_manager(p);
+                    ScrollArea::vertical()
+                        .id_salt("candy_ctx_menu_scroll")
+                        .max_height((max_menu_h - 12.0).max(100.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            match &menu {
+                                ContextMenuKind::Canvas { .. } => {
+                                    let play_lbl = if state.active_paused() {
+                                        state.i18n.tr("tip_play").to_string()
+                                    } else {
+                                        state.i18n.tr("tip_pause").to_string()
+                                    };
+                                    let play_icon = if state.active_paused() {
+                                        IconKind::Play
+                                    } else {
+                                        IconKind::Pause
+                                    };
+                                    let stop_lbl = state.i18n.tr("ctx_stop_playback").to_string();
+                                    let goto_lbl = state.i18n.tr("ctx_goto_time_dots").to_string();
+                                    let open_file_lbl =
+                                        state.i18n.tr("ctx_open_file_dots").to_string();
+                                    let open_folder_lbl =
+                                        state.i18n.tr("ctx_open_folder_dots").to_string();
+                                    let open_url_lbl =
+                                        state.i18n.tr("ctx_open_url_dots").to_string();
+                                    let win_size_lbl = state.i18n.tr("window_size").to_string();
+                                    let video_lbl = state.i18n.tr("video_tune").to_string();
+                                    let audio_toggle_lbl = if state.audio_only_mode {
+                                        state.i18n.tr("restore_video").to_string()
+                                    } else {
+                                        state.i18n.tr("audio_only_mode").to_string()
+                                    };
+                                    let shot_lbl = state.i18n.tr("tools_screenshot").to_string();
+                                    let cs_lbl =
+                                        state.i18n.tr("ctx_contact_sheet_dots").to_string();
+                                    let gif_lbl = state.i18n.tr("ctx_gif_snap_dots").to_string();
+                                    let mini_lbl = if state.mini_mode {
+                                        state.i18n.tr("ctx_exit_mini").to_string()
+                                    } else {
+                                        state.i18n.tr("ctx_enter_mini").to_string()
+                                    };
+                                    let qs_lbl = state.i18n.tr("ctx_quick_search").to_string();
+                                    let pl_lbl = state.i18n.tr("playlist").to_string();
+                                    let specs_lbl = state.i18n.tr("specs_title").to_string();
+                                    let settings_lbl = state.i18n.tr("settings_title").to_string();
+
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(play_icon),
+                                        &play_lbl,
+                                        Some("Space"),
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.toggle_play_pause();
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Stop),
+                                        &stop_lbl,
+                                        None,
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.stop_playback();
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::FastForward),
+                                        &goto_lbl,
+                                        Some("Ctrl+G"),
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_goto_time = true;
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Folder),
+                                        &open_file_lbl,
+                                        Some("Ctrl+O"),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.open_files_dialog(ctx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Folder),
+                                        &open_folder_lbl,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.open_folder_dialog(ctx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::TabLink),
+                                        &open_url_lbl,
+                                        Some("Ctrl+U"),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_open_url = true;
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    // GPUI inline Window Size preset chip row (`0.5x | 1.0x | 1.5x | 2.0x`)
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(ui.available_width(), 30.0),
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            let presets = ["0.5x", "1.0x", "1.5x", "2.0x"];
+                                            if let Some(p) = pill_group(
+                                                ui,
+                                                &presets,
+                                                state.ui.window_scale_preset,
+                                                tokens,
+                                            ) {
+                                                state.apply_window_scale_preset(ctx, p);
+                                                close_menu = true;
+                                            }
+                                            ui.with_layout(
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.add_space(6.0);
+                                                    ui.label(
+                                                        egui::RichText::new(&win_size_lbl)
+                                                            .size(FONT_XS)
+                                                            .color(tokens.fg_muted),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Sliders),
+                                        &video_lbl,
+                                        Some("Ctrl+E"),
+                                        false,
+                                        !is_video,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.toggle_popover(ActivePopover::Video);
+                                        close_menu = true;
+                                    }
+                                    let audio_only_disabled =
+                                        is_empty || (is_audio && !state.audio_only_mode);
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::LyricsNote),
+                                        &audio_toggle_lbl,
+                                        None,
+                                        false,
+                                        audio_only_disabled,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        let next = !state.audio_only_mode;
+                                        state.set_audio_only_mode(next);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Camera),
+                                        &shot_lbl,
+                                        Some("Alt+S"),
+                                        false,
+                                        !is_video,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.take_screenshot();
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::GridSheet),
+                                        &cs_lbl,
+                                        None,
+                                        false,
+                                        !is_video,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.show_contact_sheet = true;
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::TabPlayCircle),
+                                        &gif_lbl,
+                                        None,
+                                        false,
+                                        !is_video,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.gif_start_sec = state.active_position_sec();
+                                        state.ui.show_gif_snap = true;
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::MiniPlayer),
+                                        &mini_lbl,
+                                        Some("Ctrl+M"),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.toggle_mini_mode(ctx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Search),
+                                        &qs_lbl,
+                                        Some("Ctrl+K"),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.show_quick_search = true;
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Playlist),
+                                        &pl_lbl,
+                                        Some("L"),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_playlist = !state.show_playlist;
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::TabMonitorAv),
+                                        &specs_lbl,
+                                        Some("Tab"),
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_specs_card = !state.show_specs_card;
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Settings),
+                                        &settings_lbl,
+                                        Some("Ctrl+,"),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_settings = true;
+                                        close_menu = true;
+                                    }
                                 }
-                                close_menu = true;
+                                ContextMenuKind::PlaylistRow { index, .. } => {
+                                    let idx = *index;
+                                    let is_local = matches!(
+                                        state.playlist.get(idx).map(|e| &e.source),
+                                        Some(PlaylistSource::LocalFile(_))
+                                    );
+                                    let play_now = state.i18n.tr("ctx_play_now").to_string();
+                                    let reveal = state.i18n.tr("action_reveal_folder").to_string();
+                                    let siblings = state.i18n.tr("ctx_add_siblings").to_string();
+                                    let view_specs = state.i18n.tr("ctx_view_specs").to_string();
+                                    let remove =
+                                        state.i18n.tr("ctx_remove_from_list").to_string();
+
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Play),
+                                        &play_now,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.play_index(ctx, idx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Folder),
+                                        &reveal,
+                                        None,
+                                        false,
+                                        !is_local,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        if let Some(PlaylistSource::LocalFile(p)) =
+                                            state.playlist.get(idx).map(|e| &e.source)
+                                        {
+                                            if state.platform.reveal_in_file_manager(p).is_ok() {
+                                                let msg =
+                                                    state.i18n.tr("hud_revealed_folder").to_string();
+                                                state.show_toast(msg);
+                                            } else {
+                                                let msg =
+                                                    state.i18n.tr("hud_reveal_failed").to_string();
+                                                state.show_toast_kind(msg, ToastKind::Warning, None);
+                                            }
+                                        }
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Plus),
+                                        &siblings,
+                                        None,
+                                        false,
+                                        !is_local,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.add_sibling_episodes_for_index(ctx, idx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::TabMonitorAv),
+                                        &view_specs,
+                                        Some("Tab"),
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_specs_card = true;
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Trash),
+                                        &remove,
+                                        None,
+                                        true,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.remove_playlist_index(idx);
+                                        close_menu = true;
+                                    }
+                                }
+                                ContextMenuKind::Timeline { sec, .. } => {
+                                    let t = *sec;
+                                    let tc = format_timecode(t, false);
+                                    let hdr =
+                                        state.i18n.tr_fmt("ctx_time_point_fmt", &[("tc", &tc)]);
+                                    let set_a = state.i18n.tr("ctx_set_ab_a").to_string();
+                                    let set_b = state.i18n.tr("ctx_set_ab_b").to_string();
+                                    let clear_ab = state.i18n.tr("ctx_clear_ab").to_string();
+                                    let set_intro = state.i18n.tr("ctx_set_intro").to_string();
+                                    let set_outro = state.i18n.tr("ctx_set_outro").to_string();
+                                    let goto_lbl = state.i18n.tr("ctx_goto_time_dots").to_string();
+                                    let has_ab =
+                                        state.ab_loop_a.is_some() || state.ab_loop_b.is_some();
+
+                                    ui.label(
+                                        egui::RichText::new(format!("  {hdr}"))
+                                            .size(FONT_XS)
+                                            .monospace()
+                                            .color(tokens.fg_muted),
+                                    );
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::RepeatOne),
+                                        &set_a,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ab_loop_a = Some(t);
+                                        if state.ab_loop_b.is_some_and(|b| b <= t + 0.2) {
+                                            state.ab_loop_b = None;
+                                        }
+                                        let msg = state
+                                            .i18n
+                                            .tr_fmt("hud_ab_a_set_fmt", &[("tc", &tc)]);
+                                        state.show_toast(msg);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::RepeatOne),
+                                        &set_b,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        if let Some(a) = state.ab_loop_a {
+                                            if t > a + 0.2 {
+                                                state.ab_loop_b = Some(t);
+                                                let a_tc = format_timecode(a, false);
+                                                let msg = state.i18n.tr_fmt(
+                                                    "hud_ab_loop_fmt",
+                                                    &[("a", &a_tc), ("b", &tc)],
+                                                );
+                                                state.show_toast(msg);
+                                            } else {
+                                                let msg =
+                                                    state.i18n.tr("hud_ab_b_invalid").to_string();
+                                                state.show_toast_kind(msg, ToastKind::Warning, None);
+                                            }
+                                        } else {
+                                            state.ab_loop_a = Some(0.0);
+                                            if t > 0.2 {
+                                                state.ab_loop_b = Some(t);
+                                                let msg = state.i18n.tr_fmt(
+                                                    "hud_ab_loop_fmt",
+                                                    &[("a", "00:00"), ("b", &tc)],
+                                                );
+                                                state.show_toast(msg);
+                                            } else {
+                                                let msg =
+                                                    state.i18n.tr("hud_ab_b_invalid").to_string();
+                                                state.show_toast_kind(msg, ToastKind::Warning, None);
+                                            }
+                                        }
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Close),
+                                        &clear_ab,
+                                        None,
+                                        false,
+                                        !has_ab,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ab_loop_a = None;
+                                        state.ab_loop_b = None;
+                                        let msg = state.i18n.tr("hud_ab_cleared").to_string();
+                                        state.show_toast(msg);
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::FastForward),
+                                        &set_intro,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.intro_skip_sec = Some(t);
+                                        let msg = state
+                                            .i18n
+                                            .tr_fmt("hud_intro_set_fmt", &[("tc", &tc)]);
+                                        state.show_toast(msg);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Next),
+                                        &set_outro,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.outro_skip_sec = Some(t);
+                                        let msg = state
+                                            .i18n
+                                            .tr_fmt("hud_outro_set_fmt", &[("tc", &tc)]);
+                                        state.show_toast(msg);
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::FastForward),
+                                        &goto_lbl,
+                                        Some("Ctrl+G"),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_goto_time = true;
+                                        close_menu = true;
+                                    }
+                                }
                             }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::TabMonitorAv), "查看媒体规格", Some("Tab"), false, tokens).clicked() {
-                                state.show_specs_card = true;
-                                close_menu = true;
-                            }
-                            menu_separator(ui, tokens);
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::Trash), "从列表移除", None, true, tokens).clicked() {
-                                state.remove_playlist_index(idx);
-                                close_menu = true;
-                            }
-                        }
-                        ContextMenuKind::Timeline { sec, .. } => {
-                            let t = *sec;
-                            ui.label(
-                                egui::RichText::new(format!("时间点 {}", format_timecode(t, false)))
-                                    .size(FONT_XS)
-                                    .monospace()
-                                    .color(tokens.fg_muted),
-                            );
-                            menu_separator(ui, tokens);
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::RepeatOne), "设为 A-B 循环起点 A", None, false, tokens).clicked() {
-                                state.ab_loop_a = Some(t);
-                                state.show_toast(format!("已设 A 点: {}", format_timecode(t, false)));
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::RepeatOne), "设为 A-B 循环终点 B", None, false, tokens).clicked() {
-                                state.ab_loop_b = Some(t);
-                                state.show_toast(format!("已设 B 点: {}", format_timecode(t, false)));
-                                close_menu = true;
-                            }
-                            if menu_item_row(ui, &mut state.icons, Some(IconKind::FastForward), "跳转到此位置", None, false, tokens).clicked() {
-                                state.seek_to(t);
-                                close_menu = true;
-                            }
-                        }
-                    }
+                        });
                 });
         });
 

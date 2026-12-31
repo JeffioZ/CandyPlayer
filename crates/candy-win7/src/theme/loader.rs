@@ -65,13 +65,16 @@ mod tests {
 
     fn extract_i18n_keys(src: &str) -> Vec<String> {
         let mut keys = Vec::new();
-        for needle in ["i18n.tr(\"", "i18n.tr_fmt(\""] {
+        for needle in [".tr(", ".tr_fmt("] {
             let mut rest = src;
             while let Some(pos) = rest.find(needle) {
                 rest = &rest[pos + needle.len()..];
-                if let Some(end) = rest.find('"') {
-                    keys.push(rest[..end].to_string());
-                    rest = &rest[end + 1..];
+                let trimmed = rest.trim_start();
+                if let Some(after_q) = trimmed.strip_prefix('"')
+                    && let Some(end) = after_q.find('"')
+                {
+                    keys.push(after_q[..end].to_string());
+                    rest = &after_q[end + 1..];
                 }
             }
         }

@@ -1,16 +1,22 @@
 //! 1:1 Empty-Stage Welcome Screen matching `candy-ui/src/chrome/empty_stage.rs`:
 //! - Candy V3-B animated `CadenceAuraState` logo (0fps static rest, interactive Tap-to-Tick)
 //! - Continuous height-driven responsive scaling (`270px..430px`)
-//! - Exact pill-shaped split `＋ 打开文件 | ▾` combo button with upward/downward flip dropdown
+//! - Dynamic-width pill-shaped split `＋ 打开文件 | ▾` combo button with `Order::Foreground` flip dropdown
 
 use crate::components::icons::{IconKind, paint_icon_in_rect};
 use crate::state::{ActivePopover, PlayerState};
-use crate::theme::tokens::{FONT_BASE, FONT_SM, RADIUS_PILL};
+use crate::theme::tokens::{FONT_BASE, RADIUS_PILL};
 use egui::{
-    Area, Color32, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, Sense, Stroke, Vec2,
+    Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Margin, Order, Pos2, Rect, Sense,
+    Stroke, Vec2,
 };
 
-pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect) {
+pub fn render_empty_stage(
+    state: &mut PlayerState,
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    rect: Rect,
+) {
     let tokens = state.tokens();
     ui.painter().rect_filled(rect, 0.0, tokens.l0_stage);
 
@@ -29,6 +35,8 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
     let title_size = lerp(15.0, 18.0, t_all);
     let cta_h = lerp(34.0, 38.0, t_all);
     let cta_mt = lerp(8.0, 10.0, t_all);
+    let cta_pl = lerp(16.0, 20.0, t_all);
+    let cta_pr = lerp(13.0, 16.0, t_all);
 
     let est_title_h = title_size * 1.33;
     let est_sub_h = if t_sub > 0.01 { 22.0 * t_sub } else { 0.0 };
@@ -36,7 +44,7 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
     let safe_h = (win_h - 132.0).max(0.0);
     let top_y = rect.top() + 40.0 + (safe_h - est_content_h).max(0.0) * 0.5;
     let space_below_cta = 92.0 + (safe_h - est_content_h).max(0.0) * 0.5;
-    let flip_dropdown_up = space_below_cta < 150.0;
+    let flip_dropdown_up = space_below_cta < 129.0;
 
     let center_x = rect.center().x;
 
@@ -62,18 +70,19 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
         state.cadence.trigger_tap();
     }
 
-    // 2. Title & Subtitle
+    // 2. Title & Subtitle (`FONT_BASE` 13px matching GPUI!)
     let mut cursor_y = top_y + logo_box + 4.0;
+    let app_name = state.i18n.tr("app_name").to_string();
     ui.painter().text(
         Pos2::new(center_x, cursor_y + est_title_h * 0.5),
-        egui::Align2::CENTER_CENTER,
-        "CandyPlayer",
-        egui::FontId::proportional(title_size),
+        Align2::CENTER_CENTER,
+        &app_name,
+        FontId::proportional(title_size),
         tokens.fg_primary,
     );
     cursor_y += est_title_h;
 
-    if t_sub > 0.05 {
+    if t_sub > 0.01 {
         let sub_alpha = (t_sub * 255.0).round() as u8;
         let sub_color = Color32::from_rgba_unmultiplied(
             tokens.fg_secondary.r(),
@@ -83,17 +92,25 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
         );
         ui.painter().text(
             Pos2::new(center_x, cursor_y + est_sub_h * 0.5),
-            egui::Align2::CENTER_CENTER,
+            Align2::CENTER_CENTER,
             state.i18n.tr("empty_sub"),
-            egui::FontId::proportional(FONT_SM),
+            FontId::proportional(FONT_BASE),
             sub_color,
         );
         cursor_y += est_sub_h;
     }
 
-    // 3. Pill-shaped split `＋ 打开文件 | ▾` CTA button (exact GPUI proportions!)
+    // 3. Dynamic-width pill-shaped split `＋ 打开文件 | ▾` CTA button (fits all 4 locales cleanly!)
+    let open_label = state.i18n.tr("open_file").to_string();
+    let label_g = ui.painter().layout_no_wrap(
+        open_label.clone(),
+        FontId::proportional(FONT_BASE),
+        tokens.fg_inverse,
+    );
     let cta_top = cursor_y + cta_mt;
-    let main_w = 122.0;
+    let main_w = (cta_pl + 15.0 + 7.0 + label_g.size().x + cta_pr)
+        .max(116.0)
+        .ceil();
     let caret_w = 34.0;
     let total_w = main_w + 1.0 + caret_w;
     let pill_rect = Rect::from_min_size(
@@ -101,8 +118,10 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
         Vec2::new(total_w, cta_h),
     );
     let main_rect = Rect::from_min_size(pill_rect.min, Vec2::new(main_w, cta_h));
-    let div_rect = Rect::from_min_size(Pos2::new(main_rect.right(), cta_top), Vec2::new(1.0, cta_h));
-    let caret_rect = Rect::from_min_size(Pos2::new(div_rect.right(), cta_top), Vec2::new(caret_w, cta_h));
+    let div_rect =
+        Rect::from_min_size(Pos2::new(main_rect.right(), cta_top), Vec2::new(1.0, cta_h));
+    let caret_rect =
+        Rect::from_min_size(Pos2::new(div_rect.right(), cta_top), Vec2::new(caret_w, cta_h));
 
     // Soft ambient shadow beneath CTA pill
     ui.painter().rect_filled(
@@ -139,7 +158,8 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
         },
         main_fill,
     );
-    ui.painter().rect_filled(div_rect, 0.0, Color32::from_black_alpha(48));
+    ui.painter()
+        .rect_filled(div_rect, 0.0, Color32::from_black_alpha(48));
     ui.painter().rect_filled(
         caret_rect,
         CornerRadius {
@@ -152,15 +172,22 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
     );
 
     let plus_box = Rect::from_center_size(
-        Pos2::new(main_rect.left() + 26.0, main_rect.center().y),
+        Pos2::new(main_rect.left() + cta_pl + 7.5, main_rect.center().y),
         Vec2::splat(16.0),
     );
-    paint_icon_in_rect(ui, &mut state.icons, IconKind::Plus, plus_box, 14.0, tokens.fg_inverse);
+    paint_icon_in_rect(
+        ui,
+        &mut state.icons,
+        IconKind::Plus,
+        plus_box,
+        14.0,
+        tokens.fg_inverse,
+    );
     ui.painter().text(
-        Pos2::new(main_rect.left() + 42.0, main_rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        state.i18n.tr("open_file"),
-        egui::FontId::proportional(FONT_BASE),
+        Pos2::new(main_rect.left() + cta_pl + 22.0, main_rect.center().y),
+        Align2::LEFT_CENTER,
+        &open_label,
+        FontId::proportional(FONT_BASE),
         tokens.fg_inverse,
     );
 
@@ -189,8 +216,7 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
         state.toggle_popover(ActivePopover::OpenSplitMenu);
     }
 
-    // 4. Split dropdown menu — 1:1 GPUI (`w: 184px, p: 5px, r: 12px, bg: l3_modal, border_glass`)
-    //    with restrained 150ms open / 110ms close fade & 6px settle.
+    // 4. Split dropdown menu (`Order::Foreground` so it is NEVER occluded by control bar or titlebar!)
     let split_t = crate::components::motion::animate_presence(
         ctx,
         "candy_open_split_dropdown_presence",
@@ -199,23 +225,23 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
         110.0,
     );
     if split_t > 0.005 {
-        let menu_w = 184.0;
+        let menu_w = 188.0;
         let travel = crate::components::motion::travel_px(6.0) * (1.0 - split_t);
         let (menu_pos, pivot) = if flip_dropdown_up {
             (
                 Pos2::new(pill_rect.center().x, pill_rect.top() - 8.0 + travel),
-                egui::Align2::CENTER_BOTTOM,
+                Align2::CENTER_BOTTOM,
             )
         } else {
             (
                 Pos2::new(pill_rect.center().x, pill_rect.bottom() + 8.0 - travel),
-                egui::Align2::CENTER_TOP,
+                Align2::CENTER_TOP,
             )
         };
 
         let mut action: Option<u8> = None;
         let menu_resp = Area::new(Id::unique("candy_open_split_dropdown"))
-            .order(Order::Middle)
+            .order(Order::Foreground)
             .fade_in(false)
             .fixed_pos(menu_pos)
             .pivot(pivot)
@@ -231,7 +257,7 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
                         offset: [0, 8],
                         blur: 22,
                         spread: 0,
-                        color: egui::Color32::from_black_alpha(140),
+                        color: Color32::from_black_alpha(140),
                     })
                     .show(ui, |ui| {
                         ui.set_width(menu_w - 10.0);
@@ -301,8 +327,9 @@ pub fn render_empty_stage(state: &mut PlayerState, ui: &mut egui::Ui, ctx: &egui
                 state.show_open_url = true;
             }
             Some(3) => {
+                // GPUI parity: Open Disc / ISO opens file picker for `.iso` / media files!
                 state.active_popover = None;
-                state.open_folder_dialog(ctx);
+                state.open_files_dialog(ctx);
             }
             _ => {}
         }

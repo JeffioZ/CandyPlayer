@@ -6,12 +6,12 @@
 
 use crate::components::icons::{IconAtlas, IconKind, icon_button, paint_icon_in_rect};
 use crate::theme::tokens::{
-    FONT_LG, FONT_MD, FONT_SM, FONT_XS, RADIUS_MD, RADIUS_MODAL, RADIUS_PILL, RADIUS_SM,
+    FONT_BASE, FONT_MD, FONT_SM, FONT_XS, RADIUS_MD, RADIUS_MODAL, RADIUS_PILL, RADIUS_SM,
     ThemeTokens,
 };
 use egui::{
     Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, Response, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2,
+    Rect, Response, ScrollArea, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,11 +210,15 @@ pub fn modal_header_bar(
         ],
         Stroke::new(1.0, tokens.border_subtle),
     );
-    ui.painter().text(
+    let title_clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 20.0, rect.top()),
+        Pos2::new((rect.right() - 56.0).max(rect.left() + 40.0), rect.bottom()),
+    );
+    ui.painter().with_clip_rect(title_clip).text(
         Pos2::new(rect.left() + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(FONT_LG),
+        FontId::proportional(FONT_MD),
         tokens.fg_primary,
     );
     let close_rect = Rect::from_center_size(
@@ -227,18 +231,28 @@ pub fn modal_header_bar(
         Sense::click(),
     );
     let hovered = resp.hovered();
-    if hovered {
+    let pressed = resp.is_pointer_button_down_on();
+    if pressed {
+        ui.painter()
+            .rect_filled(close_rect, CornerRadius::same(RADIUS_SM), tokens.icon_pressed);
+    } else if hovered {
         ui.painter()
             .rect_filled(close_rect, CornerRadius::same(RADIUS_SM), tokens.icon_hover);
+    }
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     paint_icon_in_rect(
         ui,
         atlas,
         IconKind::Close,
-        close_rect,
+        if pressed {
+            close_rect.translate(Vec2::new(0.0, 1.0))
+        } else {
+            close_rect
+        },
         13.0,
-        if hovered {
+        if hovered || pressed {
             tokens.fg_icon_hover
         } else {
             tokens.fg_icon
@@ -250,23 +264,27 @@ pub fn modal_header_bar(
     closed
 }
 
-/// Exact GPUI `modal_footer_bar` (`px: 20, py: 12, border_t: 1px border_subtle`).
+/// Exact GPUI `modal_footer_bar` (`px: 20, py: 12, border_t: 1px border_subtle`, fixed `30px` row).
 pub fn modal_footer_bar(ui: &mut Ui, tokens: &ThemeTokens, add_contents: impl FnOnce(&mut Ui)) {
-    let top_y = ui.cursor().top();
-    let w = ui.available_width();
+    let w = ui.available_width().max(120.0);
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::hover());
     ui.painter().line_segment(
         [
-            Pos2::new(ui.cursor().left(), top_y + 0.5),
-            Pos2::new(ui.cursor().left() + w, top_y + 0.5),
+            Pos2::new(outer.left(), outer.top() + 0.5),
+            Pos2::new(outer.right(), outer.top() + 0.5),
         ],
         Stroke::new(1.0, tokens.border_subtle),
     );
-    Frame::new()
-        .inner_margin(Margin::symmetric(20, 12))
-        .show(ui, |ui| {
-            ui.set_width((w - 40.0).max(0.0));
-            ui.with_layout(Layout::left_to_right(Align::Center), add_contents);
-        });
+    let inner = Rect::from_min_max(
+        Pos2::new(outer.left() + 20.0, outer.top() + 12.0),
+        Pos2::new(outer.right() - 20.0, outer.bottom() - 12.0),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+        add_contents,
+    );
 }
 
 /// GPUI Primary CTA button (`h: 30, px: 14, r: 8, accent_primary, fg_inverse, 12px`).
@@ -292,9 +310,10 @@ pub fn primary_button(
         Sense::click()
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), sense);
+    let pressed = !disabled && resp.is_pointer_button_down_on();
     let bg = if disabled {
         tokens.control_fill
-    } else if resp.is_pointer_button_down_on() {
+    } else if pressed {
         tokens.accent_primary_active
     } else if resp.hovered() {
         tokens.accent_primary_hover
@@ -308,8 +327,13 @@ pub fn primary_button(
     } else {
         tokens.fg_inverse
     };
+    let text_center = if pressed {
+        rect.center() + Vec2::new(0.0, 1.0)
+    } else {
+        rect.center()
+    };
     ui.painter()
-        .text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
+        .text(text_center, Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
     if !disabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -336,11 +360,12 @@ pub fn secondary_button(
         Sense::click()
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), sense);
+    let pressed = !disabled && resp.is_pointer_button_down_on();
     let (bg, border, fg) = if disabled {
         (
             tokens.pill_track,
             tokens.border_subtle,
-            tokens.fg_muted.gamma_multiply(0.6),
+            tokens.fg_muted.gamma_multiply(0.55),
         )
     } else {
         let fg = match tone {
@@ -348,30 +373,20 @@ pub fn secondary_button(
             ButtonTone::Amber => tokens.accent_hdr,
             ButtonTone::Danger => tokens.accent_danger,
         };
-        let border = match tone {
-            ButtonTone::Normal => {
-                if resp.hovered() {
-                    tokens.border_control_hover
-                } else {
-                    tokens.border_control
-                }
-            }
-            ButtonTone::Amber => tokens.accent_hdr_border,
-            ButtonTone::Danger => tokens.accent_danger.gamma_multiply(0.55),
+        let border = if pressed {
+            tokens.border_control_pressed
+        } else if resp.hovered() {
+            tokens.border_control_hover
+        } else {
+            tokens.border_control
         };
-        let bg = if resp.is_pointer_button_down_on() {
+        // GPUI button.rs:170-178: Danger & Amber keep crisp `control_hover` bg on hover (never red-on-red!)
+        let bg = if pressed {
             tokens.control_pressed
         } else if resp.hovered() {
-            match tone {
-                ButtonTone::Amber => tokens.accent_hdr_bg,
-                ButtonTone::Danger => tokens.danger_surface,
-                ButtonTone::Normal => tokens.control_hover,
-            }
+            tokens.control_hover
         } else {
-            match tone {
-                ButtonTone::Amber => tokens.accent_hdr_bg,
-                _ => tokens.control_fill,
-            }
+            tokens.control_fill
         };
         (bg, border, fg)
     };
@@ -383,15 +398,20 @@ pub fn secondary_button(
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
+    let text_center = if pressed {
+        rect.center() + Vec2::new(0.0, 1.0)
+    } else {
+        rect.center()
+    };
     ui.painter()
-        .text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
+        .text(text_center, Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
     if !disabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
 }
 
-/// GPUI Ghost text button (`h: 28, px: 10, r: 8, transparent -> icon_hover`).
+/// GPUI Ghost text button (`h: 28, px: 10, r: 8, transparent -> control_fill`).
 pub fn ghost_button(ui: &mut Ui, label: &str, disabled: bool, tokens: &ThemeTokens) -> Response {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -405,20 +425,35 @@ pub fn ghost_button(ui: &mut Ui, label: &str, disabled: bool, tokens: &ThemeToke
         Sense::click()
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), sense);
-    if !disabled && resp.hovered() {
+    let pressed = !disabled && resp.is_pointer_button_down_on();
+    if pressed {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(RADIUS_SM), tokens.icon_hover);
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), tokens.row_pressed);
+    } else if !disabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), tokens.control_fill);
+    }
+    if !disabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let fg = if disabled {
         tokens.fg_muted.gamma_multiply(0.55)
-    } else if resp.hovered() {
+    } else if resp.hovered() || pressed {
         tokens.fg_primary
     } else {
         tokens.fg_secondary
     };
-    ui.painter()
-        .text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
+    ui.painter().text(
+        if pressed {
+            rect.center() + Vec2::new(0.0, 1.0)
+        } else {
+            rect.center()
+        },
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(FONT_SM),
+        fg,
+    );
     resp
 }
 
@@ -426,17 +461,19 @@ pub fn ghost_button(ui: &mut Ui, label: &str, disabled: bool, tokens: &ThemeToke
 pub fn dashed_add_button(ui: &mut Ui, label: &str, tokens: &ThemeTokens) -> Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
-    let bg = if resp.hovered() {
-        tokens.control_fill
+    let pressed = resp.is_pointer_button_down_on();
+    let bg = if pressed {
+        tokens.row_pressed
+    } else if resp.hovered() {
+        tokens.control_hover
     } else {
         tokens.pill_track
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
-    // Crisp dashed border around the 8px rounded box.
     let stroke = Stroke::new(
         1.0,
-        if resp.hovered() {
+        if resp.hovered() || pressed {
             tokens.border_control_hover
         } else {
             tokens.border_glass
@@ -467,11 +504,15 @@ pub fn dashed_add_button(ui: &mut Ui, label: &str, tokens: &ThemeTokens) -> Resp
         y += dash + gap;
     }
     ui.painter().text(
-        rect.center(),
+        if pressed {
+            rect.center() + Vec2::new(0.0, 1.0)
+        } else {
+            rect.center()
+        },
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(FONT_SM),
-        if resp.hovered() {
+        if resp.hovered() || pressed {
             tokens.fg_primary
         } else {
             tokens.fg_secondary
@@ -491,6 +532,17 @@ pub fn pill_group(
     active: Option<usize>,
     tokens: &ThemeTokens,
 ) -> Option<usize> {
+    pill_group_ex(ui, options, active, false, tokens)
+}
+
+/// Segmented pill group with optional `disabled` state matching GPUI `pill_group_disabled`.
+pub fn pill_group_ex(
+    ui: &mut Ui,
+    options: &[&str],
+    active: Option<usize>,
+    disabled: bool,
+    tokens: &ThemeTokens,
+) -> Option<usize> {
     let mut clicked = None;
     let item_widths: Vec<f32> = options
         .iter()
@@ -498,50 +550,62 @@ pub fn pill_group(
             let g = ui
                 .painter()
                 .layout_no_wrap((*s).to_owned(), FontId::proportional(FONT_SM), tokens.fg_primary);
-            (g.size().x + 20.0).max(38.0).ceil()
+            (g.size().x + 18.0).max(28.0).ceil()
         })
         .collect();
     let total_w = item_widths.iter().sum::<f32>() + 4.0 + (options.len().saturating_sub(1) as f32) * 2.0;
     let (outer, outer_resp) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
-    ui.painter()
-        .rect_filled(outer, CornerRadius::same(RADIUS_SM), tokens.pill_track);
+    let alpha = if disabled { 0.42 } else { 1.0 };
+    ui.painter().rect_filled(
+        outer,
+        CornerRadius::same(RADIUS_SM),
+        tokens.pill_track.gamma_multiply(alpha),
+    );
     ui.painter().rect_stroke(
         outer,
         CornerRadius::same(RADIUS_SM),
-        Stroke::new(1.0, tokens.border_subtle),
+        Stroke::new(1.0, tokens.border_subtle.gamma_multiply(alpha)),
         StrokeKind::Inside,
     );
 
     let mut x = outer.left() + 2.0;
     for (idx, (&label, &w)) in options.iter().zip(item_widths.iter()).enumerate() {
         let item_rect = Rect::from_min_size(Pos2::new(x, outer.top() + 2.0), Vec2::new(w, 24.0));
-        let resp = ui.interact(item_rect, outer_resp.id.with(idx), Sense::click());
+        let sense = if disabled { Sense::hover() } else { Sense::click() };
+        let resp = ui.interact(item_rect, outer_resp.id.with(idx), sense);
         let is_active = active == Some(idx);
+        let pressed = !disabled && resp.is_pointer_button_down_on();
         if is_active {
+            ui.painter().rect_filled(
+                item_rect,
+                CornerRadius::same(6),
+                tokens.accent_primary.gamma_multiply(alpha),
+            );
+        } else if pressed {
             ui.painter()
-                .rect_filled(item_rect, CornerRadius::same(6), tokens.accent_primary);
-        } else if resp.hovered() {
+                .rect_filled(item_rect, CornerRadius::same(6), tokens.row_pressed);
+        } else if !disabled && resp.hovered() {
             ui.painter()
-                .rect_filled(item_rect, CornerRadius::same(6), tokens.icon_hover);
+                .rect_filled(item_rect, CornerRadius::same(6), tokens.control_fill);
         }
         let fg = if is_active {
-            tokens.fg_inverse
-        } else if resp.hovered() {
+            tokens.fg_inverse.gamma_multiply(alpha)
+        } else if !disabled && resp.hovered() {
             tokens.fg_primary
         } else {
-            tokens.fg_secondary
+            tokens.fg_secondary.gamma_multiply(alpha)
         };
-        ui.painter().text(
+        ui.painter().with_clip_rect(item_rect).text(
             item_rect.center(),
             Align2::CENTER_CENTER,
             label,
             FontId::proportional(FONT_SM),
             fg,
         );
-        if resp.hovered() {
+        if !disabled && resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if resp.clicked() {
+        if !disabled && resp.clicked() {
             clicked = Some(idx);
         }
         x += w + 2.0;
@@ -549,7 +613,8 @@ pub fn pill_group(
     clicked
 }
 
-/// Exact GPUI `pill_tabs_full` / `pill_group_optional_full` (full available width, equal segments, `h: 30` outer / `h: 26` item).
+/// Exact GPUI `pill_tabs_full` / `pill_group_optional_full` (full available width, equal segments,
+/// `h: 30` outer / `h: 26` item, smooth sliding active thumb).
 pub fn pill_tabs_full(
     ui: &mut Ui,
     id_salt: &str,
@@ -569,10 +634,25 @@ pub fn pill_tabs_full(
         StrokeKind::Inside,
     );
     let n = options.len().max(1);
-    let gap = 2.0;
-    let item_w = ((total_w - 4.0 - gap * (n.saturating_sub(1) as f32)) / (n as f32)).max(24.0);
+    let item_w = ((total_w - 4.0) / (n as f32)).max(24.0);
+
+    if let Some(active_idx) = active {
+        let target_x = (active_idx.min(n - 1) as f32) * item_w;
+        let anim_x = ui.ctx().animate_value_with_time(
+            ui.make_persistent_id(format!("{id_salt}_thumb_x")),
+            target_x,
+            crate::components::motion::motion_secs(150.0),
+        );
+        let thumb_rect = Rect::from_min_size(
+            Pos2::new(outer.left() + 2.0 + anim_x, outer.top() + 2.0),
+            Vec2::new(item_w, 26.0),
+        );
+        ui.painter()
+            .rect_filled(thumb_rect, CornerRadius::same(6), tokens.accent_primary);
+    }
+
     for (idx, &label) in options.iter().enumerate() {
-        let x = outer.left() + 2.0 + (idx as f32) * (item_w + gap);
+        let x = outer.left() + 2.0 + (idx as f32) * item_w;
         let item_rect = Rect::from_min_size(Pos2::new(x, outer.top() + 2.0), Vec2::new(item_w, 26.0));
         let resp = ui.interact(
             item_rect,
@@ -580,12 +660,14 @@ pub fn pill_tabs_full(
             Sense::click(),
         );
         let is_active = active == Some(idx);
-        if is_active {
-            ui.painter()
-                .rect_filled(item_rect, CornerRadius::same(6), tokens.accent_primary);
-        } else if resp.hovered() {
-            ui.painter()
-                .rect_filled(item_rect, CornerRadius::same(6), tokens.icon_hover);
+        if !is_active {
+            if resp.is_pointer_button_down_on() {
+                ui.painter()
+                    .rect_filled(item_rect, CornerRadius::same(6), tokens.row_pressed);
+            } else if resp.hovered() {
+                ui.painter()
+                    .rect_filled(item_rect, CornerRadius::same(6), tokens.control_fill);
+            }
         }
         let fg = if is_active {
             tokens.fg_inverse
@@ -594,7 +676,7 @@ pub fn pill_tabs_full(
         } else {
             tokens.fg_secondary
         };
-        ui.painter().text(
+        ui.painter().with_clip_rect(item_rect).text(
             item_rect.center(),
             Align2::CENTER_CENTER,
             label,
@@ -669,7 +751,7 @@ pub fn clickable_slider_bar(
     changed
 }
 
-/// Exact GPUI `tune_slider_row_with_reset` (`h: 24, gap: 10`: `w: 68` label + flex slider + clickable `44×20` amber reset readout).
+/// Exact GPUI `tune_slider_row_with_reset` (`h: 24, gap: 10`: `w: 68` clipped label + flex slider + clickable `44×20` borderless amber reset readout).
 #[allow(clippy::too_many_arguments)]
 pub fn tune_slider_row_with_reset(
     ui: &mut Ui,
@@ -691,7 +773,7 @@ pub fn tune_slider_row_with_reset(
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let (lbl_rect, _) = ui.allocate_exact_size(Vec2::new(68.0, 24.0), Sense::hover());
-            ui.painter().text(
+            ui.painter().with_clip_rect(lbl_rect).text(
                 Pos2::new(lbl_rect.left(), lbl_rect.center().y),
                 Align2::LEFT_CENTER,
                 label,
@@ -705,16 +787,15 @@ pub fn tune_slider_row_with_reset(
                 changed = true;
             }
 
-            let (val_rect, val_resp) = ui.allocate_exact_size(Vec2::new(44.0, 20.0), Sense::click());
+            let val_sense = if modified { Sense::click() } else { Sense::hover() };
+            let (val_rect, val_resp) = ui.allocate_exact_size(Vec2::new(44.0, 20.0), val_sense);
             if modified {
-                ui.painter()
-                    .rect_filled(val_rect, CornerRadius::same(5), tokens.accent_hdr_bg);
-                ui.painter().rect_stroke(
-                    val_rect,
-                    CornerRadius::same(5),
-                    Stroke::new(1.0, tokens.accent_hdr_border),
-                    StrokeKind::Inside,
-                );
+                let bg = if val_resp.hovered() {
+                    tokens.accent_hdr_border
+                } else {
+                    tokens.accent_hdr_bg
+                };
+                ui.painter().rect_filled(val_rect, CornerRadius::same(5), bg);
                 if val_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -723,14 +804,10 @@ pub fn tune_slider_row_with_reset(
                     changed = true;
                 }
             }
-            let txt = if *value > 0 {
-                format!("+{}{suffix}", *value)
-            } else {
-                format!("{}{suffix}", *value)
-            };
+            let txt = format!("{:+}{suffix}", *value);
             ui.painter().text(
-                val_rect.center(),
-                Align2::CENTER_CENTER,
+                Pos2::new(val_rect.right() - 4.0, val_rect.center().y),
+                Align2::RIGHT_CENTER,
                 txt,
                 FontId::monospace(FONT_XS),
                 if modified {
@@ -752,62 +829,97 @@ pub fn popover_divider_row(
     tokens: &ThemeTokens,
     add_right: impl FnOnce(&mut Ui),
 ) {
-    let w = ui.available_width();
-    let row_resp = ui.allocate_ui_with_layout(
-        Vec2::new(w, 34.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.label(
-                egui::RichText::new(label)
-                    .size(FONT_SM)
-                    .color(tokens.fg_secondary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), add_right);
-        },
+    popover_divider_row_ex(ui, label, false, is_last, tokens, add_right);
+}
+
+/// Collision-free GPUI `popover_divider_row` with optional `disabled` dim state (`0.42` opacity).
+/// Lays out right controls first so left label never pushes controls off-screen or overlaps.
+pub fn popover_divider_row_ex(
+    ui: &mut Ui,
+    label: &str,
+    disabled: bool,
+    is_last: bool,
+    tokens: &ThemeTokens,
+    add_right: impl FnOnce(&mut Ui),
+) {
+    let w = ui.available_width().max(120.0);
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::hover());
+    let right_scope = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(row_rect)
+            .layout(Layout::right_to_left(Align::Center)),
+        add_right,
+    );
+    let right_w = right_scope.response.rect.width().max(0.0);
+    let left_max_w = (w - right_w - 8.0).max(28.0);
+    let left_clip = Rect::from_min_max(
+        row_rect.min,
+        Pos2::new(row_rect.left() + left_max_w, row_rect.bottom()),
+    );
+    let fg = if disabled {
+        tokens.fg_secondary.gamma_multiply(0.42)
+    } else {
+        tokens.fg_secondary
+    };
+    ui.painter().with_clip_rect(left_clip).text(
+        Pos2::new(row_rect.left(), row_rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(FONT_SM),
+        fg,
     );
     if !is_last {
-        let y = row_resp.response.rect.bottom() + 2.0;
+        let y = row_rect.bottom() - 0.5;
         ui.painter().line_segment(
-            [Pos2::new(row_resp.response.rect.left(), y), Pos2::new(row_resp.response.rect.right(), y)],
+            [Pos2::new(row_rect.left(), y), Pos2::new(row_rect.right(), y)],
             Stroke::new(1.0, tokens.row_divider),
         );
-        ui.add_space(4.0);
     }
 }
 
-/// Exact GPUI `popover_footer_bar` (`pt: 10, border_t: 1px border_subtle`, left `11px fg_muted`, right `"恢复默认"`).
-pub fn popover_footer_bar(
+/// Localized GPUI `popover_footer_bar` with right-first layout so left hint never pushes the reset button off-screen.
+pub fn popover_footer_bar_i18n(
     ui: &mut Ui,
     hint: &str,
+    reset_label: &str,
     reset_enabled: bool,
     tokens: &ThemeTokens,
 ) -> bool {
     let mut reset_clicked = false;
-    ui.add_space(4.0);
-    let y = ui.cursor().top();
-    let w = ui.available_width();
+    let w = ui.available_width().max(120.0);
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
     ui.painter().line_segment(
-        [Pos2::new(ui.cursor().left(), y), Pos2::new(ui.cursor().left() + w, y)],
+        [
+            Pos2::new(outer.left(), outer.top() + 0.5),
+            Pos2::new(outer.right(), outer.top() + 0.5),
+        ],
         Stroke::new(1.0, tokens.border_subtle),
     );
-    ui.add_space(10.0);
-    ui.allocate_ui_with_layout(
-        Vec2::new(w, 30.0),
-        Layout::left_to_right(Align::Center),
+    let row_rect = Rect::from_min_max(Pos2::new(outer.left(), outer.top() + 10.0), outer.max);
+    let right_scope = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(row_rect)
+            .layout(Layout::right_to_left(Align::Center)),
         |ui| {
-            ui.label(
-                egui::RichText::new(hint)
-                    .size(FONT_XS)
-                    .color(tokens.fg_muted),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if secondary_button(ui, "恢复默认", ButtonTone::Normal, !reset_enabled, tokens)
-                    .clicked()
-                {
-                    reset_clicked = true;
-                }
-            });
+            if secondary_button(ui, reset_label, ButtonTone::Normal, !reset_enabled, tokens)
+                .clicked()
+            {
+                reset_clicked = true;
+            }
         },
+    );
+    let btn_w = right_scope.response.rect.width().max(0.0);
+    let hint_w = (w - btn_w - 10.0).max(24.0);
+    let hint_clip = Rect::from_min_max(
+        row_rect.min,
+        Pos2::new(row_rect.left() + hint_w, row_rect.bottom()),
+    );
+    ui.painter().with_clip_rect(hint_clip).text(
+        Pos2::new(row_rect.left(), row_rect.center().y),
+        Align2::LEFT_CENTER,
+        hint,
+        FontId::proportional(FONT_XS),
+        tokens.fg_muted,
     );
     reset_clicked
 }
@@ -824,8 +936,11 @@ pub fn selectable_track_row(
     let w = ui.available_width();
     let h = if subtitle.is_some() { 46.0 } else { 34.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let pressed = resp.is_pointer_button_down_on();
     let bg = if selected {
         tokens.selected_row_bg
+    } else if pressed {
+        tokens.row_pressed
     } else if resp.hovered() {
         tokens.control_fill
     } else {
@@ -890,26 +1005,20 @@ pub fn selectable_track_row(
 
     let text_x = rect.left() + 10.0;
     let max_text_w = (right_limit - text_x).max(40.0);
-    let title_color = if selected {
-        tokens.accent_primary_hover
-    } else {
-        tokens.fg_primary
-    };
+    let title_color = tokens.fg_primary;
+    let clip = Rect::from_min_max(
+        Pos2::new(text_x, rect.top()),
+        Pos2::new(text_x + max_text_w, rect.bottom()),
+    );
     if let Some(sub) = subtitle {
-        ui.painter().with_clip_rect(Rect::from_min_max(
-            Pos2::new(text_x, rect.top()),
-            Pos2::new(text_x + max_text_w, rect.bottom()),
-        )).text(
+        ui.painter().with_clip_rect(clip).text(
             Pos2::new(text_x, rect.top() + 14.0),
             Align2::LEFT_CENTER,
             title,
-            FontId::proportional(FONT_MD),
+            FontId::proportional(FONT_BASE),
             title_color,
         );
-        ui.painter().with_clip_rect(Rect::from_min_max(
-            Pos2::new(text_x, rect.top()),
-            Pos2::new(text_x + max_text_w, rect.bottom()),
-        )).text(
+        ui.painter().with_clip_rect(clip).text(
             Pos2::new(text_x, rect.bottom() - 12.0),
             Align2::LEFT_CENTER,
             sub,
@@ -917,14 +1026,11 @@ pub fn selectable_track_row(
             tokens.fg_secondary,
         );
     } else {
-        ui.painter().with_clip_rect(Rect::from_min_max(
-            Pos2::new(text_x, rect.top()),
-            Pos2::new(text_x + max_text_w, rect.bottom()),
-        )).text(
+        ui.painter().with_clip_rect(clip).text(
             Pos2::new(text_x, rect.center().y),
             Align2::LEFT_CENTER,
             title,
-            FontId::proportional(FONT_MD),
+            FontId::proportional(FONT_BASE),
             title_color,
         );
     }
@@ -1014,7 +1120,7 @@ pub fn settings_row_ex(
     };
     let label_galley = ui.painter().layout(
         label.to_owned(),
-        FontId::proportional(FONT_MD),
+        FontId::proportional(FONT_BASE),
         label_color,
         est_left_w,
     );
@@ -1059,7 +1165,7 @@ pub fn settings_row_ex(
         (
             ui.painter().layout(
                 label.to_owned(),
-                FontId::proportional(FONT_MD),
+                FontId::proportional(FONT_BASE),
                 label_color,
                 actual_left_w,
             ),
@@ -1106,7 +1212,7 @@ pub fn settings_row_ex(
     }
 }
 
-/// Exact GPUI `dropdown_select` (`w: 156, h: 30, px: 10, r: 8` trigger + `l3_modal r=12` popup list with `12px Check`).
+/// Exact GPUI `dropdown_select` (`w: 156, h: 30, px: 10, r: 8` trigger + `l3_modal r=12` scrollable popup with `12px Check`).
 pub fn dropdown_select(
     ui: &mut Ui,
     atlas: &mut IconAtlas,
@@ -1124,15 +1230,25 @@ pub fn dropdown_select(
     if resp.clicked() {
         is_open = !is_open;
     }
+    let pressed = resp.is_pointer_button_down_on();
+    let bg = if pressed {
+        tokens.control_pressed
+    } else if resp.hovered() {
+        tokens.control_hover
+    } else {
+        tokens.control_fill
+    };
     let border = if is_open {
         tokens.focus_ring
+    } else if pressed {
+        tokens.border_control_pressed
     } else if resp.hovered() {
         tokens.border_control_hover
     } else {
         tokens.border_control
     };
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(RADIUS_SM), tokens.control_fill);
+        .rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(RADIUS_SM),
@@ -1140,7 +1256,11 @@ pub fn dropdown_select(
         StrokeKind::Inside,
     );
     let cur_label = options.get(selected).copied().unwrap_or("");
-    ui.painter().text(
+    let trigger_clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 10.0, rect.top()),
+        Pos2::new((rect.right() - 26.0).max(rect.left() + 20.0), rect.bottom()),
+    );
+    ui.painter().with_clip_rect(trigger_clip).text(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         Align2::LEFT_CENTER,
         cur_label,
@@ -1151,14 +1271,27 @@ pub fn dropdown_select(
         Pos2::new(rect.right() - 14.0, rect.center().y),
         Vec2::splat(16.0),
     );
-    paint_icon_in_rect(ui, atlas, IconKind::ChevronDown, chev_rect, 12.0, tokens.fg_muted);
+    paint_icon_in_rect(
+        ui,
+        atlas,
+        if is_open {
+            IconKind::ChevronUp
+        } else {
+            IconKind::ChevronDown
+        },
+        chev_rect,
+        12.0,
+        tokens.fg_secondary,
+    );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
     if is_open {
+        let vp = ui.ctx().input(|i| i.viewport_rect());
         let popup_resp = Area::new(Id::unique(format!("dd_menu_{id}")))
             .fixed_pos(Pos2::new(rect.left(), rect.bottom() + 4.0))
+            .constrain_to(vp.shrink(6.0))
             .order(Order::Tooltip)
             .fade_in(false)
             .interactable(true)
@@ -1175,52 +1308,82 @@ pub fn dropdown_select(
                         color: Color32::from_black_alpha(140),
                     })
                     .show(ui, |ui| {
-                        ui.set_width((width - 10.0).max(120.0));
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        for (idx, &opt) in options.iter().enumerate() {
-                            let (r, r_resp) =
-                                ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-                            let active = idx == selected;
-                            if active {
-                                ui.painter()
-                                    .rect_filled(r, CornerRadius::same(7), tokens.selected_row_bg);
-                            } else if r_resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(r, CornerRadius::same(7), tokens.control_fill);
-                            }
-                            ui.painter().text(
-                                Pos2::new(r.left() + 10.0, r.center().y),
-                                Align2::LEFT_CENTER,
-                                opt,
-                                FontId::proportional(FONT_SM),
-                                if active {
-                                    tokens.accent_primary_hover
-                                } else {
-                                    tokens.fg_primary
-                                },
-                            );
-                            if active {
-                                let ck = Rect::from_center_size(
-                                    Pos2::new(r.right() - 14.0, r.center().y),
-                                    Vec2::splat(16.0),
-                                );
-                                paint_icon_in_rect(
-                                    ui,
-                                    atlas,
-                                    IconKind::Check,
-                                    ck,
-                                    12.0,
-                                    tokens.accent_primary,
-                                );
-                            }
-                            if r_resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if r_resp.clicked() {
-                                picked = Some(idx);
-                                is_open = false;
-                            }
-                        }
+                        let inner_w = (width - 10.0).max(120.0);
+                        ui.set_min_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ScrollArea::vertical()
+                            .id_salt(format!("dd_scroll_{id}"))
+                            .max_height(240.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for (idx, &opt) in options.iter().enumerate() {
+                                    let (r, r_resp) = ui.allocate_exact_size(
+                                        Vec2::new(inner_w, 30.0),
+                                        Sense::click(),
+                                    );
+                                    let active = idx == selected;
+                                    if active {
+                                        ui.painter().rect_filled(
+                                            r,
+                                            CornerRadius::same(7),
+                                            tokens.selected_row_bg,
+                                        );
+                                    } else if r_resp.is_pointer_button_down_on() {
+                                        ui.painter().rect_filled(
+                                            r,
+                                            CornerRadius::same(7),
+                                            tokens.row_pressed,
+                                        );
+                                    } else if r_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            r,
+                                            CornerRadius::same(7),
+                                            tokens.control_hover,
+                                        );
+                                    }
+                                    let opt_clip = Rect::from_min_max(
+                                        Pos2::new(r.left() + 10.0, r.top()),
+                                        Pos2::new(
+                                            (r.right() - if active { 26.0 } else { 10.0 })
+                                                .max(r.left() + 20.0),
+                                            r.bottom(),
+                                        ),
+                                    );
+                                    ui.painter().with_clip_rect(opt_clip).text(
+                                        Pos2::new(r.left() + 10.0, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        opt,
+                                        FontId::proportional(FONT_SM),
+                                        if active {
+                                            tokens.accent_primary_hover
+                                        } else {
+                                            tokens.fg_primary
+                                        },
+                                    );
+                                    if active {
+                                        let ck = Rect::from_center_size(
+                                            Pos2::new(r.right() - 14.0, r.center().y),
+                                            Vec2::splat(16.0),
+                                        );
+                                        paint_icon_in_rect(
+                                            ui,
+                                            atlas,
+                                            IconKind::Check,
+                                            ck,
+                                            12.0,
+                                            tokens.accent_primary,
+                                        );
+                                    }
+                                    if r_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if r_resp.clicked() {
+                                        picked = Some(idx);
+                                        is_open = false;
+                                    }
+                                }
+                            });
                     });
             });
         if ui.input(|i| i.pointer.any_pressed())
@@ -1282,30 +1445,52 @@ pub fn menu_item_row(
     danger: bool,
     tokens: &ThemeTokens,
 ) -> Response {
+    menu_item_row_ex(ui, atlas, icon, label, shortcut, danger, false, tokens)
+}
+
+/// Menu item row with explicit `disabled` state (`0.38` alpha) matching GPUI `context_menu.rs`.
+#[allow(clippy::too_many_arguments)]
+pub fn menu_item_row_ex(
+    ui: &mut Ui,
+    atlas: &mut IconAtlas,
+    icon: Option<IconKind>,
+    label: &str,
+    shortcut: Option<&str>,
+    danger: bool,
+    disabled: bool,
+    tokens: &ThemeTokens,
+) -> Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(7),
-            if danger {
-                tokens.danger_surface
-            } else {
-                tokens.control_fill
-            },
-        );
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    let sense = if disabled { Sense::hover() } else { Sense::click() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), sense);
+    let pressed = !disabled && resp.is_pointer_button_down_on();
+    if !disabled {
+        if pressed {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(7), tokens.row_pressed);
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(7), tokens.control_hover);
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
     }
-    let fg = if danger {
+    let fg = if disabled {
+        tokens.fg_primary.gamma_multiply(0.36)
+    } else if danger {
         tokens.accent_danger
-    } else if resp.hovered() {
-        tokens.fg_primary
     } else {
-        tokens.fg_secondary
+        tokens.fg_primary
+    };
+    let y_center = if pressed {
+        rect.center().y + 1.0
+    } else {
+        rect.center().y
     };
     let mut text_x = rect.left() + 10.0;
     if let Some(kind) = icon {
-        let ir = Rect::from_center_size(Pos2::new(rect.left() + 17.0, rect.center().y), Vec2::splat(16.0));
+        let ir = Rect::from_center_size(Pos2::new(rect.left() + 17.0, y_center), Vec2::splat(16.0));
         paint_icon_in_rect(ui, atlas, kind, ir, 13.5, fg);
         text_x = rect.left() + 30.0;
     }
@@ -1317,7 +1502,7 @@ pub fn menu_item_row(
         Pos2::new((rect.right() - kbd_w).max(text_x + 12.0), rect.bottom()),
     );
     ui.painter().with_clip_rect(clip).text(
-        Pos2::new(text_x, rect.center().y),
+        Pos2::new(text_x, y_center),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(FONT_SM),
@@ -1339,7 +1524,7 @@ pub fn menu_separator(ui: &mut Ui, tokens: &ThemeTokens) {
 }
 
 /// GPUI-style Mac tooltip pill (`h: 28, px: 10, r: 8, l3_modal, border_modal`, optional optical-centered `kbd_badge`).
-/// Automatically flips below the anchor when near the top edge (e.g. titlebar buttons) and clamps inside viewport.
+/// Zero 1-frame pivot jump (keyed by content hash), `6px` anchor gap, auto-flips below near top edge.
 pub fn show_tooltip_pill(
     ctx: &egui::Context,
     anchor_rect: Rect,
@@ -1348,10 +1533,11 @@ pub fn show_tooltip_pill(
     tokens: &ThemeTokens,
 ) {
     crate::components::motion::mark_tooltip_shown(ctx);
+    let key_hash = crate::components::motion::hash_key(&(label, shortcut));
     let t = crate::components::motion::animate_enter(
         ctx,
         "candy_tooltip_pill_enter",
-        crate::components::motion::hash_key(&(label, shortcut)),
+        key_hash,
         115.0,
     );
     let travel = crate::components::motion::travel_px(4.0) * (1.0 - t);
@@ -1363,13 +1549,13 @@ pub fn show_tooltip_pill(
         Align2::CENTER_BOTTOM
     };
     let y = if flip_below {
-        anchor_rect.bottom() + 8.0 - travel
+        anchor_rect.bottom() + 6.0 - travel
     } else {
-        anchor_rect.top() - 8.0 + travel
+        anchor_rect.top() - 6.0 + travel
     };
-    let x = anchor_rect.center().x.clamp(vp.left() + 72.0, vp.right() - 72.0);
+    let x = anchor_rect.center().x.clamp(vp.left() + 8.0, vp.right() - 8.0);
 
-    Area::new(Id::unique("candy_hover_tooltip_pill"))
+    Area::new(Id::unique(("candy_hover_tooltip_pill", key_hash)))
         .fixed_pos(Pos2::new(x, y))
         .pivot(pivot)
         .constrain_to(vp.shrink(6.0))
@@ -1382,7 +1568,7 @@ pub fn show_tooltip_pill(
                 .fill(tokens.l3_modal)
                 .stroke(Stroke::new(1.0, tokens.border_modal))
                 .corner_radius(CornerRadius::same(RADIUS_SM))
-                .inner_margin(Margin::symmetric(10, 4))
+                .inner_margin(Margin::symmetric(10, 0))
                 .shadow(Shadow {
                     offset: [0, 6],
                     blur: 16,
@@ -1390,6 +1576,7 @@ pub fn show_tooltip_pill(
                     color: Color32::from_black_alpha(120),
                 })
                 .show(ui, |ui| {
+                    ui.set_min_height(28.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(

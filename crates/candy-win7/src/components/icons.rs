@@ -233,7 +233,8 @@ pub fn paint_icon_in_rect(
     ui.painter().image(tex.id(), icon_rect, uv, tint);
 }
 
-/// 1:1 GPUI-equivalent square icon button (`30px` or `32px`) with hover, active, pressed-inset, and disabled states.
+/// 1:1 GPUI-equivalent square icon button (`30px` or `32px`) with borderless hover/active,
+/// pressed-inset border, and `0.32` disabled alpha (`candy-ui/src/components/button.rs:182-236`).
 #[allow(clippy::too_many_arguments)]
 pub fn icon_button(
     ui: &mut Ui,
@@ -258,26 +259,30 @@ pub fn icon_button(
         (
             Color32::TRANSPARENT,
             Color32::TRANSPARENT,
-            tokens.fg_muted.gamma_multiply(0.45),
+            tokens.fg_icon.gamma_multiply(0.32),
         )
     } else if pressed {
         (
             tokens.icon_pressed,
             tokens.border_control_pressed,
-            tokens.fg_icon_hover,
+            if active {
+                tokens.accent_primary_hover
+            } else {
+                tokens.fg_icon_hover
+            },
         )
     } else if active {
         (
-            tokens.selected_row_bg,
-            tokens.selected_row_border,
+            if hovered {
+                tokens.icon_hover
+            } else {
+                tokens.pin_active_bg
+            },
+            Color32::TRANSPARENT,
             tokens.accent_primary_hover,
         )
     } else if hovered {
-        (
-            tokens.icon_hover,
-            tokens.border_control_hover,
-            tokens.fg_icon_hover,
-        )
+        (tokens.icon_hover, Color32::TRANSPARENT, tokens.fg_icon_hover)
     } else {
         (Color32::TRANSPARENT, Color32::TRANSPARENT, tokens.fg_icon)
     };
@@ -294,7 +299,7 @@ pub fn icon_button(
         );
     }
     let icon_rect = if pressed {
-        rect.translate(Vec2::new(0.0, 1.0))
+        rect.translate(Vec2::new(0.0, 1.5))
     } else {
         rect
     };
@@ -312,7 +317,19 @@ pub fn primary_play_button(
     is_playing: bool,
     tokens: &ThemeTokens,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+    primary_play_button_sized(ui, atlas, is_playing, 34.0, 15.0, tokens)
+}
+
+/// Circular Candy Blue primary play/pause button with explicit diameter & icon size (`28px` in Mini Bar).
+pub fn primary_play_button_sized(
+    ui: &mut Ui,
+    atlas: &mut IconAtlas,
+    is_playing: bool,
+    diameter: f32,
+    icon_px: f32,
+    tokens: &ThemeTokens,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
     let fill = if pressed {
@@ -325,7 +342,7 @@ pub fn primary_play_button(
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_PILL), fill);
     let icon_rect = if pressed {
-        rect.translate(Vec2::new(0.0, 1.0))
+        rect.translate(Vec2::new(0.0, 1.5))
     } else {
         rect
     };
@@ -334,14 +351,14 @@ pub fn primary_play_button(
     } else {
         IconKind::Play
     };
-    paint_icon_in_rect(ui, atlas, kind, icon_rect, 15.0, tokens.fg_inverse);
+    paint_icon_in_rect(ui, atlas, kind, icon_rect, icon_px, tokens.fg_inverse);
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
 }
 
-/// 1:1 GPUI-equivalent Windows caption button (`Minimize` / `Maximize` / `Restore` / `Close`).
+/// 1:1 GPUI-equivalent Windows caption button (`30×30`, `r: 8`, `11px` Min/Max/Restore, `12px` Close).
 pub fn window_caption_button(
     ui: &mut Ui,
     atlas: &mut IconAtlas,
@@ -349,28 +366,42 @@ pub fn window_caption_button(
     is_close: bool,
     tokens: &ThemeTokens,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
-    let (bg, fg) = if is_close {
+    let (bg, border, fg) = if is_close {
         if pressed {
-            (tokens.danger_surface_active, Color32::WHITE)
+            (tokens.danger_surface_active, Color32::TRANSPARENT, tokens.fg_icon_hover)
         } else if hovered {
-            (tokens.danger_surface, Color32::WHITE)
+            (tokens.danger_surface, Color32::TRANSPARENT, tokens.fg_icon_hover)
         } else {
-            (Color32::TRANSPARENT, tokens.fg_icon)
+            (Color32::TRANSPARENT, Color32::TRANSPARENT, tokens.fg_icon)
         }
     } else if pressed {
-        (tokens.control_pressed, tokens.fg_icon_hover)
+        (tokens.icon_pressed, tokens.border_control_pressed, tokens.fg_icon_hover)
     } else if hovered {
-        (tokens.icon_hover, tokens.fg_icon_hover)
+        (tokens.icon_hover, Color32::TRANSPARENT, tokens.fg_icon_hover)
     } else {
-        (Color32::TRANSPARENT, tokens.fg_icon)
+        (Color32::TRANSPARENT, Color32::TRANSPARENT, tokens.fg_icon)
     };
     if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
     }
-    paint_icon_in_rect(ui, atlas, kind, rect, 12.0, fg);
+    if border != Color32::TRANSPARENT {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon_px = if is_close { 12.0 } else { 11.0 };
+    let icon_rect = if pressed {
+        rect.translate(Vec2::new(0.0, 1.5))
+    } else {
+        rect
+    };
+    paint_icon_in_rect(ui, atlas, kind, icon_rect, icon_px, fg);
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -406,21 +437,30 @@ pub fn toggle_switch_ex(
     if !disabled && resp.clicked() {
         *checked = !*checked;
     }
-    let effective_checked = *checked && !disabled;
     let t = ui.ctx().animate_bool_with_time_and_easing(
         resp.id,
-        effective_checked,
+        *checked,
         crate::components::motion::motion_secs(145.0),
         crate::components::motion::ease_out_cubic,
     );
-    let alpha_scale = if disabled { 0.48 } else { 1.0 };
+    let alpha_scale = if disabled {
+        0.35
+    } else if resp.is_pointer_button_down_on() {
+        0.84
+    } else {
+        1.0
+    };
     let off_bg = if !disabled && resp.hovered() {
         tokens.switch_track_hover
     } else {
         tokens.switch_track
     };
-    let bg = crate::components::motion::lerp_color(off_bg, tokens.accent_primary, t)
-        .gamma_multiply(alpha_scale);
+    let on_bg = if !disabled && resp.hovered() {
+        tokens.accent_primary_hover
+    } else {
+        tokens.accent_primary
+    };
+    let bg = crate::components::motion::lerp_color(off_bg, on_bg, t).gamma_multiply(alpha_scale);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_PILL), bg);
     if t < 0.99 {
