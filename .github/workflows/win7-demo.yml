@@ -1,0 +1,129 @@
+name: Win7 Technical Demo (Windows x86_64)
+
+on:
+  push:
+    branches: [feat/win7-demo]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: win7-demo-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-win7-demo:
+    name: Build, PE Audit & Package Win7 Demo (x86_64-win7-windows-msvc)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust nightly toolchain (rust-src + clippy for x86_64-win7-windows-msvc)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, clippy
+
+      - name: Cache Cargo registry & Win7 build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/candy-win7/target
+          key: win7-demo-nightly-${{ hashFiles('crates/candy-win7/Cargo.toml', 'crates/candy-win7/Cargo.lock') }}
+          restore-keys: |
+            win7-demo-nightly-
+
+      - name: Run Clippy on candy-win7 (zero-warning gate)
+        run: cargo clippy --manifest-path crates/candy-win7/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Unit Tests on candy-win7
+        run: cargo test --manifest-path crates/candy-win7/Cargo.toml
+
+      - name: Build Windows 7 SP1 x64 Release Binary (x86_64-win7-windows-msvc + OldWin)
+        run: >
+          cargo build --release
+          --manifest-path crates/candy-win7/Cargo.toml
+          --target x86_64-win7-windows-msvc
+          -Zbuild-std=std,panic_abort
+          --bin CandyPlayer-Win7
+
+      - name: Audit PE Subsystem & Win7 Static Import Table (Strict Gate)
+        shell: pwsh
+        run: |
+          $exe = "crates/candy-win7/target/x86_64-win7-windows-msvc/release/CandyPlayer-Win7.exe"
+          if (-not (Test-Path $exe)) { throw "Built binary missing at $exe" }
+          Get-Item $exe | Format-List Name, Length
+          python scripts/windows/verify_win7_pe.py "$exe" --gui
+          if ($LASTEXITCODE -ne 0) { throw "Win7 PE compatibility audit failed!" }
+
+      - name: Fetch Windows libmpv-2.dll & inspect PE compatibility
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $mpvDir = Join-Path $env:RUNNER_TEMP "win7-libmpv"
+          New-Item -ItemType Directory -Force -Path $mpvDir | Out-Null
+          $dllPath = $null
+
+          # Prefer an archived Win7-era GCC build from zhongfly/mpv-winbuild if available, else latest release
+          $dlDir = Join-Path $mpvDir "upstream"
+          New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+          gh release download --repo zhongfly/mpv-winbuild --pattern "mpv-dev-x86_64-[0-9]*.7z" -D $dlDir
+          if ($LASTEXITCODE -eq 0) {
+            $archive = Get-ChildItem -Path $dlDir -Filter "*.7z" | Select-Object -First 1
+            if ($archive) {
+              7z e -y -r "-o$dlDir" $archive.FullName "libmpv-2.dll"
+              $candidate = Join-Path $dlDir "libmpv-2.dll"
+              if (Test-Path $candidate) {
+                $dllPath = $candidate
+              }
+            }
+          }
+
+          if ($dllPath) {
+            python scripts/windows/verify_win7_pe.py "$dllPath" --advisory
+            "LIBMPV_DLL=$dllPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            Write-Warning "libmpv-2.dll could not be fetched; packaging demo in standalone UI/Audio showcase mode."
+          }
+
+      - name: Package CandyPlayer Win7 Portable Zip
+        shell: pwsh
+        run: |
+          $stageRoot = Join-Path $env:RUNNER_TEMP "candy-win7-stage"
+          $bundleDir = Join-Path $stageRoot "CandyPlayer-Win7-Demo"
+          $outDir = Join-Path $env:RUNNER_TEMP "ci-win7"
+          New-Item -ItemType Directory -Force -Path $bundleDir, $outDir | Out-Null
+
+          Copy-Item "crates/candy-win7/target/x86_64-win7-windows-msvc/release/CandyPlayer-Win7.exe" `
+            (Join-Path $bundleDir "CandyPlayer-Win7.exe")
+          Copy-Item "crates/candy-win7/README-Win7.md" (Join-Path $bundleDir "README-Win7.md")
+          if ($env:LIBMPV_DLL -and (Test-Path $env:LIBMPV_DLL)) {
+            Copy-Item $env:LIBMPV_DLL (Join-Path $bundleDir "libmpv-2.dll")
+          }
+
+          $zipPath = Join-Path $outDir "CandyPlayer-Win7-Demo-x86_64.zip"
+          Push-Location $stageRoot
+          try {
+            7z a -tzip -mx=9 "$zipPath" "CandyPlayer-Win7-Demo"
+            if ($LASTEXITCODE -ne 0) { throw "7z failed to create $zipPath" }
+          } finally {
+            Pop-Location
+          }
+          Get-Item $zipPath | Format-List Name, Length
+
+      - name: Upload CandyPlayer Win7 Demo Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CandyPlayer-Win7-Demo-x86_64
+          path: ${{ runner.temp }}/ci-win7/CandyPlayer-Win7-Demo-x86_64.zip
+          retention-days: 14
+          compression-level: 0

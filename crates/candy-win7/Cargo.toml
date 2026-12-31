@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "candy-win7"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+default-run = "CandyPlayer-Win7"
+build = "build.rs"
+
+[[bin]]
+name = "CandyPlayer-Win7"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+candy-core = { path = "../candy-core" }
+candy-engine = { path = "../candy-engine" }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
+egui_glow = { version = "0.38.1", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+parking_lot = "0.12"
+rfd = { version = "0.18.0", default-features = false }
+tracing = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["x11", "wayland"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+
+[target.'cfg(target_family = "windows")'.dependencies]
+oldwin-targets = { version = "0.2.2", default-features = false, features = ["win7", "yy-thunks", "vc-ltl5"] }
+
+[target.'cfg(target_family = "windows")'.build-dependencies]
+oldwin = { version = "0.2.2", default-features = false, features = ["win7", "yy-thunks", "vc-ltl5", "hidden-build-warning"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"
+panic = "abort"
