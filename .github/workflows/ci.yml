@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -29,7 +30,7 @@ env:
 
 jobs:
   check-windows:
-    name: Build, Clippy & Test (Windows)
+    name: Build, Clippy, Test & Package (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -57,6 +58,83 @@ jobs:
 
       - name: Run Workspace Tests
         run: cargo test --workspace
+
+      - name: Build Windows Release binary
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: cargo build --release -p candy-ui
+
+      - name: Fetch Windows libmpv-2.dll (prefer repo trimmed build, fallback to upstream)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $mpvDir = Join-Path $env:RUNNER_TEMP "win-libmpv"
+          New-Item -ItemType Directory -Force -Path $mpvDir | Out-Null
+          $dllPath = $null
+
+          $runId = gh run list --workflow build-libmpv.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId'
+          if ($LASTEXITCODE -eq 0 -and $runId) {
+            Write-Host "Attempting to download trimmed libmpv-2.dll from build-libmpv run $runId..."
+            gh run download $runId -n libmpv-windows-x86-64 -D $mpvDir
+            if ($LASTEXITCODE -eq 0) {
+              $found = Get-ChildItem -Path $mpvDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+              if ($found) {
+                $dllPath = $found.FullName
+                Write-Host "Using repo trimmed libmpv-2.dll: $dllPath"
+              }
+            }
+          }
+
+          if (-not $dllPath) {
+            Write-Host "Falling back to zhongfly/mpv-winbuild latest x86_64 release..."
+            $dlDir = Join-Path $mpvDir "upstream"
+            New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+            gh release download --repo zhongfly/mpv-winbuild --pattern "mpv-dev-x86_64-[0-9]*.7z" -D $dlDir
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download upstream Windows libmpv archive" }
+            $archive = Get-ChildItem -Path $dlDir -Filter "*.7z" | Select-Object -First 1
+            if (-not $archive) { throw "No .7z archive found in $dlDir" }
+            7z e -y -r "-o$dlDir" $archive.FullName "libmpv-2.dll"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract libmpv-2.dll from $($archive.Name)" }
+            $dllPath = Join-Path $dlDir "libmpv-2.dll"
+          }
+
+          if (-not (Test-Path $dllPath)) { throw "libmpv-2.dll missing at $dllPath" }
+          python scripts/libmpv/smoke_test.py "$dllPath" --strict
+          if ($LASTEXITCODE -ne 0) { throw "Windows libmpv smoke_test.py --strict failed" }
+          "LIBMPV_DLL=$dllPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Package Windows portable zip
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $stageRoot = Join-Path $env:RUNNER_TEMP "candy-win-stage"
+          $bundleDir = Join-Path $stageRoot "CandyPlayer"
+          $outDir = Join-Path $env:RUNNER_TEMP "ci-win"
+          New-Item -ItemType Directory -Force -Path $bundleDir, $outDir | Out-Null
+
+          Copy-Item "target/release/CandyPlayer.exe" (Join-Path $bundleDir "CandyPlayer.exe")
+          Copy-Item $env:LIBMPV_DLL (Join-Path $bundleDir "libmpv-2.dll")
+          Copy-Item "README.md" (Join-Path $bundleDir "README.md")
+
+          $zipPath = Join-Path $outDir "CandyPlayer-windows-x86_64.zip"
+          Push-Location $stageRoot
+          try {
+            7z a -tzip -mx=9 "$zipPath" "CandyPlayer"
+            if ($LASTEXITCODE -ne 0) { throw "7z failed to create $zipPath" }
+          } finally {
+            Pop-Location
+          }
+          Get-Item $zipPath | Format-List Name, Length
+
+      - name: Upload Windows x86_64 artifact
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: CandyPlayer-windows-x86_64
+          path: ${{ runner.temp }}/ci-win/CandyPlayer-windows-x86_64.zip
+          retention-days: 14
+          compression-level: 0
 
   macos:
     name: Build, Test & Package (macOS arm64 + x86_64)
