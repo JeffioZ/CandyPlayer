@@ -544,8 +544,10 @@ pub fn render_audio_album_stage(
                         "audio-backdrop-fade-{}",
                         ctrl.audio_backdrop_seq
                     )),
-                    Animation::new(crate::components::motion::motion_duration(420))
-                        .with_easing(ease_out_quint()),
+                    Animation::new(crate::components::motion::motion_duration(
+                        crate::audio_view::backdrop::AUDIO_BACKDROP_CROSSFADE_MS,
+                    ))
+                    .with_easing(|t| 0.5 - 0.5 * (std::f32::consts::PI * t).cos()),
                     |el, t| el.opacity(t),
                 ),
         )

@@ -647,6 +647,28 @@ fn regression_overhaul_ui_edge_cases() {
     assert!(!desktop.compact_horizontal, "desktop window should preserve centered vertical Hero layout");
     assert!(desktop.cover_px >= 240.0);
 
+    // 8. Audio backdrop caches identical palettes across same-album track switches (zero flicker)
+    //    and triggers a clean crossfade (retaining prev_audio_backdrop) when palette changes.
+    let a1 = tmp.join("01_track.flac");
+    let a2 = tmp.join("02_track.flac");
+    let a3 = tmp.join("03_track.mp3");
+    let _ = std::fs::create_dir_all(&tmp);
+    let _ = std::fs::write(&a1, b"");
+    let _ = std::fs::write(&a2, b"");
+    let _ = std::fs::write(&a3, b"");
+    ctrl.open_path(a1, true);
+    let seq_after_a1 = ctrl.audio_backdrop_seq;
+    assert!(ctrl.current_audio_backdrop.is_some());
+    assert!(ctrl.current_audio_backdrop_palette.is_some());
+    // Same HiResAudio fallback palette -> zero rebuild / zero re-fade
+    ctrl.open_path(a2, true);
+    assert_eq!(ctrl.audio_backdrop_seq, seq_after_a1);
+    // Different StandardAudio fallback palette (.mp3) -> increments seq and preserves prev backdrop for crossfade
+    ctrl.open_path(a3, true);
+    assert_eq!(ctrl.audio_backdrop_seq, seq_after_a1 + 1);
+    assert!(ctrl.prev_audio_backdrop.is_some());
+    assert!(ctrl.audio_backdrop_fade_started_at.is_some());
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

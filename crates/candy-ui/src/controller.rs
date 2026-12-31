@@ -282,6 +282,7 @@ pub struct AppController {
     pub current_audio_meta: Option<AudioMetadata>,
     pub current_cover: CoverSource,
     pub current_audio_backdrop: Option<Arc<RenderImage>>,
+    pub current_audio_backdrop_palette: Option<crate::audio_view::backdrop::AudioBackdropPalette>,
     pub prev_audio_backdrop: Option<Arc<RenderImage>>,
     pub audio_backdrop_seq: u32,
     pub audio_backdrop_fade_started_at: Option<Instant>,
@@ -482,6 +483,7 @@ impl AppController {
             current_audio_meta: None,
             current_cover: CoverSource::VinylVectorFallback,
             current_audio_backdrop: None,
+            current_audio_backdrop_palette: None,
             prev_audio_backdrop: None,
             audio_backdrop_seq: 0,
             audio_backdrop_fade_started_at: None,
@@ -976,16 +978,20 @@ impl AppController {
             );
             let palette =
                 crate::audio_view::backdrop::palette_for_cover(&self.current_cover, fallback_kind);
-            if let Some(old_prev) = self.prev_audio_backdrop.take() {
-                self.pending_drop_images.push(old_prev);
+            if self.current_audio_backdrop.is_none()
+                || self.current_audio_backdrop_palette != Some(palette)
+            {
+                if let Some(old_prev) = self.prev_audio_backdrop.take() {
+                    self.pending_drop_images.push(old_prev);
+                }
+                self.prev_audio_backdrop = self.current_audio_backdrop.take();
+                self.current_audio_backdrop =
+                    Some(crate::audio_view::backdrop::build_backdrop_image(palette));
+                self.current_audio_backdrop_palette = Some(palette);
+                self.audio_backdrop_seq = self.audio_backdrop_seq.wrapping_add(1);
+                self.audio_backdrop_fade_started_at =
+                    self.prev_audio_backdrop.as_ref().map(|_| Instant::now());
             }
-            self.prev_audio_backdrop = self.current_audio_backdrop.take();
-            self.current_audio_backdrop = Some(crate::audio_view::backdrop::build_backdrop_image(
-                palette,
-            ));
-            self.audio_backdrop_seq = self.audio_backdrop_seq.wrapping_add(1);
-            self.audio_backdrop_fade_started_at =
-                self.prev_audio_backdrop.as_ref().map(|_| Instant::now());
             self.current_lyrics = find_companion_lyric_file(&path)
                 .and_then(|p| load_lyrics_from_file(&p))
                 .or_else(|| {
@@ -999,6 +1005,7 @@ impl AppController {
             if let Some(im) = self.current_audio_backdrop.take() {
                 self.pending_drop_images.push(im);
             }
+            self.current_audio_backdrop_palette = None;
             if let Some(im) = self.prev_audio_backdrop.take() {
                 self.pending_drop_images.push(im);
             }

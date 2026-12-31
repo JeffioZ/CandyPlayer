@@ -588,7 +588,10 @@ impl PlayerShell {
         if self
             .ctrl
             .audio_backdrop_fade_started_at
-            .is_some_and(|t| t.elapsed() >= Duration::from_millis(460))
+            .is_some_and(|t| {
+                t.elapsed()
+                    >= Duration::from_millis(crate::audio_view::backdrop::AUDIO_BACKDROP_CLEANUP_MS)
+            })
         {
             if let Some(old_prev) = self.ctrl.prev_audio_backdrop.take() {
                 self.ctrl.pending_drop_images.push(old_prev);
