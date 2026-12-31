@@ -198,7 +198,7 @@ impl PlayerShell {
                 directory: None,
             },
             cx,
-            |this, folder, _| this.ctrl.enqueue_directory(&folder, true),
+            |this, folder, cx| this.enqueue_directory_async(folder, true, cx),
         );
     }
 

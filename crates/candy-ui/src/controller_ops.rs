@@ -13,6 +13,21 @@ use candy_core::storage::playlist_repo::PlaylistItem;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Resolved batch of grouped media paths ready to ingest into the playlist.
+pub struct FolderIngestBatch {
+    pub items: Vec<(PathBuf, String)>,
+    pub play_first: bool,
+    pub hud_message: String,
+}
+
+/// Result of resolving a scanned folder against `folder_drop_behavior`.
+pub enum FolderScanAction {
+    /// Already handled (empty-folder HUD shown, or `FolderImport` modal opened/queued).
+    Handled,
+    /// Ready to ingest grouped paths immediately or off the UI thread.
+    Ingest(FolderIngestBatch),
+}
+
 impl AppController {
     pub fn close_active_popover(&mut self) -> bool {
         if let Some(prev) = self.active_popover.take() {
@@ -44,26 +59,45 @@ impl AppController {
 
     pub fn enqueue_directory(&mut self, dir: &Path, play_first: bool) {
         let scan = candy_core::playlist::scan_folder_media(dir);
+        if let FolderScanAction::Ingest(batch) = self.resolve_folder_scan(scan, play_first) {
+            self.enqueue_grouped_paths(&batch.items);
+            if batch.play_first && let Some((first, _)) = batch.items.first() {
+                self.start_single_media(first.clone());
+            } else {
+                self.show_hud(batch.hud_message, None, false);
+            }
+        }
+    }
+
+    /// Resolve a completed folder scan against `folder_drop_behavior`:
+    /// either shows an empty-folder HUD, opens/queues the `FolderImport` modal,
+    /// or returns the grouped items ready for immediate (or off-UI-thread) ingestion.
+    pub fn resolve_folder_scan(
+        &mut self,
+        scan: candy_core::playlist::FolderMediaScan,
+        play_first: bool,
+    ) -> FolderScanAction {
         let direct_n = scan.direct_files.len();
         let sub_n = scan.subdir_files.len();
 
         if direct_n == 0 && sub_n == 0 {
             self.show_hud(
-                format!("文件夹「{}」中未找到可播放的音视频文件", file_name_str(dir)),
+                format!(
+                    "文件夹「{}」中未找到可播放的音视频文件",
+                    file_name_str(&scan.root_dir)
+                ),
                 None,
                 true,
             );
-            return;
+            return FolderScanAction::Handled;
         }
 
         if sub_n == 0 {
-            self.enqueue_grouped_paths(&scan.direct_files);
-            if play_first && let Some((first, _)) = scan.direct_files.first() {
-                self.start_single_media(first.clone());
-            } else {
-                self.show_hud(format!("已添加 {direct_n} 项到播放列表"), None, false);
-            }
-            return;
+            return FolderScanAction::Ingest(FolderIngestBatch {
+                items: scan.direct_files,
+                play_first,
+                hud_message: format!("已添加 {direct_n} 项到播放列表"),
+            });
         }
 
         use candy_core::config::settings::FolderDropBehavior as B;
@@ -72,31 +106,67 @@ impl AppController {
                 let mut all = scan.direct_files;
                 all.extend(scan.subdir_files);
                 let total = all.len();
-                self.enqueue_grouped_paths(&all);
-                if play_first && let Some((first, _)) = all.first() {
-                    self.start_single_media(first.clone());
-                } else {
-                    self.show_hud(format!("已包含子目录添加 {total} 项"), None, false);
-                }
+                FolderScanAction::Ingest(FolderIngestBatch {
+                    items: all,
+                    play_first,
+                    hud_message: format!("已包含子目录添加 {total} 项"),
+                })
             }
-            B::CurrentOnly if direct_n > 0 => {
-                self.enqueue_grouped_paths(&scan.direct_files);
-                if play_first && let Some((first, _)) = scan.direct_files.first() {
-                    self.start_single_media(first.clone());
-                } else {
-                    self.show_hud(format!("已添加 {direct_n} 项到播放列表"), None, false);
-                }
-            }
+            B::CurrentOnly if direct_n > 0 => FolderScanAction::Ingest(FolderIngestBatch {
+                items: scan.direct_files,
+                play_first,
+                hud_message: format!("已添加 {direct_n} 项到播放列表"),
+            }),
             B::Ask | B::CurrentOnly => {
-                self.pending_folder_import = Some(crate::controller::PendingFolderImport {
+                self.queue_or_open_folder_import(crate::controller::PendingFolderImport {
                     scan,
                     play_first,
                     remember_choice: false,
                     confirmed: false,
                 });
-                self.toggle_popover(ActivePopover::FolderImport);
+                FolderScanAction::Handled
             }
         }
+    }
+
+    /// Open `FolderImport` immediately if idle, or enqueue behind any active/closing prompt
+    /// so dropping multiple folders never overwrites earlier ones.
+    pub fn queue_or_open_folder_import(
+        &mut self,
+        pending: crate::controller::PendingFolderImport,
+    ) {
+        if self.pending_folder_import.is_none()
+            && !self.is_child_window_open(crate::child_window::ChildWindowKind::FolderImport)
+        {
+            self.pending_folder_import = Some(pending);
+            self.toggle_popover(ActivePopover::FolderImport);
+        } else {
+            self.queued_folder_imports.push_back(pending);
+        }
+    }
+
+    /// Advance the multi-folder import queue once the previous `FolderImport` window finishes closing.
+    /// Re-evaluates each queued scan against the current `folder_drop_behavior` so checking
+    /// "Remember my choice" on folder #1 auto-ingests subsequent queued folders without re-prompting.
+    /// Returns `(prompt_opened, auto_ingest_batches)`.
+    pub fn advance_queued_folder_import(&mut self) -> (bool, Vec<FolderIngestBatch>) {
+        if self.pending_folder_import.is_some()
+            || self.is_child_window_open(crate::child_window::ChildWindowKind::FolderImport)
+        {
+            return (false, Vec::new());
+        }
+        let mut auto_batches = Vec::new();
+        while let Some(next) = self.queued_folder_imports.pop_front() {
+            match self.resolve_folder_scan(next.scan, next.play_first) {
+                FolderScanAction::Ingest(batch) => auto_batches.push(batch),
+                FolderScanAction::Handled => {
+                    if self.pending_folder_import.is_some() {
+                        return (true, auto_batches);
+                    }
+                }
+            }
+        }
+        (false, auto_batches)
     }
 
     /// Lock and extract the folder import job while keeping `pending_folder_import` populated

@@ -301,17 +301,35 @@ pub(crate) fn http_request(
     label: &str,
 ) -> Result<(u16, Vec<u8>)> {
     let mut target = initial.clone();
+    let initial_origin = (
+        initial.host.to_ascii_lowercase(),
+        initial.port,
+        initial.is_https,
+    );
     for hop in 0..=4 {
         if target.is_https {
             bail!("{label} requires plain HTTP on LAN (HTTPS transport not supported directly)");
         }
-        let addr_str = format!("{}:{}", target.host, target.port);
-        let addrs: Vec<_> = addr_str
+        let lookup_host = target
+            .host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(&target.host);
+        let addrs: Vec<_> = (lookup_host, target.port)
             .to_socket_addrs()
-            .with_context(|| format!("Failed to resolve {label} host {addr_str}"))?
+            .with_context(|| {
+                format!(
+                    "Failed to resolve {label} host {}:{}",
+                    target.host, target.port
+                )
+            })?
             .collect();
         if addrs.is_empty() {
-            bail!("No socket addresses resolved for {label} host {addr_str}");
+            bail!(
+                "No socket addresses resolved for {label} host {}:{}",
+                target.host,
+                target.port
+            );
         }
 
         let mut stream = None;
@@ -327,12 +345,18 @@ pub(crate) fn http_request(
         }
         let mut stream = stream.ok_or_else(|| {
             anyhow::anyhow!(
-                "Failed to connect to {label} server {addr_str}: {}",
+                "Failed to connect to {label} server {}:{}: {}",
+                target.host,
+                target.port,
                 last_err.map_or_else(|| "unknown error".into(), |e| e.to_string())
             )
         })?;
         let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(timeout));
+
+        let same_origin = target.host.eq_ignore_ascii_case(&initial_origin.0)
+            && target.port == initial_origin.1
+            && target.is_https == initial_origin.2;
 
         let body_bytes = body.map(str::as_bytes).unwrap_or(&[]);
         let mut req = format!(
@@ -341,6 +365,9 @@ pub(crate) fn http_request(
             target.authority()
         );
         for (k, v) in extra_headers {
+            if !same_origin && k.eq_ignore_ascii_case("authorization") {
+                continue;
+            }
             req.push_str(k);
             req.push_str(": ");
             req.push_str(v);
