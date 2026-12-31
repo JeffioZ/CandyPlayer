@@ -52,7 +52,7 @@ jobs:
           cargo build --release
           --manifest-path crates/candy-win7/Cargo.toml
           --target x86_64-win7-windows-msvc
-          -Zbuild-std=std,panic_abort
+          "-Zbuild-std=std,panic_abort"
           --bin CandyPlayer-Win7
 
       - name: Audit PE Subsystem & Win7 Static Import Table (Strict Gate)
