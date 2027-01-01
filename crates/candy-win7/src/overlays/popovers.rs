@@ -1781,7 +1781,6 @@ pub fn render_specs_card(
                             .map(|d| d.to_string_lossy().into_owned())
                             .unwrap_or_else(|| p.to_string_lossy().into_owned()),
                         Some(PlaylistSource::RemoteUri(u)) => u.clone(),
-                        Some(PlaylistSource::Demo(_)) => "内置演示媒体".into(),
                         None => "—".into(),
                     };
 

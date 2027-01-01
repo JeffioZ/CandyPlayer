@@ -14,7 +14,6 @@ mod chrome;
 #[cfg(target_family = "windows")]
 mod combase_compat;
 mod components;
-mod demo_tracks;
 mod overlays;
 mod renderer;
 mod shell;

@@ -27,12 +27,12 @@
 </div>
 
 > **系統需求：** 64 位元 Windows 7 SP1 – 11（`x86_64`）或 macOS 13 以上（Apple Silicon `arm64` / Intel `x86_64`）。  
-> **版本狀態：** v0.2.0 提供內嵌 `libmpv` 的獨立免安裝壓縮檔，並新增 **Plan C 全系統統一用戶端**（約 `8.4 MB` 單 exe 涵蓋 Windows 7 SP1 – 11）。每個正式版本均隨附 `SHA256SUMS.txt` 校驗檔。  
+> **版本狀態：** v0.2.0 提供內嵌 `libmpv` 的獨立免安裝壓縮檔，並新增 **Plan C 全系統統一用戶端**（約 `8–9 MB` 單 exe 涵蓋 Windows 7 SP1 – 11）。每個正式版本均隨附 `SHA256SUMS.txt` 校驗檔。  
 > **關於專案：** CandyPlayer 是作者借助 AI 輔助開發的個人專案，用來滿足自己日常本機觀影與音訊播放習慣——將零拷貝硬解、10-bit HDR 色彩輸出與輕量原生 GPU 介面整合在同一個跨平台播放器裡。功能取捨與預設行為偏向個人使用方式，採 Apache-2.0 授權開源，歡迎試用、回饋或自行修改。
 
 ## 下載與安裝
 
-前往 [GitHub Releases](https://github.com/JeffioZ/CandyPlayer/releases/latest)（或 `feat/win7-demo` 分支的最新 CI 產物）下載對應系統的單層壓縮檔並解壓，無需安裝程式或額外 VC++ 執行環境。
+前往 [GitHub Releases](https://github.com/JeffioZ/CandyPlayer/releases/latest)（或最新 GitHub Actions CI 產物）下載對應系統的單層壓縮檔並解壓，無需安裝程式或額外 VC++ 執行環境。
 
 | 平台 | 架構 | 安裝套件 | 視訊後端與硬體解碼 |
 | :--- | :--- | :--- | :--- |
@@ -53,20 +53,20 @@
 | 功能 | 說明 |
 | :--- | :--- |
 | **HDR&#8288;&nbsp;與&#8288;色&#8288;彩** | Windows 10/11 支援 10-bit HDR10 / Dolby Vision 直通，依顯示器色域與峰值亮度在 HDR 直通和 SDR `bt.2446a` 動態色調映射間切換；內建 Windows HDR 桌面 SDR Gamma 2.2 PQ 防發灰修正，以及 HDR 模式下約 140 nits 的 OSD / 字幕降亮（`#D4DAE2`）。 |
-| **動態雙後端（Plan C）** | 約 `8.4 MB` 單一 Windows 執行檔於 Win10/11 動態載入 `dcomp.dll` 執行原生 `D3D11 + DirectComposition` 透明 UI 與 10-bit HDR 視訊疊加，於 Win7 SP1 或舊版驅動自動無縫回退至單視窗 `OpenGL`（內建 `.d3d11_probe` 防當機哨兵，支援 `CANDY_RENDERER=auto\|d3d11\|opengl` 覆寫）。 |
+| **動態雙後端（Plan C）** | 約 `8–9 MB` 單一 Windows 執行檔於 Win10/11 動態載入 `dcomp.dll` 執行原生 `D3D11 + DirectComposition` 透明 UI 與 10-bit HDR 視訊疊加，於 Win7 SP1 或舊版驅動自動無縫回退至單視窗 `OpenGL`（內建 `.d3d11_probe` 防當機哨兵，支援 `CANDY_RENDERER=auto\|d3d11\|opengl` 覆寫）。 |
 | **硬&#8288;體&#8288;解&#8288;碼** | Windows 預設啟用 `d3d11va`，macOS 預設啟用 `VideoToolbox`，解碼異常時自動回退至軟體解碼。 |
-| **音&#8288;訊&#8288;與&#8288;舞&#8288;台** | 基於 `libmpv` 原生 `libswresample` 矩陣實現多聲道轉立體聲中置人聲 `+2.5 dB` 補償與防破音歸一化；支援 HDMI AVR/eARC 獨佔源碼直通、最高 500% 音量增益、獨立純音訊舞台（**720ms 線性光 4-Cloud 高斯環境光平滑過渡** + FNV-1a 同專輯封面零閃爍快取）以及重構版迷你音樂模式（`Ctrl+M`）。 |
+| **音&#8288;訊&#8288;與&#8288;舞&#8288;台** | 基於 `libmpv` 原生 `libswresample` 矩陣實現多聲道轉立體聲中置人聲 `+2.5 dB` 補償與防破音歸一化；支援 HDMI AVR/eARC 獨佔源碼直通、最高 500% 音量增益、獨立純音訊舞台（**720ms 線性光 4-Cloud 高斯環境光平滑過渡** + FNV-1a 同專輯零解碼封面快取）以及重構版迷你音樂模式（`Ctrl+M`）。 |
 | **觀&#8288;影&#8288;介&#8288;面** | 無邊框原生 GPU 畫布（`Mineral Cobalt Cinema` 主題），支援多螢幕拔屏安全的視窗幾何記憶、靜止 0-FPS 休眠、光學置中快速鍵膠囊、畫布/清單/時間軸三類右鍵選單與全螢幕即時時鐘/電量膠囊。 |
-| **播&#8288;放&#8288;工&#8288;具** | 進度列懸停時間預覽、右鍵 A-B 循環、片頭/片尾自動跳過、睡眠定時、6 大底部浮層（倍速 / 畫面與色彩 / 聲音 / 字幕 / 歌詞 / 工具）、GIF 擷取、故事板拼接（內建 `Y_avg > 18.0` 黑影格過濾）、`Ctrl+G` 精確跳轉與 `Ctrl+K` 極速搜尋。 |
+| **播&#8288;放&#8288;工&#8288;具** | 進度列懸停時間預覽、右鍵 A-B 循環、片頭/片尾自動跳過、睡眠定時、6 大底部浮層（倍速 / 畫面與色彩 / 聲音 / 字幕 / 歌詞 / 工具）、基於 `ffmpeg` 的兩遍調色盤 GIF 擷取與故事板拼接（內建 `Y_avg > 18.0` 黑影格過濾）、`Ctrl+G` 精確跳轉與 `Ctrl+K` 極速搜尋。 |
 | **清&#8288;單&#8288;與&#8288;搜&#8288;尋** | `340px` 右側播放清單抽屜（清單 / 最近 / 動態章節三欄），支援折疊搜尋、多選批次列、自然劇集排序、匯入資料夾子目錄詢問視窗、`Ctrl+Z` 刪除復原與 SQLite WAL + FTS5 瞬時檢索。 |
 | **字&#8288;幕&#8288;與&#8288;歌&#8288;詞** | 自動修復 `UTF-8` / `GB18030` / `Big5` / `Shift-JIS` 字幕編碼，支援雙字幕渲染與同目錄 `Fonts/` 沙盒掛載（不更動系統字型）；內建 `LRC` / `ELRC` / `TTML` / `YRC` / `QRC` / `SRT` / `VTT` / `ASS` 歌詞解析。 |
-| **語&#8288;言&#8288;與&#8288;熱&#8288;鍵** | 內建簡體中文、繁體中文、English、日本語四種介面語言，提供 `PotPlayer` / `IINA` / `VLC` 三套快速鍵預設、互動式按鍵錄製，以及 94 種媒體格式檔案關聯管理。 |
+| **語&#8288;言&#8288;與&#8288;熱&#8288;鍵** | 內建簡體中文、繁體中文、English、日本語四種全量介面語言，提供 `PotPlayer` / `IINA` / `VLC` 三套快速鍵預設、互動式按鍵錄製，以及 94 種媒體格式檔案關聯管理。 |
 
 ## 資料目錄與可攜模式
 
 啟動時，CandyPlayer 會檢查執行檔同層目錄是否存在 `data/` 資料夾：
 
-- **可攜模式**：若同層存在 `data/`，設定檔（`settings.toml` / `config.toml`、`keymaps.toml`、`engine.conf`）、媒體庫（`library.db`）、縮圖快取（`cache/`）與紀錄皆會儲存在該目錄中，不寫入系統目錄。
+- **可攜模式**：若同層存在 `data/`，設定檔（`config.toml` 並自動相容遷移舊版 `settings.toml`、`keymaps.toml`、`engine.conf`）、媒體庫（`library.db` 並自動遷移 `library.sqlite`）、縮圖快取（`cache/`）與紀錄皆會儲存在該目錄中，不寫入系統目錄。
 - **一般模式**：
   - **Windows**：`%LOCALAPPDATA%\CandyPlayer\`
   - **macOS**：`~/Library/Application Support/CandyPlayer/`
@@ -91,7 +91,7 @@ candy-ui  （GPUI 0.3 桌面用戶端：Win10/11 & macOS）
 
 ### 渲染與執行期實作
 
-- **Plan C 動態雙後端（`crates/candy-win7`）**：直接基於 `winit 0.30` + `egui 0.38` 建構（不依賴 `eframe`）。Win10/11 下以建置期預編譯的 DXBC 著色器驅動 ~450 行自研 `D3D11 + DirectComposition` 渲染器，將透明 HUD 精準合成在 `DualLayerHdrHost` 的 10-bit HDR `video_hwnd` 之上；Win7 SP1、舊版顯示卡、macOS 或 Linux 下自動切換至 `glutin + egui_glow` OpenGL + `vo=libmpv`。所有 Win8+/Win10+ API 皆採執行期動態載入，配合 `x86_64-win7-windows-msvc` + `OldWin`（YY-Thunks + VC-LTL5）及 CI 強制 `scripts/windows/verify_win7_pe.py --gui` 稽核，確保靜態匯入表 100% 符合 Windows 7 SP1 規範。
+- **Plan C 動態雙後端（`crates/candy-win7`）**：直接基於 `winit 0.30` + `egui 0.38` 建構（不依賴 `eframe`）。Win10/11 下以建置期預編譯的 DXBC 著色器驅動自研原生 `D3D11 + DirectComposition` 渲染器（支援裝置遺失紋理影子恢復），將透明 HUD 精準合成在 `DualLayerHdrHost` 的 10-bit HDR `video_hwnd` 之上；Win7 SP1、舊版顯示卡、macOS 或 Linux 下自動切換至 `glutin + egui_glow` OpenGL + `vo=libmpv`。所有 Win8+/Win10+ API 皆採執行期動態載入，配合 `x86_64-win7-windows-msvc` + `OldWin`（YY-Thunks + VC-LTL5）及 CI 強制 `scripts/windows/verify_win7_pe.py --gui` 稽核，確保靜態匯入表 100% 符合 Windows 7 SP1 規範。
 - **macOS 雙視窗 OpenGL 管線**：`MacVideoHost` 在透明 Metal 主視窗下方掛載無邊框、滑鼠穿透的 `NSWindowBelow` 子視窗；`candy-engine` 透過 `vo=libmpv` Render API 與自研 Objective-C `CAOpenGLLayer`（`macos_gl_layer.m`）完成影格排程、Retina `backingScaleFactor` 同步與 `VideoToolbox` 硬解。
 - **執行期動態載入 `libmpv`**：`candy-engine` 透過 `libloading` 依「環境變數 `CANDY_MPV_DLL` → macOS `Contents/Frameworks/` → 執行檔同層目錄 → 工作區 `bin/` → 系統動態庫路徑」順序尋找 `libmpv-2.dll` / `libmpv.2.dylib`。未找到時平滑降級為 `MockPlaybackEngine`，不會當機。
 - **純領域層隔離（`candy-core`）**：不依賴 UI 框架、FFI 或系統 API，內建 SQLite WAL 與 `PRAGMA quick_check` 損壞自癒、FTS5 檢索、200 MB 磁碟 LRU 縮圖快取，以及三態參數持久化。
@@ -116,7 +116,7 @@ CandyPlayer/
     ├── candy-platform/         # Win7 相容 Windows / macOS 宿主、顯示器/音訊/電源/憑證/檔案關聯
     ├── candy-network/          # WebDAV / SMB / DLNA / NFS 協定抽象、預讀策略與更新狀態機
     ├── candy-ui/               # GPUI 0.3 桌面用戶端與檢視元件
-    └── candy-win7/             # Plan C 全系統統一用戶端（D3D11+DComp / OpenGL，約 8.4 MB）
+    └── candy-win7/             # Plan C 全系統統一用戶端（D3D11+DComp / OpenGL，約 8–9 MB）
 ```
 
 </details>
@@ -171,7 +171,7 @@ RENDER_ICONSET_BIN=target/debug/examples/render_iconset \
 ## 目前版本與規劃
 
 - **v0.2.0（目前版本）**：
-  - **Plan C Windows 7 SP1–11 統一用戶端（`crates/candy-win7`）**：`8.40 MB` 單 exe 動態路由 Win10/11 `D3D11 + DirectComposition`（真 10-bit HDR）與 Win7 `OpenGL`，全套浮層/抽屜/視窗/設定/快速鍵膠囊與 GPUI 1:1 對齊，PE 圖示/清單/版本資源完備並通過 `verify_win7_pe.py` 嚴格稽核。
+  - **Plan C Windows 7 SP1–11 統一用戶端（`crates/candy-win7`）**：`~8–9 MB` 單 exe 動態路由 Win10/11 `D3D11 + DirectComposition`（真 10-bit HDR）與 Win7 `OpenGL`，全套浮層/抽屜/視窗/設定/快速鍵膠囊與 GPUI 1:1 對齊，4 語言全量在地化，PE 圖示/清單/版本資源完備並通過 `verify_win7_pe.py` 嚴格稽核。
   - **發燒級音訊與體驗打磨**：720ms 線性光 4-Cloud 高斯音訊環境光平滑過渡、FNV-1a 同專輯封面零閃爍快取、重構版迷你音樂模式、拔屏安全視窗記憶，以及 `--win7-compat`（`d3d11` + `gl` + `msvcrt`）通用 `libmpv-2.dll` 雲端建置管線。
   - **macOS `arm64` / `x86_64` 獨立 `.app`**：CoreText 字型渲染、`vo=libmpv` `CAOpenGLLayer` + `VideoToolbox` 硬解、AppKit 雙視窗 Retina 同步與 CI OpenGL 解碼冒煙驗證。
   - **底層網路協定堆疊就緒**：`WebDAV` / `SMB` / `DLNA` / `NFS` 抽象與 256 MB 遠端預讀引擎。

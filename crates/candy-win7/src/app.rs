@@ -30,6 +30,7 @@ const HUD_IDLE_HIDE_SECS: f32 = 2.8;
 
 pub struct CandyWin7App {
     state: PlayerState,
+    last_applied_hdr_dimmed: Option<bool>,
 }
 
 impl CandyWin7App {
@@ -115,9 +116,6 @@ impl CandyWin7App {
             stage_mode: StageMode::Empty,
             audio_only_mode: false,
             telemetry: EngineTelemetry::default(),
-            demo_position_sec: 0.0,
-            demo_duration_sec: 0.0,
-            demo_paused: true,
             volume: init_vol,
             muted: false,
             speed: 1.0,
@@ -181,12 +179,16 @@ impl CandyWin7App {
 
         state.apply_engine_smart_policy();
         apply_candy_visuals(egui_ctx, &state.tokens());
+        let last_applied_hdr_dimmed = Some(state.hdr_dimmed);
 
         if !initial_files.is_empty() {
             state.ingest_paths(egui_ctx, &initial_files, true);
         }
 
-        Self { state }
+        Self {
+            state,
+            last_applied_hdr_dimmed,
+        }
     }
 
     pub fn set_initial_window_state(&mut self, w: u32, h: u32, maximized: bool) {
@@ -278,7 +280,6 @@ impl CandyWin7App {
             && !self.state.audio_only_mode
             && !self.state.mini_mode
             && !self.state.stealth_hidden
-            && !self.state.is_demo_active()
     }
 
     pub fn frame_clear_rgba(&self) -> [f32; 4] {
@@ -872,7 +873,10 @@ impl CandyWin7App {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        apply_candy_visuals(&ctx, &self.state.tokens());
+        if self.last_applied_hdr_dimmed != Some(self.state.hdr_dimmed) {
+            apply_candy_visuals(&ctx, &self.state.tokens());
+            self.last_applied_hdr_dimmed = Some(self.state.hdr_dimmed);
+        }
         self.handle_shortcuts_and_drops(&ctx);
 
         let stage_bg = if self.is_active_d3d11_video() {

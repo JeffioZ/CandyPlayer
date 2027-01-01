@@ -194,12 +194,11 @@ fn draw_cover_art(state: &mut PlayerState, ui: &mut Ui, edge: f32, tokens: &Them
     if let Some(tex) = &state.cover_tex {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(14), tokens.l0_stage);
-        ui.painter().image(
-            tex.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        let uv = crate::backdrop::cover_square_uv(tex.resolution_vec2());
+        ui.painter().add(egui::Shape::Rect(
+            egui::epaint::RectShape::filled(rect, CornerRadius::same(14), Color32::WHITE)
+                .with_texture(tex.id(), uv),
+        ));
     } else {
         // Category-aware default cover placeholder with centered music icon
         ui.painter()
@@ -321,7 +320,7 @@ fn draw_track_meta(
 }
 
 fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &ThemeTokens) {
-    let Some(doc) = state.lyrics.clone() else {
+    if state.lyrics.is_none() {
         state.ui.last_lyric_active_idx = None;
         let empty_lbl = state.i18n.tr("lyrics_empty_title").to_string();
         let load_lbl = state.i18n.tr("lyrics_add_ext").to_string();
@@ -342,99 +341,111 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
             });
         });
         return;
-    };
+    }
 
     // Exact GPUI offset convention: positive lyrics_offset_sec delays lyrics -> subtract offset from playback clock!
     let pos_ms = ((state.active_position_sec() - state.ui.lyrics_offset_sec) * 1000.0).max(0.0) as u64;
-    let active_idx = if doc.is_timed {
-        doc.lines
-            .iter()
-            .rposition(|l| l.start_ms <= pos_ms)
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let should_auto_scroll = doc.is_timed && state.ui.last_lyric_active_idx != Some(active_idx);
-    state.ui.last_lyric_active_idx = Some(active_idx);
-
+    let lyrics_offset_sec = state.ui.lyrics_offset_sec;
     // Uniform `main_px` (`16..=30`) across ALL lines eliminates vertical height reflow jitter!
     let main_px = f32::from(state.settings.av.lyric_font_size_px).clamp(16.0, 30.0);
     let trans_px = (main_px * 0.68).clamp(11.5, 20.0);
     let show_bilingual = state.settings.av.show_bilingual_lyric_translation;
 
+    let (active_idx, should_auto_scroll) = {
+        let doc = state.lyrics.as_ref().expect("checked is_some above");
+        let active_idx = if doc.is_timed {
+            doc.lines
+                .iter()
+                .rposition(|l| l.start_ms <= pos_ms)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let should_auto_scroll = doc.is_timed && state.ui.last_lyric_active_idx != Some(active_idx);
+        (active_idx, should_auto_scroll)
+    };
+    state.ui.last_lyric_active_idx = Some(active_idx);
+
     let mut seek_target: Option<f64> = None;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ScrollArea::vertical()
-            .id_salt("candy_lrc_scroller")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(rect.height() * 0.22);
-                for (idx, line) in doc.lines.iter().enumerate() {
-                    let is_active = doc.is_timed && idx == active_idx;
-                    let dist = idx.abs_diff(active_idx);
-                    // Exact GPUI focal depth opacity ladder: 1.0 / 0.48 / 0.31 / 0.20 (untimed = 1.0)
-                    let opacity = if !doc.is_timed || is_active {
-                        1.0
-                    } else {
-                        match dist {
-                            1 => 0.48,
-                            2 => 0.31,
-                            _ => 0.20,
+    if let Some(doc) = state.lyrics.as_ref() {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ScrollArea::vertical()
+                .id_salt("candy_lrc_scroller")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(rect.height() * 0.22);
+                    for (idx, line) in doc.lines.iter().enumerate() {
+                        let is_active = doc.is_timed && idx == active_idx;
+                        let dist = idx.abs_diff(active_idx);
+                        // Exact GPUI focal depth opacity ladder: 1.0 / 0.48 / 0.31 / 0.20 (untimed = 1.0)
+                        let opacity = if !doc.is_timed || is_active {
+                            1.0
+                        } else {
+                            match dist {
+                                1 => 0.48,
+                                2 => 0.31,
+                                _ => 0.20,
+                            }
+                        };
+                        let row_w = (rect.width() - 24.0).max(120.0);
+                        // Reserve a background painter slot strictly BEHIND the text so hover fill never tints glyphs.
+                        let bg_slot = ui.painter().add(egui::Shape::Noop);
+                        let resp_outer = Frame::new()
+                            .corner_radius(CornerRadius::same(RADIUS_MD))
+                            .inner_margin(Margin::symmetric(12, 7))
+                            .show(ui, |ui| {
+                                ui.set_min_width(row_w);
+                                let main_col = if is_active {
+                                    tokens.fg_primary
+                                } else {
+                                    tokens.fg_primary.gamma_multiply(opacity)
+                                };
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    let mut rt = RichText::new(&line.text).size(main_px).color(main_col);
+                                    if is_active {
+                                        rt = rt.strong();
+                                    }
+                                    ui.label(rt);
+                                    if show_bilingual
+                                        && let Some(trans) = &line.translation
+                                    {
+                                        let trans_col = if is_active {
+                                            tokens.fg_secondary
+                                        } else {
+                                            tokens.fg_secondary.gamma_multiply(opacity)
+                                        };
+                                        ui.label(RichText::new(trans).size(trans_px).color(trans_col));
+                                    }
+                                });
+                            })
+                            .response
+                            .interact(Sense::click());
+                        // Borderless hover feedback painted strictly behind the lyrics text.
+                        if resp_outer.hovered() && doc.is_timed {
+                            ui.painter().set(
+                                bg_slot,
+                                egui::Shape::rect_filled(
+                                    resp_outer.rect,
+                                    CornerRadius::same(RADIUS_MD),
+                                    tokens.control_fill,
+                                ),
+                            );
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                    };
-                    let row_w = (rect.width() - 24.0).max(120.0);
-                    let resp_outer = Frame::new()
-                        .corner_radius(CornerRadius::same(RADIUS_MD))
-                        .inner_margin(Margin::symmetric(12, 7))
-                        .show(ui, |ui| {
-                            ui.set_min_width(row_w);
-                            let main_col = if is_active {
-                                tokens.fg_primary
-                            } else {
-                                tokens.fg_primary.gamma_multiply(opacity)
-                            };
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                let mut rt = RichText::new(&line.text).size(main_px).color(main_col);
-                                if is_active {
-                                    rt = rt.strong();
-                                }
-                                ui.label(rt);
-                                if show_bilingual
-                                    && let Some(trans) = &line.translation
-                                {
-                                    let trans_col = if is_active {
-                                        tokens.fg_secondary
-                                    } else {
-                                        tokens.fg_secondary.gamma_multiply(opacity)
-                                    };
-                                    ui.label(RichText::new(trans).size(trans_px).color(trans_col));
-                                }
-                            });
-                        })
-                        .response
-                        .interact(Sense::click());
-                    // Borderless hover feedback (no heavy active box)
-                    if resp_outer.hovered() && doc.is_timed {
-                        ui.painter().rect_filled(
-                            resp_outer.rect,
-                            CornerRadius::same(RADIUS_MD),
-                            tokens.control_fill,
-                        );
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        if is_active && should_auto_scroll {
+                            resp_outer.scroll_to_me(Some(Align::Center));
+                        }
+                        if resp_outer.clicked() && doc.is_timed {
+                            seek_target =
+                                Some((line.start_ms as f64 / 1000.0 + lyrics_offset_sec).max(0.0));
+                        }
+                        ui.add_space(4.0);
                     }
-                    if is_active && should_auto_scroll {
-                        resp_outer.scroll_to_me(Some(Align::Center));
-                    }
-                    if resp_outer.clicked() && doc.is_timed {
-                        seek_target =
-                            Some((line.start_ms as f64 / 1000.0 + state.ui.lyrics_offset_sec).max(0.0));
-                    }
-                    ui.add_space(4.0);
-                }
-                ui.add_space(rect.height() * 0.28);
-            });
-    });
+                    ui.add_space(rect.height() * 0.28);
+                });
+        });
+    }
 
     if let Some(sec) = seek_target {
         state.seek_to(sec);
@@ -497,12 +508,15 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
                     if let Some(tex) = &state.cover_tex {
-                        ui.painter().image(
-                            tex.id(),
-                            thumb_rect,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                        let uv = crate::backdrop::cover_square_uv(tex.resolution_vec2());
+                        ui.painter().add(egui::Shape::Rect(
+                            egui::epaint::RectShape::filled(
+                                thumb_rect,
+                                CornerRadius::same(8),
+                                Color32::WHITE,
+                            )
+                            .with_texture(tex.id(), uv),
+                        ));
                     } else {
                         ui.painter().rect_filled(
                             thumb_rect,

@@ -4,9 +4,9 @@
 //! top-biased `Frame`-wrapped hotkey pills) and enforces pixel-exact GPUI geometry, shadows,
 //! dividers, segmented pills, optical ink centering, and bottom-popover anchoring.
 
-use crate::components::icons::{IconAtlas, IconKind, icon_button, paint_icon_in_rect};
+use crate::components::icons::{IconAtlas, IconKind, paint_icon_in_rect};
 use crate::theme::tokens::{
-    FONT_BASE, FONT_MD, FONT_SM, FONT_XS, RADIUS_MD, RADIUS_MODAL, RADIUS_PILL, RADIUS_SM,
+    FONT_BASE, FONT_MD, FONT_SM, FONT_XS, RADIUS_MODAL, RADIUS_PILL, RADIUS_SM,
     ThemeTokens,
 };
 use egui::{
@@ -1495,14 +1495,6 @@ pub fn dropdown_select(
     picked
 }
 
-/// GPUI small square checkbox (`15×15, r: 4.5`) used in file associations & playlist multi-select.
-#[allow(dead_code)]
-pub fn candy_checkbox(ui: &mut Ui, atlas: &mut IconAtlas, checked: bool, tokens: &ThemeTokens) -> Rect {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-    paint_candy_checkbox_in(ui, atlas, rect, checked, tokens);
-    rect
-}
-
 pub fn paint_candy_checkbox_in(
     ui: &Ui,
     atlas: &mut IconAtlas,
@@ -1683,19 +1675,6 @@ pub fn show_tooltip_pill(
                 });
         });
 }
-
-/// Unused helper guard for `icon_button` re-export convenience.
-#[allow(dead_code)]
-pub fn modal_close_icon_button(
-    ui: &mut Ui,
-    atlas: &mut IconAtlas,
-    tokens: &ThemeTokens,
-) -> Response {
-    icon_button(ui, atlas, IconKind::Close, 28.0, 13.0, tokens, false, false)
-}
-
-#[allow(dead_code)]
-const _RADIUS_MD_REF: u8 = RADIUS_MD;
 
 #[cfg(test)]
 mod tests {

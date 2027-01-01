@@ -2,12 +2,11 @@
 //! playlist natural sorting, audio tags, cover art, synced lyrics) and `candy-engine` (`vo=libmpv` OpenGL).
 
 use crate::backdrop::{
-    AudioBackdropPalette, BACKDROP_CROSSFADE_SECS, build_backdrop_color_image,
-    decode_cover_from_bytes, decode_cover_from_path,
+    AudioBackdropPalette, BACKDROP_CROSSFADE_SECS, CoverDecodeOutcome, build_backdrop_color_image,
+    decode_cover_if_changed, synthesize_vinyl_fallback_cover,
 };
 use crate::chrome::cadence_aura::CadenceAuraState;
 use crate::components::icons::IconAtlas;
-use crate::demo_tracks::{DEMO_TRACKS, parse_demo_lyrics, synthesize_demo_cover};
 use crate::theme::loader::I18nDict;
 use crate::theme::tokens::{ThemeTokens, display_stem, format_timecode};
 use crate::renderer::RendererDiagnostics;
@@ -35,8 +34,6 @@ pub const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 pub enum PlaylistSource {
     LocalFile(PathBuf),
     RemoteUri(String),
-    #[allow(dead_code)]
-    Demo(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -135,9 +132,7 @@ pub enum BgTaskResult {
         file_size: u64,
         head_hash: u64,
     },
-    #[allow(dead_code)]
     ContactSheetDone(Result<PathBuf, String>),
-    #[allow(dead_code)]
     GifExportDone(Result<PathBuf, String>),
 }
 
@@ -212,9 +207,6 @@ pub struct PlayerState {
     pub stage_mode: StageMode,
     pub audio_only_mode: bool,
     pub telemetry: EngineTelemetry,
-    pub demo_position_sec: f64,
-    pub demo_duration_sec: f64,
-    pub demo_paused: bool,
     pub volume: u16,
     pub muted: bool,
     pub speed: f64,
@@ -583,6 +575,11 @@ impl PlayerState {
     }
 
     pub fn show_toast_kind(&mut self, msg: impl Into<String>, kind: ToastKind, meter: Option<f32>) {
+        if self.settings.playback.osd_style == candy_core::state::OsdStyle::Off
+            && !matches!(kind, ToastKind::Warning)
+        {
+            return;
+        }
         let now = Instant::now();
         if self.toast_message.is_none() {
             self.ui.toast_entered_at = Some(now);
@@ -592,39 +589,21 @@ impl PlayerState {
         self.toast_message = Some((msg.into(), now));
     }
 
-    pub fn is_demo_active(&self) -> bool {
-        self.current_index
-            .and_then(|i| self.playlist.get(i))
-            .is_some_and(|e| matches!(e.source, PlaylistSource::Demo(_)))
-    }
-
     pub fn is_audio_stage(&self) -> bool {
         self.stage_mode == StageMode::Audio
             || (self.stage_mode == StageMode::Video && self.audio_only_mode)
     }
 
     pub fn active_position_sec(&self) -> f64 {
-        if self.is_demo_active() {
-            self.demo_position_sec
-        } else {
-            self.telemetry.position_sec
-        }
+        self.telemetry.position_sec
     }
 
     pub fn active_duration_sec(&self) -> f64 {
-        if self.is_demo_active() {
-            self.demo_duration_sec
-        } else {
-            self.telemetry.duration_sec
-        }
+        self.telemetry.duration_sec
     }
 
     pub fn active_paused(&self) -> bool {
-        if self.is_demo_active() {
-            self.demo_paused
-        } else {
-            self.telemetry.paused
-        }
+        self.telemetry.paused
     }
 
     pub fn is_playing(&self) -> bool {
@@ -632,9 +611,6 @@ impl PlayerState {
     }
 
     pub fn specs_anchor_label(&self) -> String {
-        if self.is_demo_active() {
-            return self.track_spec_badge.clone();
-        }
         if self.is_audio_stage() {
             if !self.track_spec_badge.is_empty() {
                 return self.track_spec_badge.clone();
@@ -679,24 +655,6 @@ impl PlayerState {
         self.settings.keymap_preset = preset;
         self.save_settings();
         self.show_toast(format!("快捷键方案已切换为 {preset:?}"));
-    }
-
-    #[allow(dead_code)]
-    pub fn load_demo_showcase(&mut self, ctx: &egui::Context) {
-        self.playlist.clear();
-        for (idx, track) in DEMO_TRACKS.iter().enumerate() {
-            self.playlist.push(PlaylistEntry {
-                source: PlaylistSource::Demo(idx),
-                title: track.title.to_string(),
-                subtitle: format!("{} · {}", track.artist, track.album),
-                is_audio: true,
-                badge: track.spec_badge.to_string(),
-            });
-        }
-        self.active_popover = None;
-        self.show_playlist = true;
-        self.play_index(ctx, 0);
-        self.show_toast("已载入纯音频舞台 & 双语歌词演示曲目");
     }
 
     fn spawn_bg_dialog<F>(&mut self, name: &'static str, job: F)
@@ -920,31 +878,7 @@ impl PlayerState {
         }
 
         match entry.source {
-            PlaylistSource::Demo(demo_idx) => {
-                self.ui.loading_since = None;
-                let _ = self.engine.stop();
-                let track = &DEMO_TRACKS[demo_idx % DEMO_TRACKS.len()];
-                self.stage_mode = StageMode::Audio;
-                self.demo_position_sec = 0.0;
-                self.demo_duration_sec = track.duration_sec;
-                self.demo_paused = false;
-                self.filename = track.title.to_string();
-                self.track_title = track.title.to_string();
-                self.track_artist = track.artist.to_string();
-                self.track_album = track.album.to_string();
-                self.track_spec_badge = track.spec_badge.to_string();
-                self.lyrics = Some(parse_demo_lyrics(track));
-                self.cover_hash = None;
-                let cover_img = synthesize_demo_cover(track.cover_accent, track.cover_secondary);
-                self.cover_tex = Some(upload_texture(
-                    ctx,
-                    format!("candy_demo_cover_{demo_idx}"),
-                    cover_img,
-                ));
-                self.transition_backdrop(ctx, track.palette);
-            }
             PlaylistSource::RemoteUri(uri) => {
-                self.demo_paused = true;
                 self.ui.loading_since = Some(Instant::now());
                 self.stage_mode = StageMode::Video;
                 self.filename = entry.title.clone();
@@ -972,7 +906,6 @@ impl PlayerState {
                 let _ = self.engine.set_muted(self.muted);
             }
             PlaylistSource::LocalFile(path) => {
-                self.demo_paused = true;
                 self.ui.loading_since = Some(Instant::now());
                 let saved_ms = self.load_saved_media_state(&path);
                 let start_sec = if self.settings.playback.resume_playback {
@@ -1250,35 +1183,55 @@ impl PlayerState {
             AudioBackdropPalette::acoustic_indigo()
         };
 
-        let decoded = extract_embedded_cover_bytes(path)
-            .and_then(|bytes| decode_cover_from_bytes(&bytes, fallback_palette))
-            .or_else(|| {
-                find_sibling_cover(path).and_then(|p| decode_cover_from_path(&p, fallback_palette))
-            });
+        let prev_hash = if self.cover_tex.is_some() {
+            self.cover_hash
+        } else {
+            None
+        };
+        let raw_cover_bytes = extract_embedded_cover_bytes(path)
+            .or_else(|| find_sibling_cover(path).and_then(|p| std::fs::read(p).ok()));
+        let outcome = raw_cover_bytes
+            .as_deref()
+            .and_then(|bytes| decode_cover_if_changed(bytes, prev_hash, fallback_palette));
 
-        if let Some(cover) = decoded {
-            if self.cover_hash != Some(cover.content_hash) {
+        match outcome {
+            Some(CoverDecodeOutcome::Unchanged) => {
+                // Identical cover art across consecutive album tracks -> zero decode, zero upload, zero flicker!
+            }
+            Some(CoverDecodeOutcome::Decoded(cover)) => {
                 self.cover_hash = Some(cover.content_hash);
                 self.cover_tex = Some(upload_texture(
                     ctx,
                     format!("candy_cover_{:016x}", cover.content_hash),
                     cover.image,
                 ));
+                self.transition_backdrop(ctx, cover.palette);
             }
-            self.transition_backdrop(ctx, cover.palette);
-        } else {
-            self.cover_hash = None;
-            let accent = if meta.is_hires() {
-                (218, 148, 68)
-            } else {
-                (140, 118, 224)
-            };
-            self.cover_tex = Some(upload_texture(
-                ctx,
-                "candy_vinyl_fallback",
-                synthesize_demo_cover(accent, (32, 36, 52)),
-            ));
-            self.transition_backdrop(ctx, fallback_palette);
+            None => {
+                let fallback_hash: u64 = if meta.is_hires() {
+                    0xCA7D_F001_0000_0001
+                } else {
+                    0xCA7D_F001_0000_0002
+                };
+                if self.cover_hash != Some(fallback_hash) || self.cover_tex.is_none() {
+                    let accent = if meta.is_hires() {
+                        (218, 148, 68)
+                    } else {
+                        (140, 118, 224)
+                    };
+                    self.cover_hash = Some(fallback_hash);
+                    self.cover_tex = Some(upload_texture(
+                        ctx,
+                        if meta.is_hires() {
+                            "candy_vinyl_fallback_hires"
+                        } else {
+                            "candy_vinyl_fallback_std"
+                        },
+                        synthesize_vinyl_fallback_cover(accent, (32, 36, 52)),
+                    ));
+                }
+                self.transition_backdrop(ctx, fallback_palette);
+            }
         }
 
         self.lyrics = find_companion_lyric_file(path)
@@ -1327,16 +1280,9 @@ impl PlayerState {
             return;
         }
         self.cancel_power_countdown();
-        if self.is_demo_active() {
-            self.demo_paused = !self.demo_paused;
-            if !self.demo_paused && self.demo_position_sec >= self.demo_duration_sec - 0.1 {
-                self.demo_position_sec = 0.0;
-            }
-        } else {
-            let next = !self.telemetry.paused;
-            let _ = self.engine.set_paused(next);
-            self.telemetry.paused = next;
-        }
+        let next = !self.telemetry.paused;
+        let _ = self.engine.set_paused(next);
+        self.telemetry.paused = next;
         self.hud_last_activity = Instant::now();
     }
 
@@ -1355,12 +1301,8 @@ impl PlayerState {
         {
             self.outro_triggered_for_track = false;
         }
-        if self.is_demo_active() {
-            self.demo_position_sec = clamped;
-        } else {
-            let _ = self.engine.seek_absolute(clamped);
-            self.telemetry.position_sec = clamped;
-        }
+        let _ = self.engine.seek_absolute(clamped);
+        self.telemetry.position_sec = clamped;
         self.hud_last_activity = Instant::now();
     }
 
@@ -1432,8 +1374,6 @@ impl PlayerState {
         self.cached_fingerprint = None;
         self.stage_mode = StageMode::Empty;
         self.audio_only_mode = false;
-        self.demo_paused = true;
-        self.demo_position_sec = 0.0;
         self.ab_loop_a = None;
         self.ab_loop_b = None;
         self.intro_skipped_for_track = false;
@@ -1682,17 +1622,16 @@ impl PlayerState {
         let entries: Vec<candy_core::playlist::io::ImportedEntry> = self
             .playlist
             .iter()
-            .filter_map(|item| {
+            .map(|item| {
                 let path_or_url = match &item.source {
                     PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
                     PlaylistSource::RemoteUri(u) => u.clone(),
-                    PlaylistSource::Demo(_) => return None,
                 };
-                Some(candy_core::playlist::io::ImportedEntry {
+                candy_core::playlist::io::ImportedEntry {
                     path_or_url,
                     title: Some(item.title.clone()),
                     duration_sec: None,
-                })
+                }
             })
             .collect();
         let out = candy_core::playlist::io::export_m3u8(&entries);
@@ -1716,7 +1655,7 @@ impl PlayerState {
         for (i, item) in self.playlist.drain(..).enumerate() {
             let exists = match &item.source {
                 PlaylistSource::LocalFile(p) => p.exists(),
-                PlaylistSource::RemoteUri(_) | PlaylistSource::Demo(_) => true,
+                PlaylistSource::RemoteUri(_) => true,
             };
             if exists {
                 if !active_is_missing && orig_cur == Some(i) {
@@ -1914,7 +1853,6 @@ impl PlayerState {
         let key = match &entry.source {
             PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
             PlaylistSource::RemoteUri(u) => u.clone(),
-            PlaylistSource::Demo(_) => return false,
         };
         self.recent_history
             .iter()
@@ -1939,9 +1877,6 @@ impl PlayerState {
                     let key = match &e.source {
                         PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
                         PlaylistSource::RemoteUri(u) => u.clone(),
-                        PlaylistSource::Demo(i) => {
-                            return DEMO_TRACKS.get(*i).map(|d| d.duration_sec).unwrap_or(0.0);
-                        }
                     };
                     self.recent_history
                         .iter()
@@ -2034,7 +1969,7 @@ impl PlayerState {
     }
 
     pub fn frame_step(&mut self, forward: bool) {
-        if self.current_index.is_none() || self.is_demo_active() {
+        if self.current_index.is_none() {
             return;
         }
         if let Err(err) = self.engine.frame_step(forward) {
@@ -2150,12 +2085,8 @@ impl PlayerState {
         if !self.settings.general.boss_key_enabled {
             return;
         }
-        if self.is_demo_active() {
-            self.demo_paused = true;
-        } else {
-            let _ = self.engine.set_paused(true);
-            self.telemetry.paused = true;
-        }
+        let _ = self.engine.set_paused(true);
+        self.telemetry.paused = true;
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 
@@ -2488,30 +2419,13 @@ impl PlayerState {
         self.poll_bg_tasks(ctx);
         self.poll_update_check();
         let now = Instant::now();
-        let dt = (now - self.last_frame_instant).as_secs_f64().min(0.25);
         self.last_frame_instant = now;
 
         let seek_cooling_down = self
             .last_seek_instant
             .is_some_and(|t| t.elapsed().as_millis() < 300);
 
-        if self.is_demo_active() {
-            if !self.demo_paused {
-                self.demo_position_sec += dt * self.speed;
-                if !seek_cooling_down
-                    && let (Some(a), Some(b)) = (self.ab_loop_a, self.ab_loop_b)
-                    && self.demo_position_sec >= b
-                {
-                    self.demo_position_sec = a;
-                }
-                if self.demo_position_sec >= self.demo_duration_sec {
-                    self.handle_eof(ctx);
-                }
-                if !self.demo_paused {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                }
-            }
-        } else if self.current_index.is_some() {
+        if self.current_index.is_some() {
             let prev_eof = self.telemetry.eof_reached;
             let prev_hdr = self.telemetry.certification.is_hdr_active;
             self.telemetry = self.engine.poll_telemetry();
@@ -2529,10 +2443,9 @@ impl PlayerState {
                     let src_key = self
                         .current_index
                         .and_then(|i| self.playlist.get(i))
-                        .and_then(|e| match &e.source {
-                            PlaylistSource::LocalFile(p) => Some(p.to_string_lossy().into_owned()),
-                            PlaylistSource::RemoteUri(u) => Some(u.clone()),
-                            PlaylistSource::Demo(_) => None,
+                        .map(|e| match &e.source {
+                            PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
+                            PlaylistSource::RemoteUri(u) => u.clone(),
                         });
                     self.ui.error_card = Some((
                         self.i18n.tr("err_file_missing_title").to_string(),
@@ -2572,9 +2485,20 @@ impl PlayerState {
             if has_gl_frame {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             } else if !self.telemetry.paused {
-                // Under Win10/11 DirectComposition, video renders on `video_hwnd` at native vsync;
-                // when HUD & overlays are hidden, poll telemetry at 5Hz (200ms) instead of 60Hz!
-                let interval_ms = if d3d11_hud_hidden { 200 } else { 16 };
+                // Match polling cadence to active stage:
+                // - D3D11 DirectComposition with HUD hidden: 5Hz (200ms)
+                // - Audio stage / Mini Mode: 20Hz (50ms) when timed lyrics are visible, else 10Hz (100ms)
+                // - Video stage with visible HUD: 30Hz (33ms)
+                let interval_ms = if d3d11_hud_hidden {
+                    200
+                } else if self.is_audio_stage() || self.mini_mode {
+                    let has_timed_lyrics =
+                        self.lyrics.as_ref().is_some_and(|l| l.is_timed)
+                            && (self.show_lyrics_panel || self.ui.mini_lyrics_open);
+                    if has_timed_lyrics { 50 } else { 100 }
+                } else {
+                    33
+                };
                 ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
             }
         }
@@ -2686,24 +2610,15 @@ impl PlayerState {
         match self.loop_mode {
             LoopMode::LoopSingle => {
                 self.seek_to(0.0);
-                if self.is_demo_active() {
-                    self.demo_paused = false;
-                } else {
-                    let _ = self.engine.set_paused(false);
-                    self.telemetry.paused = false;
-                    self.telemetry.eof_reached = false;
-                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                }
+                let _ = self.engine.set_paused(false);
+                self.telemetry.paused = false;
+                self.telemetry.eof_reached = false;
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
             LoopMode::PauseAfterCurrent => {
                 queue_finished = true;
-                if self.is_demo_active() {
-                    self.demo_position_sec = self.demo_duration_sec;
-                    self.demo_paused = true;
-                } else {
-                    let _ = self.engine.set_paused(true);
-                    self.telemetry.paused = true;
-                }
+                let _ = self.engine.set_paused(true);
+                self.telemetry.paused = true;
             }
             LoopMode::Sequential => {
                 let cur = self.current_index.unwrap_or(0);
@@ -2711,26 +2626,17 @@ impl PlayerState {
                     self.play_index(ctx, cur + 1);
                 } else {
                     queue_finished = true;
-                    if self.is_demo_active() {
-                        self.demo_position_sec = self.demo_duration_sec;
-                        self.demo_paused = true;
-                    } else {
-                        let _ = self.engine.set_paused(true);
-                        self.telemetry.paused = true;
-                    }
+                    let _ = self.engine.set_paused(true);
+                    self.telemetry.paused = true;
                 }
             }
             LoopMode::LoopPlaylist | LoopMode::Shuffle => {
                 if self.playlist.len() == 1 {
                     self.seek_to(0.0);
-                    if self.is_demo_active() {
-                        self.demo_paused = false;
-                    } else {
-                        let _ = self.engine.set_paused(false);
-                        self.telemetry.paused = false;
-                        self.telemetry.eof_reached = false;
-                        ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                    }
+                    let _ = self.engine.set_paused(false);
+                    self.telemetry.paused = false;
+                    self.telemetry.eof_reached = false;
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 } else if !self.playlist.is_empty() {
                     self.step_playlist(ctx, 1);
                 }

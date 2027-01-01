@@ -628,7 +628,6 @@ pub fn render_quick_search_modal(
         let key = match &item.source {
             PlaylistSource::LocalFile(p) => p.to_string_lossy().to_ascii_lowercase(),
             PlaylistSource::RemoteUri(u) => u.to_ascii_lowercase(),
-            PlaylistSource::Demo(i) => format!("demo://{i}"),
         };
         seen_keys.insert(key);
         if q.is_empty()

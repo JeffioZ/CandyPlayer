@@ -27,12 +27,12 @@
 </div>
 
 > **動作環境：** 64-bit Windows 7 SP1 – 11（`x86_64`）または macOS 13 以降（Apple Silicon `arm64` / Intel `x86_64`）。  
-> **リリース状況：** v0.2.0 は `libmpv` を同梱したスタンドアロンアーカイブとして配布し、Windows 7 SP1–11 統合の **Plan C デュアルバックエンドクライアント**（約 `8.4 MB` 単一 `.exe`）を備えています。各リリースには `SHA256SUMS.txt` が含まれます。  
+> **リリース状況：** v0.2.0 は `libmpv` を同梱したスタンドアロンアーカイブとして配布し、Windows 7 SP1–11 統合の **Plan C デュアルバックエンドクライアント**（約 `8–9 MB` 単一 `.exe`）を備えています。各リリースには `SHA256SUMS.txt` が含まれます。  
 > **このプロジェクトについて：** CandyPlayer は、作者自身のローカル視聴・音楽再生の習慣に合わせて AI の支援を得ながら開発した個人プロジェクトです。ゼロコピーのハードウェアデコード、正確な 10-bit HDR 出力、軽量なネイティブ GPU インターフェースを一つのクロスプラットフォームプレーヤーにまとめています。機能範囲や既定動作は個人の好みを反映していますが、Apache-2.0 ライセンスで公開しており、試用・フィードバック・フォークを歓迎します。
 
 ## ダウンロードとインストール
 
-[GitHub Releases](https://github.com/JeffioZ/CandyPlayer/releases/latest)（または `feat/win7-demo` ブランチの最新 CI アーティファクト）からお使いの環境向けのアーカイブをダウンロードして展開してください。インストーラーや追加ランタイムは不要です。
+[GitHub Releases](https://github.com/JeffioZ/CandyPlayer/releases/latest)（または最新 GitHub Actions CI アーティファクト）からお使いの環境向けのアーカイブをダウンロードして展開してください。インストーラーや追加ランタイムは不要です。
 
 | プラットフォーム | アーキテクチャ | パッケージ | 映像バックエンド・ハードウェアデコード |
 | :--- | :--- | :--- | :--- |
@@ -53,20 +53,20 @@
 | 機能 | 詳細 |
 | :--- | :--- |
 | **HDR・カラー** | Windows 10/11 で 10-bit HDR10 / Dolby Vision パススルーに対応。ディスプレイの色域・ピーク輝度に応じて HDR パススルーと SDR `bt.2446a` 動的トーンマッピングを自動切替し、Windows HDR デスクトップでの SDR Gamma 2.2 PQ 白浮き補正や HDR 時の約 140 nits OSD・字幕輝度抑制（`#D4DAE2`）を備えています。 |
-| **動的デュアルバックエンド（Plan C）** | 約 `8.4 MB` の単一バイナリが Win10/11 では `dcomp.dll` を動的ロードしてネイティブ `D3D11 + DirectComposition` 透過 HUD + 10-bit HDR 合成を実行し、Win7 SP1 や旧ドライバではシングルウィンドウ `OpenGL` へ自動フォールバック（`.d3d11_probe` クラッシュ保護と `CANDY_RENDERER=auto\|d3d11\|opengl` 指定に対応）。 |
+| **動的デュアルバックエンド（Plan C）** | 約 `8–9 MB` の単一バイナリが Win10/11 では `dcomp.dll` を動的ロードしてネイティブ `D3D11 + DirectComposition` 透過 HUD + 10-bit HDR 合成を実行し、Win7 SP1 や旧ドライバではシングルウィンドウ `OpenGL` へ自動フォールバック（`.d3d11_probe` クラッシュ保護と `CANDY_RENDERER=auto\|d3d11\|opengl` 指定に対応）。 |
 | **ハードウェアデコード** | Windows では `d3d11va`、macOS では `VideoToolbox` を既定で有効にし、デコード失敗時は自動的にソフトウェアデコードへフォールバックします。 |
-| **オーディオ処理・ステージ** | `libmpv` ネイティブの `libswresample` マトリクスによるマルチチャンネル→ステレオ変換（センター音声 `+2.5 dB` 補正・クリップ防止正規化）、HDMI AVR/eARC 排他ビットストリームパススルー、最大 500% 音量ブースト、**720 ms リニア光 4-Cloud ガウス背景クロスフェード**＆FNV-1a ゼロフリッカーカバーキャッシュ搭載のオーディオ専用ステージ、刷新されたミニ音楽モード（`Ctrl+M`）。 |
+| **オーディオ処理・ステージ** | `libmpv` ネイティブの `libswresample` マトリクスによるマルチチャンネル→ステレオ変換（センター音声 `+2.5 dB` 補正・クリップ防止正規化）、HDMI AVR/eARC 排他ビットストリームパススルー、最大 500% 音量ブースト、**720 ms リニア光 4-Cloud ガウス背景クロスフェード**＆FNV-1a ゼロデコードカバーキャッシュ搭載のオーディオ専用ステージ、刷新されたミニ音楽モード（`Ctrl+M`）。 |
 | **シネマ UI** | フレームレス GPU キャンバス（`Mineral Cobalt Cinema` テーマ）。外部モニター切断時も安全なウィンドウ位置クランプ記憶、0-FPS アイドル休止、光学中央揃えショートカットバッジ、3 種コンテキストメニュー（キャンバス / リスト / タイムライン）、フルスクリーン時計＆バッテリー表示を搭載。 |
-| **再生ツール** | シークバーのホバータイムコード表示、右クリック A-B リピート、OP/ED 自動スキップ、スリープタイマー、6 種類のボトムポップオーバー（再生速度 / 映像・色彩 / 音声 / 字幕 / 歌詞 / ツール）、GIF キャプチャ、黒フレーム除外（`Y_avg > 18.0`）付きサムネイルシート、`Ctrl+G` 時間ジャンプ、`Ctrl+K` クイック検索。 |
+| **再生ツール** | シークバーのホバータイムコード表示、右クリック A-B リピート、OP/ED 自動スキップ、スリープタイマー、6 種類のボトムポップオーバー（再生速度 / 映像・色彩 / 音声 / 字幕 / 歌詞 / ツール）、`ffmpeg` 2 パス GIF キャプチャ＆黒フレーム除外（`Y_avg > 18.0`）付きサムネイルシート、`Ctrl+G` 時間ジャンプ、`Ctrl+K` クイック検索。 |
 | **プレイリスト・検索** | `340px` サイドプレイリストドロワー（リスト / 最近 / 動的チャプター）に折りたたみ検索、複数選択一括バー、自然連番ソート、フォルダサブディレクトリ確認ダイアログ、`Ctrl+Z` 削除取り消し、SQLite WAL + FTS5 高速検索を搭載。 |
 | **字幕・歌詞** | `UTF-8` / `GB18030` / `Big5` / `Shift-JIS` の文字コード自動修復、デュアル字幕表示、システムフォントを汚さない同階層 `Fonts/` サンドボックス読み込み、`LRC` / `ELRC` / `TTML` / `YRC` / `QRC` / `SRT` / `VTT` / `ASS` 歌詞パースを内蔵。 |
-| **多言語・キーマップ** | 4 言語 UI（`English`、`简体中文`、`繁體中文`、`日本語`）、3 種類のキーマッププリセット（`PotPlayer`、`IINA`、`VLC`）＋対話式キー録音、94 形式のファイル関連付け管理に対応。 |
+| **多言語・キーマップ** | 4 言語フルローカライズ UI（`English`、`简体中文`、`繁體中文`、`日本語`）、3 種類のキーマッププリセット（`PotPlayer`、`IINA`、`VLC`）＋対話式キー録音、94 形式のファイル関連付け管理に対応。 |
 
 ## データディレクトリとポータブルモード
 
 CandyPlayer は起動時に実行ファイルと同じディレクトリに `data/` フォルダが存在するかを自動確認します。
 
-- **ポータブルモード**：実行ファイルと同階層に `data/` がある場合、設定（`settings.toml` / `config.toml`、`keymaps.toml`、`engine.conf`）、データベース（`library.db`）、サムネイルキャッシュ（`cache/`）、ログはすべて `data/` 内に保存され、システムディレクトリには書き込みません。
+- **ポータブルモード**：実行ファイルと同階層に `data/` がある場合、設定（`config.toml`、旧 `settings.toml` からの自動移行対応、`keymaps.toml`、`engine.conf`）、データベース（`library.db`、`library.sqlite` からの自動移行対応）、サムネイルキャッシュ（`cache/`）、ログはすべて `data/` 内に保存され、システムディレクトリには書き込みません。
 - **通常モード**：
   - **Windows**：`%LOCALAPPDATA%\CandyPlayer\`
   - **macOS**：`~/Library/Application Support/CandyPlayer/`
@@ -91,7 +91,7 @@ candy-ui  （GPUI 0.3 デスクトップクライアント：Win10/11・macOS）
 
 ### レンダリングとランタイム設計
 
-- **Plan C 動的デュアルバックエンド（`crates/candy-win7`）**：`eframe` を使わず `winit 0.30` + `egui 0.38` で直接構築。Win10/11 ではビルド時プリコンパイル済み DXBC シェーダーによる約 450 行の独自 `D3D11 + DirectComposition` レンダラーで 10-bit HDR `video_hwnd` 上に透過 HUD を合成し、Win7 SP1・旧 GPU・macOS・Linux では `glutin + egui_glow` OpenGL + `vo=libmpv` へ自動切替します。すべての Win8+/Win10+ API は実行時動的ロードとし、`x86_64-win7-windows-msvc` + `OldWin`（YY-Thunks + VC-LTL5）および CI の `scripts/windows/verify_win7_pe.py --gui` 厳格検査により静的インポート表の Win7 SP1 互換性を保証します。
+- **Plan C 動的デュアルバックエンド（`crates/candy-win7`）**：`eframe` を使わず `winit 0.30` + `egui 0.38` で直接構築。Win10/11 ではビルド時プリコンパイル済み DXBC シェーダーによる独自ネイティブ `D3D11 + DirectComposition` レンダラー（デバイスロスト時のテクスチャ自動復元付き）で 10-bit HDR `video_hwnd` 上に透過 HUD を合成し、Win7 SP1・旧 GPU・macOS・Linux では `glutin + egui_glow` OpenGL + `vo=libmpv` へ自動切替します。すべての Win8+/Win10+ API は実行時動的ロードとし、`x86_64-win7-windows-msvc` + `OldWin`（YY-Thunks + VC-LTL5）および CI の `scripts/windows/verify_win7_pe.py --gui` 厳格検査により静的インポート表の Win7 SP1 互換性を保証します。
 - **macOS デュアルウィンドウ OpenGL パイプライン**：`MacVideoHost` が透過 Metal ウィンドウの背面にクリック透過の `NSWindowBelow` 子ウィンドウを配置し、`candy-engine` が公式 `vo=libmpv` Render API と独自 Objective-C `CAOpenGLLayer`（`macos_gl_layer.m`）でフレームスケジューリングと `VideoToolbox` デコードを行います。
 - **`libmpv` の動的ロード**：`candy-engine` は `libloading` 経由で `CANDY_MPV_DLL` → macOS `Contents/Frameworks/` → 実行ファイル同階層 → ワークスペース `bin/` → システムパスを探索し、未配置時は `MockPlaybackEngine` へ安全にフォールバックします。
 - **ドメイン層の完全分離（`candy-core`）**：UI フレームワーク・FFI・OS API に一切依存せず、SQLite WAL（破損自己修復付き）、FTS5 全文検索、200 MB LRU サムネイルキャッシュを内蔵しています。
@@ -116,7 +116,7 @@ CandyPlayer/
     ├── candy-platform/         # Win7 互換 Windows / macOS ホスト、ディスプレイ・音声・電源・認証・関連付け
     ├── candy-network/          # WebDAV / SMB / DLNA / NFS 抽象、先読み・アップデータ
     ├── candy-ui/               # GPUI 0.3 デスクトップクライアント・ビュー
-    └── candy-win7/             # Plan C 統合 Win7 SP1–11 クライアント（D3D11+DComp / OpenGL、約 8.4 MB）
+    └── candy-win7/             # Plan C 統合 Win7 SP1–11 クライアント（D3D11+DComp / OpenGL、約 8–9 MB）
 ```
 
 </details>
@@ -171,7 +171,7 @@ RENDER_ICONSET_BIN=target/debug/examples/render_iconset \
 ## 現在のステータスとロードマップ
 
 - **v0.2.0（現行）**：
-  - **Plan C Windows 7 SP1–11 統合クライアント（`crates/candy-win7`）**：`8.40 MB` 単一バイナリで Win10/11 `D3D11 + DirectComposition`（10-bit HDR）と Win7 `OpenGL` を動的切替。全ポップオーバー/ドロワー/モーダル/設定/光学中央揃えショートカットバッジを GPUI 1:1 再現し、PE リソース完備＆`verify_win7_pe.py` 厳格検査に合格。
+  - **Plan C Windows 7 SP1–11 統合クライアント（`crates/candy-win7`）**：`~8–9 MB` 単一バイナリで Win10/11 `D3D11 + DirectComposition`（10-bit HDR）と Win7 `OpenGL` を動的切替。全ポップオーバー/ドロワー/モーダル/設定/光学中央揃えショートカットバッジを GPUI 1:1 再現し、4 言語フルローカライズ＆PE リソース完備＆`verify_win7_pe.py` 厳格検査に合格。
   - **オーディオ・UX 磨き込み**：720 ms リニア光ガウス背景クロスフェード、FNV-1a カバーゼロフリッカーキャッシュ、ミニ音楽モード刷新、外部モニター切断対応ウィンドウ位置復元、Win7 共通 `--win7-compat` `libmpv-2.dll` CI レシピ。
   - **macOS `arm64` / `x86_64` スタンドアロン `.app`**：CoreText 描画、`vo=libmpv` `CAOpenGLLayer` + `VideoToolbox`、AppKit デュアルウィンドウ Retina 同期。
   - **下層ネットワーク基盤**：`WebDAV` / `SMB` / `DLNA` / `NFS` 抽象と 256 MB リモート先読みエンジン。

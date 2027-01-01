@@ -27,12 +27,12 @@
 </div>
 
 > **System requirements:** 64-bit Windows 7 SP1 – 11 (`x86_64`) or macOS 13+ (Apple Silicon `arm64` / Intel `x86_64`).  
-> **Release status:** v0.2.0 ships standalone archives with `libmpv` bundled and includes the unified **Plan C** Windows 7 SP1–11 dynamic dual-backend client (`~8.4 MB` single `.exe`). Every release includes `SHA256SUMS.txt`.  
+> **Release status:** v0.2.0 ships standalone archives with `libmpv` bundled and includes the unified **Plan C** Windows 7 SP1–11 dynamic dual-backend client (`~8–9 MB` single `.exe`). Every release includes `SHA256SUMS.txt`.  
 > **About this project:** CandyPlayer is a personal project built with AI to scratch the author's own local playback itch — combining zero-copy hardware decoding, accurate 10-bit HDR output, and a lightweight native GPU interface across Windows and macOS. Feature scope and defaults reflect personal viewing habits; it is shared openly under Apache-2.0, and issues or forks are welcome.
 
 ## Download & Install
 
-Download the single-folder archive for your platform from [GitHub Releases](https://github.com/JeffioZ/CandyPlayer/releases/latest) (or the `feat/win7-demo` CI artifacts for the latest unified Windows 7–11 build) and extract it. No installer or separate VC++ runtime is needed.
+Download the single-folder archive for your platform from [GitHub Releases](https://github.com/JeffioZ/CandyPlayer/releases/latest) (or the latest GitHub Actions CI artifacts) and extract it. No installer or separate VC++ runtime is needed.
 
 | Platform | Architecture | Package | Video Backend & Hardware Decoding |
 | :--- | :--- | :--- | :--- |
@@ -53,11 +53,11 @@ Download the single-folder archive for your platform from [GitHub Releases](http
 | Capability | Details |
 | :--- | :--- |
 | **HDR & Color** | Windows 10/11 10-bit HDR10 / Dolby Vision passthrough, automatic HDR passthrough vs. SDR `bt.2446a` dynamic tone-mapping based on display gamut and peak luminance, SDR Gamma 2.2 PQ washed-out correction on Windows HDR desktops, and ~140 nits OSD/subtitle dimming (`#D4DAE2`) in HDR mode. |
-| **Dynamic Dual-Backend (Plan C)** | One `~8.4 MB` Windows binary dynamically loads `dcomp.dll` on Win10/11 for native `D3D11 + DirectComposition` transparent HUD over 10-bit HDR video, and automatically falls back to single-window `OpenGL` on Win7 SP1 or legacy drivers (with `.d3d11_probe` crash guard & `CANDY_RENDERER=auto\|d3d11\|opengl` override). |
+| **Dynamic Dual-Backend (Plan C)** | One `~8–9 MB` Windows binary dynamically loads `dcomp.dll` on Win10/11 for native `D3D11 + DirectComposition` transparent HUD over 10-bit HDR video, and automatically falls back to single-window `OpenGL` on Win7 SP1 or legacy drivers (with `.d3d11_probe` crash guard & `CANDY_RENDERER=auto\|d3d11\|opengl` override). |
 | **Hardware Decode** | Zero-copy `d3d11va` on Windows and `VideoToolbox` on macOS by default, with automatic fallback to software decoding when a stream or driver fails. |
-| **Audio Pipeline & Stage** | Native `libmpv` `libswresample` matrix downmix with `+2.5 dB` center dialogue boost and anti-clipping normalization, exclusive HDMI AVR/eARC bitstream passthrough, standalone audio stage with **720 ms linear-light 4-Cloud Gaussian backdrop crossfade** & zero-flicker FNV-1a album cover cache, up to 500% volume boost, and an overhauled compact Mini Music Mode (`Ctrl+M`). |
+| **Audio Pipeline & Stage** | Native `libmpv` `libswresample` matrix downmix with `+2.5 dB` center dialogue boost and anti-clipping normalization, exclusive HDMI AVR/eARC bitstream passthrough, standalone audio stage with **720 ms linear-light 4-Cloud Gaussian backdrop crossfade** & zero-decode FNV-1a album cover cache, up to 500% volume boost, and an overhauled compact Mini Music Mode (`Ctrl+M`). |
 | **Cinema Interface** | Borderless native GPU canvas (`Mineral Cobalt Cinema` theme) with multi-monitor work-area clamped window geometry memory (safe when unplugging external displays), 0-FPS idle sleep, optical-centered shortcut badges, context menus (Canvas / Playlist / Timeline), and fullscreen live clock & battery pill. |
-| **Playback Tools** | Timeline hover timecode preview, right-click A-B loop, intro/outro skip, sleep timer, six bottom popovers (Speed / Video & Color / Audio / Subtitles / Lyrics / Tools), GIF clip capture, contact sheet / storyboard export with `Y_avg > 18.0` black-frame filtering, `Ctrl+G` exact time jump, and `Ctrl+K` quick search. |
+| **Playback Tools** | Timeline hover timecode preview, right-click A-B loop, intro/outro skip, sleep timer, six bottom popovers (Speed / Video & Color / Audio / Subtitles / Lyrics / Tools), 2-pass `ffmpeg` GIF clip capture & contact sheet / storyboard export with `Y_avg > 18.0` black-frame filtering, `Ctrl+G` exact time jump, and `Ctrl+K` quick search. |
 | **Playlist & Search** | Side playlist drawer (`340px`, Playlist / Recent / dynamic Chapters tabs) with collapsible search, multi-select batch bar, natural episode sorting, folder subfolder import dialog, `Ctrl+Z` delete undo, and SQLite WAL + FTS5 instant search. |
 | **Subtitles & Lyrics** | Automatic encoding repair (`UTF-8` / `GB18030` / `Big5` / `Shift-JIS`), dual-subtitle rendering, sandboxed sibling `Fonts/` loading without modifying system fonts, and built-in `LRC` / `ELRC` / `TTML` / `YRC` / `QRC` / `SRT` / `VTT` / `ASS` lyrics parsing. |
 | **Languages & Keymaps** | Four built-in UI languages (`English`, `简体中文`, `繁體中文`, `日本語`), three keymap presets (`PotPlayer`, `IINA`, `VLC`) with interactive keypress recording, and 94 media format file associations. |
@@ -66,7 +66,7 @@ Download the single-folder archive for your platform from [GitHub Releases](http
 
 On startup, CandyPlayer checks whether a `data/` directory exists beside the executable:
 
-- **Portable mode:** If `data/` is present next to the binary, all settings (`settings.toml` / `config.toml`, `keymaps.toml`, `engine.conf`), database (`library.db`), thumbnail cache (`cache/`), and logs stay inside `data/` without writing to system directories.
+- **Portable mode:** If `data/` is present next to the binary, all settings (`config.toml` with automatic migration from legacy `settings.toml`, `keymaps.toml`, `engine.conf`), database (`library.db` with migration from `library.sqlite`), thumbnail cache (`cache/`), and logs stay inside `data/` without writing to system directories.
 - **Standard mode:**
   - **Windows:** `%LOCALAPPDATA%\CandyPlayer\`
   - **macOS:** `~/Library/Application Support/CandyPlayer/`
@@ -91,7 +91,7 @@ candy-ui   (GPUI 0.3 desktop client for Win10/11 & macOS)
 
 ### Rendering & Runtime Notes
 
-- **Plan C Dynamic Dual-Backend (`crates/candy-win7`):** Uses `winit 0.30` + `egui 0.38` directly without `eframe`. On Win10/11, precompiled DXBC shaders (`build.rs`) drive a ~450-line native `D3D11 + DirectComposition` renderer (`CreateSwapChainForComposition`, `DXGI_ALPHA_MODE_PREMULTIPLIED`, `FLIP_DISCARD`) composited directly over `DualLayerHdrHost`'s 10-bit HDR `video_hwnd`. On Win7 SP1, legacy drivers, macOS, or Linux, it seamlessly routes to `glutin + egui_glow` OpenGL + `vo=libmpv`. All Win8+/Win10+ APIs (`dcomp.dll`, `GetDpiForMonitor`, `GetDpiForWindow`, `GetSystemMetricsForDpi`) are loaded dynamically; `x86_64-win7-windows-msvc` + `OldWin` (YY-Thunks + VC-LTL5) keeps the static import table 100% Win7 SP1 clean, enforced by `scripts/windows/verify_win7_pe.py --gui`.
+- **Plan C Dynamic Dual-Backend (`crates/candy-win7`):** Uses `winit 0.30` + `egui 0.38` directly without `eframe`. On Win10/11, precompiled DXBC shaders (`build.rs`) drive a native `D3D11 + DirectComposition` renderer (`CreateSwapChainForComposition`, `DXGI_ALPHA_MODE_PREMULTIPLIED`, `FLIP_DISCARD`, with device-lost texture shadow recovery) composited directly over `DualLayerHdrHost`'s 10-bit HDR `video_hwnd`. On Win7 SP1, legacy drivers, macOS, or Linux, it seamlessly routes to `glutin + egui_glow` OpenGL + `vo=libmpv`. All Win8+/Win10+ APIs (`dcomp.dll`, `GetDpiForMonitor`, `GetDpiForWindow`, `GetSystemMetricsForDpi`) are loaded dynamically; `x86_64-win7-windows-msvc` + `OldWin` (YY-Thunks + VC-LTL5) keeps the static import table 100% Win7 SP1 clean, enforced by `scripts/windows/verify_win7_pe.py --gui`.
 - **Dual-window OpenGL pipeline (macOS):** `MacVideoHost` attaches a borderless, click-through `NSWindowBelow` child window beneath the transparent Metal GPUI window. `candy-engine` uses the official `vo=libmpv` Render API with a custom Objective-C `CAOpenGLLayer` (`macos_gl_layer.m`) for frame scheduling, Retina `backingScaleFactor` sync, and zero-copy `VideoToolbox` decoding.
 - **Dynamic `libmpv` loading:** `candy-engine` loads `libmpv-2.dll` / `libmpv.2.dylib` at runtime via `libloading`, searching `CANDY_MPV_DLL` first, then `Contents/Frameworks/` (macOS), the executable directory, workspace `bin/`, and system library paths. If no library is found, it falls back cleanly to `MockPlaybackEngine` without crashing.
 - **Isolated domain layer (`candy-core`):** No UI framework, FFI, or OS API dependencies. Includes SQLite WAL storage with `PRAGMA quick_check` recovery, FTS5 search, a 200 MB disk LRU thumbnail cache, and three-tier parameter persistence (global / per-file / session-reset).
@@ -116,7 +116,7 @@ CandyPlayer/
     ├── candy-platform/         # Win7-clean Windows / macOS hosts, display/audio/power/keychain/file assoc
     ├── candy-network/          # WebDAV / SMB / DLNA / NFS abstractions, read-ahead & updater
     ├── candy-ui/               # GPUI 0.3 desktop client & views
-    └── candy-win7/             # Plan C unified Win7 SP1–11 D3D11+DComp / OpenGL client (~8.4 MB)
+    └── candy-win7/             # Plan C unified Win7 SP1–11 D3D11+DComp / OpenGL client (~8–9 MB)
 ```
 
 </details>
@@ -171,7 +171,7 @@ RENDER_ICONSET_BIN=target/debug/examples/render_iconset \
 ## Current Status & Roadmap
 
 - **v0.2.0 (Current):**
-  - **Unified Windows 7 SP1–11 Client (`crates/candy-win7`, Plan C):** `8.40 MB` single binary with automatic Win10/11 `D3D11 + DirectComposition` (10-bit HDR) and Win7 `OpenGL` fallback, 1:1 GPUI overlays/popovers/modals/settings/optical-centered `kbd_badge`s, full PE icons/manifest/version resources, and strict `verify_win7_pe.py` CI gate.
+  - **Unified Windows 7 SP1–11 Client (`crates/candy-win7`, Plan C):** `~8–9 MB` single binary with automatic Win10/11 `D3D11 + DirectComposition` (10-bit HDR) and Win7 `OpenGL` fallback, 1:1 GPUI overlays/popovers/modals/settings/optical-centered `kbd_badge`s, full 4-locale i18n, full PE icons/manifest/version resources, and strict `verify_win7_pe.py` CI gate.
   - **Audiophile & UX Polish:** 720 ms linear-light 4-Cloud Gaussian audio backdrop crossfade, zero-flicker FNV-1a album cover cache, overhauled Mini Music Mode, unplugged-monitor safe window geometry restoration, and universal `--win7-compat` (`d3d11` + `gl` + `msvcrt`) `libmpv-2.dll` CI recipe.
   - **macOS `arm64` / `x86_64` standalone `.app`:** CoreText rendering, `vo=libmpv` `CAOpenGLLayer` + `VideoToolbox`, AppKit dual-window Retina sync, and CI OpenGL decode smoke test.
   - **Network Foundation:** `WebDAV` / `SMB` / `DLNA` / `NFS` abstractions and 256 MB remote read-ahead engine.

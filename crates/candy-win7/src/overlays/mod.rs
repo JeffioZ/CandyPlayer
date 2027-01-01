@@ -1021,7 +1021,6 @@ fn render_error_recovery_card(
             if let Some(idx) = state.playlist.iter().position(|e| match &e.source {
                 PlaylistSource::LocalFile(p) => p.to_string_lossy() == target_path.as_str(),
                 PlaylistSource::RemoteUri(u) => u == target_path,
-                PlaylistSource::Demo(_) => false,
             }) {
                 state.remove_playlist_index(idx);
             }

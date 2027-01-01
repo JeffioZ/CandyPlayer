@@ -1,15 +1,15 @@
 //! Pure-Rust linear-light 4-cloud Gaussian ambient audio backdrop + zero-flicker FNV-1a cover decoder.
 //!
-//! Directly rasterizes a 640×360 RGBA8 `egui::ColorImage` in linear RGB with Triangular-PDF
-//! Interleaved Gradient Noise (IGN) dithering so dark audio backdrops look 10-bit smooth on Win7 OpenGL 2.1+.
+//! Directly rasterizes a 320×180 RGBA8 `egui::ColorImage` in linear RGB with Triangular-PDF
+//! Interleaved Gradient Noise (IGN) dithering (bilinearly upscaled on GPU) so dark audio backdrops
+//! look 10-bit smooth on both D3D11 and Win7 OpenGL 2.1+ at 4× lower CPU/upload cost.
 
 use candy_core::util::fnv1a_64;
-use egui::ColorImage;
-use std::path::Path;
+use egui::{ColorImage, Pos2, Rect, Vec2};
 use std::sync::LazyLock;
 
-pub const BACKDROP_W: usize = 640;
-pub const BACKDROP_H: usize = 360;
+pub const BACKDROP_W: usize = 320;
+pub const BACKDROP_H: usize = 180;
 pub const BACKDROP_CROSSFADE_SECS: f32 = 0.72;
 const COVER_MAX_EDGE: u32 = 512;
 
@@ -43,6 +43,7 @@ impl AudioBackdropPalette {
         }
     }
 
+    #[allow(dead_code)]
     pub fn mineral_cobalt() -> Self {
         Self {
             base_top: (24, 36, 58),
@@ -60,6 +61,12 @@ pub struct DecodedCover {
     pub palette: AudioBackdropPalette,
 }
 
+pub enum CoverDecodeOutcome {
+    /// Raw cover bytes match `prev_hash`; caller can keep its existing GPU texture & palette without decoding.
+    Unchanged,
+    Decoded(DecodedCover),
+}
+
 /// Sine Ease-In-Out crossfade curve (`0.0..=1.0`) for silky track-switch backdrop transitions.
 #[inline]
 pub fn ease_in_out_sine(t: f32) -> f32 {
@@ -67,19 +74,39 @@ pub fn ease_in_out_sine(t: f32) -> f32 {
     0.5 - 0.5 * (std::f32::consts::PI * x).cos()
 }
 
-pub fn decode_cover_from_path(path: &Path, fallback: AudioBackdropPalette) -> Option<DecodedCover> {
-    let bytes = std::fs::read(path).ok()?;
-    decode_cover_from_bytes(&bytes, fallback)
+/// Compute square center-crop UVs so non-square cover art fills a square frame without stretching.
+#[inline]
+pub fn cover_square_uv(tex_size: Vec2) -> Rect {
+    if tex_size.x <= 0.0 || tex_size.y <= 0.0 {
+        return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    }
+    if (tex_size.x - tex_size.y).abs() < 1.0 {
+        return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    }
+    if tex_size.x > tex_size.y {
+        let keep = tex_size.y / tex_size.x;
+        let pad = (1.0 - keep) * 0.5;
+        Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
+    } else {
+        let keep = tex_size.x / tex_size.y;
+        let pad = (1.0 - keep) * 0.5;
+        Rect::from_min_max(Pos2::new(0.0, pad), Pos2::new(1.0, 1.0 - pad))
+    }
 }
 
-pub fn decode_cover_from_bytes(
+/// Hash raw cover bytes first so consecutive tracks from the same album skip JPEG/PNG decoding entirely.
+pub fn decode_cover_if_changed(
     bytes: &[u8],
+    prev_hash: Option<u64>,
     fallback: AudioBackdropPalette,
-) -> Option<DecodedCover> {
+) -> Option<CoverDecodeOutcome> {
     if bytes.is_empty() {
         return None;
     }
     let content_hash = fnv1a_64(bytes);
+    if prev_hash == Some(content_hash) {
+        return Some(CoverDecodeOutcome::Unchanged);
+    }
     let dyn_img = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?
@@ -105,11 +132,67 @@ pub fn decode_cover_from_bytes(
     };
     let size = [rgba.width() as usize, rgba.height() as usize];
     let image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Some(DecodedCover {
+    Some(CoverDecodeOutcome::Decoded(DecodedCover {
         content_hash,
         image,
         palette,
-    })
+    }))
+}
+
+/// Synthesize a crisp 256×256 procedural matte vinyl cover when an audio track has no embedded/sibling artwork.
+pub fn synthesize_vinyl_fallback_cover(accent: (u8, u8, u8), secondary: (u8, u8, u8)) -> ColorImage {
+    const N: usize = 256;
+    let mut rgba = vec![0u8; N * N * 4];
+    let cx = N as f32 * 0.5;
+    let cy = N as f32 * 0.5;
+    for y in 0..N {
+        for x in 0..N {
+            let u = x as f32 / N as f32;
+            let v = y as f32 / N as f32;
+            let dx = (x as f32 - cx) / (N as f32 * 0.5);
+            let dy = (y as f32 - cy) / (N as f32 * 0.5);
+            let dist = dx.hypot(dy);
+
+            let bg_t = (u * 0.6 + v * 0.4).clamp(0.0, 1.0);
+            let mut r = secondary.0 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
+                + accent.0 as f32 * 0.22 * (1.0 - dist.min(1.0));
+            let mut g = secondary.1 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
+                + accent.1 as f32 * 0.22 * (1.0 - dist.min(1.0));
+            let mut b = secondary.2 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
+                + accent.2 as f32 * 0.22 * (1.0 - dist.min(1.0));
+
+            if dist < 0.78 {
+                let groove = ((dist * 54.0).sin() * 0.5 + 0.5) * 10.0;
+                let sheen = ((dx * 0.7 - dy * 0.7).abs()).powf(3.0) * 28.0;
+                r = 16.0 + groove + sheen * (accent.0 as f32 / 255.0);
+                g = 18.0 + groove + sheen * (accent.1 as f32 / 255.0);
+                b = 24.0 + groove + sheen * (accent.2 as f32 / 255.0);
+                if (dist - 0.78).abs() < 0.015 {
+                    r += accent.0 as f32 * 0.35;
+                    g += accent.1 as f32 * 0.35;
+                    b += accent.2 as f32 * 0.35;
+                }
+            }
+            if dist < 0.28 {
+                let label_t = (dist / 0.28).clamp(0.0, 1.0);
+                r = accent.0 as f32 * (1.0 - 0.35 * label_t);
+                g = accent.1 as f32 * (1.0 - 0.35 * label_t);
+                b = accent.2 as f32 * (1.0 - 0.35 * label_t);
+            }
+            if dist < 0.06 {
+                r = 12.0;
+                g = 14.0;
+                b = 20.0;
+            }
+
+            let idx = (y * N + x) * 4;
+            rgba[idx] = r.clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    ColorImage::from_rgba_unmultiplied([N, N], &rgba)
 }
 
 /// Extract a perceptually balanced, dark-cinema-safe 3-tone palette from an RGB pixel grid.
