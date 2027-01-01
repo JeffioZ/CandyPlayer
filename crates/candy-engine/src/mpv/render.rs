@@ -64,6 +64,32 @@ pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
     opts
 }
 
+/// Base initialization options for cross-platform `vo=libmpv` OpenGL Render API compositing
+/// (single-window Win7 SP1+ / Win10 / Win11 / Linux / macOS with zero DirectComposition dependency).
+pub fn base_opengl_libmpv_init_options() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("vo", "libmpv"),
+        ("keep-open", "yes"),
+        ("idle", "yes"),
+        ("osc", "no"),
+        ("osd-level", "0"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("video-sync", "audio"),
+        ("keepaspect", "yes"),
+        ("hwdec", "auto-safe"),
+        ("gpu-hwdec-interop", "auto"),
+        ("sub-font-provider", "auto"),
+        ("embeddedfonts", "yes"),
+        ("sub-ass-override", "no"),
+        ("secondary-sub-pos", "8"),
+        ("audio-pitch-correction", "yes"),
+        ("audio-display", "no"),
+        ("volume-max", "500"),
+        ("screenshot-tag-colorspace", "yes"),
+    ]
+}
+
 /// Optional geek silent override file (`data/engine.conf`), parsed as `key=value` lines without exposing mpv jargon in UI.
 pub fn load_geek_engine_conf(path: &Path) -> Vec<(String, String)> {
     let Ok(raw) = fs::read_to_string(path) else {

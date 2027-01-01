@@ -8,7 +8,10 @@ use crate::mpv::ffi::{
 };
 #[cfg(target_os = "macos")]
 use crate::mpv::macos_gl::MacosGlRenderHost;
-use crate::mpv::render::{base_gpu_next_init_options, load_geek_engine_conf};
+use crate::mpv::opengl_render::{GlProcAddressLoader, MpvOpenGlContext, RenderWakeCallback};
+use crate::mpv::render::{
+    base_gpu_next_init_options, base_opengl_libmpv_init_options, load_geek_engine_conf,
+};
 use crate::smart_policy::EnginePolicyPlan;
 use anyhow::{Context, Result};
 use candy_core::subtitle::font_stack::find_sandbox_fonts_dir;
@@ -30,6 +33,8 @@ pub struct MpvPlaybackEngine {
     macos_gl: Mutex<Option<MacosGlRenderHost>>,
     #[cfg(target_os = "macos")]
     use_libmpv_vo: bool,
+    opengl_ctx: Mutex<Option<MpvOpenGlContext>>,
+    use_external_opengl_vo: bool,
     handle: Mutex<RawHandlePtr>,
     telemetry_cache: Mutex<TelemetryCache>,
     applied_policy: Mutex<HashMap<String, String>>,
@@ -122,10 +127,135 @@ impl MpvPlaybackEngine {
             macos_gl: Mutex::new(macos_gl),
             #[cfg(target_os = "macos")]
             use_libmpv_vo,
+            opengl_ctx: Mutex::new(None),
+            use_external_opengl_vo: false,
             handle: Mutex::new(RawHandlePtr(owned_raw)),
             telemetry_cache: Mutex::new(TelemetryCache::default()),
             applied_policy: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Initialize `libmpv` in cross-platform `vo=libmpv` mode for external OpenGL compositing
+    /// (used by the single-window Win7-compatible `eframe`/`glow` shell).
+    pub fn try_new_libmpv_opengl(engine_conf_path: Option<&Path>) -> Result<Self> {
+        let api = MpvApi::load()?;
+        let raw = unsafe { (api.create)() };
+        if raw.is_null() {
+            anyhow::bail!("mpv_create returned null");
+        }
+        struct HandleGuard<'a> {
+            api: &'a MpvApi,
+            raw: *mut mpv_handle,
+        }
+        impl Drop for HandleGuard<'_> {
+            fn drop(&mut self) {
+                if !self.raw.is_null() {
+                    unsafe { (self.api.terminate_destroy)(self.raw) };
+                }
+            }
+        }
+        let mut guard = HandleGuard { api: &api, raw };
+
+        for (k, v) in base_opengl_libmpv_init_options() {
+            let ck = to_cstring(k)?;
+            let cv = to_cstring(v)?;
+            let rc = unsafe { (api.set_option_string)(guard.raw, ck.as_ptr(), cv.as_ptr()) };
+            if rc < 0 {
+                tracing::debug!("mpv opengl option {k}={v} skipped ({rc})");
+            }
+        }
+
+        if let Some(conf_path) = engine_conf_path {
+            for (k, v) in load_geek_engine_conf(conf_path) {
+                if k.eq_ignore_ascii_case("vo") {
+                    continue;
+                }
+                if let (Ok(ck), Ok(cv)) = (to_cstring(&k), to_cstring(&v)) {
+                    unsafe {
+                        let _ = (api.set_option_string)(guard.raw, ck.as_ptr(), cv.as_ptr());
+                    }
+                }
+            }
+        }
+
+        unsafe {
+            let _ = (api.request_log_messages)(guard.raw, c"warn".as_ptr());
+        }
+
+        let rc = unsafe { (api.initialize)(guard.raw) };
+        api.check_err(rc, "mpv_initialize(vo=libmpv)")?;
+
+        let owned_raw = guard.raw;
+        guard.raw = ptr::null_mut();
+        drop(guard);
+
+        Ok(Self {
+            api,
+            #[cfg(target_os = "macos")]
+            macos_gl: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            use_libmpv_vo: true,
+            opengl_ctx: Mutex::new(None),
+            use_external_opengl_vo: true,
+            handle: Mutex::new(RawHandlePtr(owned_raw)),
+            telemetry_cache: Mutex::new(TelemetryCache::default()),
+            applied_policy: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Attach a `libmpv` OpenGL render context to the currently active OpenGL context.
+    ///
+    /// # Safety
+    /// The caller's OpenGL context MUST be current on the calling thread.
+    pub unsafe fn attach_opengl_render_context(
+        &self,
+        get_proc_address: GlProcAddressLoader,
+        on_update: RenderWakeCallback,
+    ) -> Result<()> {
+        let mut slot = self.opengl_ctx.lock();
+        // Drop any previous render context first while the GL context is current.
+        slot.take();
+        let handle_guard = self.handle.lock();
+        if handle_guard.0.is_null() {
+            anyhow::bail!("mpv handle already destroyed");
+        }
+        let gl_ctx = unsafe {
+            MpvOpenGlContext::create(&self.api, handle_guard.0, get_proc_address, on_update)?
+        };
+        *slot = Some(gl_ctx);
+        Ok(())
+    }
+
+    pub fn has_opengl_render_context(&self) -> bool {
+        self.opengl_ctx.lock().is_some()
+    }
+
+    pub fn has_pending_opengl_frame(&self) -> bool {
+        self.opengl_ctx
+            .lock()
+            .as_ref()
+            .is_some_and(MpvOpenGlContext::has_pending_frame)
+    }
+
+    /// Render the latest video frame into the currently bound OpenGL framebuffer (`fbo`, `width x height`).
+    pub fn render_opengl_frame(
+        &self,
+        fbo: i32,
+        width: i32,
+        height: i32,
+        flip_y: bool,
+    ) -> Result<bool> {
+        let slot = self.opengl_ctx.lock();
+        let Some(gl_ctx) = slot.as_ref() else {
+            return Ok(false);
+        };
+        gl_ctx.render(fbo, width, height, flip_y)
+    }
+
+    /// Explicitly tear down `mpv_render_context` while the host OpenGL context is still current
+    /// (e.g., inside `eframe::App::on_exit`).
+    pub fn destroy_opengl_render_context(&self) {
+        self.opengl_ctx.lock().take();
     }
 
     fn set_prop_typed<T>(&self, name: &CStr, fmt: c_int, mut val: T, op: &str) -> Result<()> {
@@ -158,6 +288,7 @@ impl MpvPlaybackEngine {
 impl Drop for MpvPlaybackEngine {
     fn drop(&mut self) {
         // Per libmpv/render.h, mpv_render_context_free() MUST finish before mpv_terminate_destroy().
+        self.opengl_ctx.lock().take();
         #[cfg(target_os = "macos")]
         {
             self.macos_gl.lock().take();
@@ -171,6 +302,9 @@ impl Drop for MpvPlaybackEngine {
 
 impl PlaybackEngine for MpvPlaybackEngine {
     fn backend_name(&self) -> &'static str {
+        if self.use_external_opengl_vo {
+            return "libmpv (vo=libmpv / OpenGL single-window)";
+        }
         #[cfg(target_os = "macos")]
         {
             if self.use_libmpv_vo {
@@ -190,6 +324,9 @@ impl PlaybackEngine for MpvPlaybackEngine {
     }
 
     fn attach_window_handle(&self, raw_wid: i64) -> Result<()> {
+        if self.use_external_opengl_vo {
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         if self.use_libmpv_vo {
             let mut gl_slot = self.macos_gl.lock();

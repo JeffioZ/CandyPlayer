@@ -11,6 +11,7 @@ pub mod taskbar;
 pub mod thumbnails;
 pub mod touch;
 pub mod video_host;
+pub mod win_compat;
 pub mod window_anim;
 pub mod window_snap;
 

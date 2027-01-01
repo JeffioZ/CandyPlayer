@@ -18,7 +18,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use crate::windows::win_compat::dpi_for_window;
 use windows::core::BOOL;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, KillTimer, PostMessageW,
@@ -206,7 +206,7 @@ pub fn record_manual_size_move_exit(ui: HWND, is_mini_mode: bool) {
             return;
         }
         let mut cr = RECT::default();
-        let dpi = GetDpiForWindow(ui).max(96) as f32;
+        let dpi = dpi_for_window(ui).max(96) as f32;
         let scale = dpi / 96.0;
         let mut ev = MANUAL_EVENTS.lock();
         if GetClientRect(ui, &mut cr).is_ok() {

@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW,
     MonitorFromPoint,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use crate::windows::win_compat::dpi_for_monitor;
 use windows::core::Interface;
 
 pub fn enumerate_dxgi_gpus() -> Vec<GpuAdapterInfo> {
@@ -68,9 +68,7 @@ pub fn enumerate_win32_monitors() -> Vec<MonitorDescriptor> {
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         if unsafe { GetMonitorInfoW(hmon, (&mut info as *mut MONITORINFOEXW).cast()).as_bool() } {
             let name = utf16_z_to_string(&info.szDevice);
-            let mut dpi_x = 96u32;
-            let mut dpi_y = 96u32;
-            let _ = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+            let dpi_x = dpi_for_monitor(hmon);
             let rc = info.monitorInfo.rcMonitor;
             let work = info.monitorInfo.rcWork;
             let is_primary = (info.monitorInfo.dwFlags & 1) != 0;
