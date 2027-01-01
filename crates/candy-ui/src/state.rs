@@ -412,6 +412,12 @@ pub struct OverlayUiState {
     pub last_clock_poll: Instant,
     pub last_lyric_active_idx: Option<usize>,
     pub chrome_visible: bool,
+    pub suppress_next_stage_click: bool,
+    pub lyrics_panel_rect: Option<egui::Rect>,
+    pub window_focused: bool,
+    pub cursor_inside_window: bool,
+    pub cached_monitors: Option<(Instant, Vec<candy_platform::MonitorDescriptor>)>,
+    pub last_monitor_key: Option<(String, bool)>,
 }
 
 impl Default for OverlayUiState {
@@ -490,6 +496,12 @@ impl Default for OverlayUiState {
             last_clock_poll: Instant::now(),
             last_lyric_active_idx: None,
             chrome_visible: true,
+            suppress_next_stage_click: false,
+            lyrics_panel_rect: None,
+            window_focused: true,
+            cursor_inside_window: true,
+            cached_monitors: None,
+            last_monitor_key: None,
         }
     }
 }
@@ -537,6 +549,7 @@ impl PlayerState {
         use candy_engine::smart_policy::{DisplayCapabilities, build_smart_policy};
 
         let monitors = self.platform.enumerate_monitors();
+        self.ui.cached_monitors = Some((Instant::now(), monitors.clone()));
         let gpus = self
             .cached_gpus
             .get_or_insert_with(|| self.platform.enumerate_gpus())
@@ -568,6 +581,7 @@ impl PlayerState {
         let _ = self.engine.set_property_str("audio-device", audio_dev);
 
         let active_mon = resolve_active_monitor(&monitors, self.window_center_px);
+        self.ui.last_monitor_key = active_mon.map(|m| (m.id.clone(), m.hdr_active));
         let display_hdr_enabled = active_mon.is_some_and(|m| m.hdr_active) || self.edr_headroom > 1.05;
         self.display_hdr_enabled = display_hdr_enabled;
 
@@ -650,7 +664,6 @@ impl PlayerState {
         center_px: Option<(i32, i32)>,
         edr_headroom: f32,
     ) {
-        let center_changed = center_px.is_some() && center_px != self.window_center_px;
         let headroom_changed = (edr_headroom - self.edr_headroom).abs() > 0.08;
         if center_px.is_some() {
             self.window_center_px = center_px;
@@ -658,7 +671,24 @@ impl PlayerState {
         if edr_headroom.is_finite() && edr_headroom >= 1.0 {
             self.edr_headroom = edr_headroom;
         }
-        if center_changed || headroom_changed {
+        // Only re-run `apply_engine_smart_policy()` when crossing onto a DIFFERENT display
+        // or its HDR/EDR headroom changes — never on every 1px of window dragging!
+        let need_mon_refresh = self
+            .ui
+            .cached_monitors
+            .as_ref()
+            .is_none_or(|(ts, _)| ts.elapsed().as_millis() > 1500);
+        if need_mon_refresh {
+            let mons = self.platform.enumerate_monitors();
+            self.ui.cached_monitors = Some((Instant::now(), mons));
+        }
+        let next_key = self
+            .ui
+            .cached_monitors
+            .as_ref()
+            .and_then(|(_, mons)| resolve_active_monitor(mons, self.window_center_px))
+            .map(|m| (m.id.clone(), m.hdr_active));
+        if headroom_changed || next_key != self.ui.last_monitor_key {
             self.apply_engine_smart_policy();
         }
     }
@@ -705,6 +735,10 @@ impl PlayerState {
             && self.stage_mode == StageMode::Video
             && !self.audio_only_mode
             && !self.mini_mode
+            && !self.stealth_hidden
+            && self.ui.window_focused
+            && self.ui.cursor_inside_window
+            && !self.ui.dialog_open
             && !self.ui.chrome_visible
             && self.active_popover.is_none()
             && self.ui.context_menu.is_none()
@@ -1248,8 +1282,8 @@ impl PlayerState {
                 }
             }
         }
-        // Always kick the frame scheduler immediately so D3D11 playback/EOF transitions never freeze.
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        // Always kick the frame scheduler immediately so playback/EOF transitions never stall.
+        ctx.request_repaint();
     }
 
     fn update_in_memory_recent_history(&mut self, entry: HistoryEntry) {
@@ -2417,6 +2451,8 @@ impl PlayerState {
         self.mini_mode = !self.mini_mode;
         self.active_popover = None;
         self.ui.mini_loop_menu_open = false;
+        self.ui.context_menu = None;
+        self.ui.lyrics_panel_rect = None;
         if self.mini_mode {
             self.saved_was_maximized = self.is_maximized;
             if !self.is_maximized
@@ -2428,6 +2464,9 @@ impl PlayerState {
             self.is_maximized = false;
             self.show_specs_card = false;
             self.show_settings = false;
+            crate::components::motion::reset_presence(ctx, "candy_playlist_drawer_presence");
+            crate::components::motion::reset_presence(ctx, "candy_bottom_popover_presence");
+            crate::components::motion::reset_presence(ctx, "candy_specs_card_presence");
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.desired_mini_size()));
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
@@ -2460,8 +2499,8 @@ impl PlayerState {
                     "媒体文件",
                     &[
                         "mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m2ts", "wmv", "rmvb",
-                        "flac", "mp3", "wav", "m4a", "aac", "ogg", "opus", "ape", "alac", "wv",
-                        "dsf",
+                        "iso", "flac", "mp3", "wav", "m4a", "aac", "ogg", "opus", "ape", "alac",
+                        "wv", "dsf",
                     ],
                 )
                 .pick_files()
@@ -2793,7 +2832,7 @@ impl PlayerState {
                     .as_ref()
                     .is_some_and(|m| m.has_pending_opengl_frame());
             if has_gl_frame {
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                ctx.request_repaint();
             } else if !self.telemetry.paused {
                 // Match polling cadence to active stage:
                 // - D3D11 DirectComposition with HUD hidden / minimized: 5Hz (200ms)
@@ -2836,7 +2875,7 @@ impl PlayerState {
 
         if let Some(started) = self.backdrop_fade_started {
             if started.elapsed().as_secs_f32() < BACKDROP_CROSSFADE_SECS + 0.05 {
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                ctx.request_repaint();
             } else {
                 self.prev_backdrop_tex = None;
                 self.backdrop_fade_started = None;
@@ -2939,7 +2978,7 @@ impl PlayerState {
                 let _ = self.engine.set_paused(false);
                 self.telemetry.paused = false;
                 self.telemetry.eof_reached = false;
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                ctx.request_repaint();
             }
             LoopMode::PauseAfterCurrent => {
                 queue_finished = true;
@@ -2978,7 +3017,7 @@ impl PlayerState {
                     let _ = self.engine.set_paused(false);
                     self.telemetry.paused = false;
                     self.telemetry.eof_reached = false;
-                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                    ctx.request_repaint();
                 } else if !self.playlist.is_empty() {
                     self.step_playlist(ctx, 1);
                 }

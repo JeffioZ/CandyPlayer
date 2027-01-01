@@ -93,6 +93,8 @@ pub trait UiRenderer {
     fn update_scale_factor(&mut self, width_px: u32, height_px: u32, _scale: f32) {
         self.resize(width_px, height_px);
     }
+    /// Toggle per-pixel transparent floating window chrome (used by macOS Metal in Mini Mode).
+    fn set_mini_transparent(&mut self, _enabled: bool) {}
     fn paint(
         &mut self,
         clear_rgba: [f32; 4],

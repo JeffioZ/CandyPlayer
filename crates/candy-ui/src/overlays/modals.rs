@@ -8,16 +8,16 @@
 
 use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect, toggle_switch};
 use crate::components::widgets::{
-    ButtonTone, ghost_button, kbd_badge_inline, modal_card_frame, modal_footer_bar,
-    modal_header_bar, pill_group, popover_divider_row, primary_button, secondary_button,
-    show_modal_dialog,
+    ButtonTone, ghost_button, kbd_badge_inline, modal_footer_bar, modal_header_bar, pill_group,
+    popover_divider_row, primary_button, secondary_button, show_modal_dialog,
+    truncate_text_to_width,
 };
 use crate::state::{PlayerState, PlaylistSource, parse_time_input};
-use crate::theme::tokens::{FONT_MD, FONT_SM, FONT_XS, ThemeTokens};
+use crate::theme::tokens::{FONT_MD, FONT_SM, FONT_XS, RADIUS_MODAL, ThemeTokens};
 use candy_core::config::settings::FolderDropBehavior;
 use egui::{
-    Align, Align2, Area, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order, Pos2, Rect,
-    ScrollArea, Sense, Stroke, StrokeKind, Vec2,
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order,
+    Pos2, Rect, ScrollArea, Sense, Shadow, Stroke, StrokeKind, TextWrapMode, Vec2,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -213,7 +213,7 @@ pub fn render_folder_import_modal(
                                 });
                             ui.add_space(14.0);
                             ui.allocate_ui_with_layout(
-                                Vec2::new(ui.available_width(), 38.0),
+                                Vec2::new(ui.available_width(), 46.0),
                                 Layout::right_to_left(Align::Center),
                                 |ui| {
                                     toggle_switch(ui, &mut state.ui.folder_import_remember, tokens);
@@ -258,6 +258,7 @@ pub fn render_folder_import_modal(
 
     if scrim_clicked || choice == Some(0) {
         state.pending_folder_import = None;
+        state.pending_folder_remaining.clear();
     } else if choice == Some(1) {
         if state.ui.folder_import_remember {
             state.settings.playback.folder_drop_behavior = FolderDropBehavior::CurrentOnly;
@@ -273,7 +274,7 @@ pub fn render_folder_import_modal(
     }
 }
 
-/// `OpenUrlModal` (`520×236`, live URL/UNC validation + Paste Clipboard + Clear).
+/// `OpenUrlModal` (`520×220`, live URL/UNC validation + Paste Clipboard + Clear).
 pub fn render_open_url_modal(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -295,79 +296,104 @@ pub fn render_open_url_modal(
 
     let focus_id = Id::unique("candy_open_url_autofocused");
     let needs_focus = !ctx.data(|d| d.get_temp::<bool>(focus_id).unwrap_or(false));
+    let dialog_h = 220.0f32.min((stage_rect.height() - 32.0).max(180.0)).round();
+    let body_h = (dialog_h - 48.0 - 54.0).max(60.0);
 
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
         "candy_open_url",
         stage_rect,
         520.0,
-        236.0,
+        dialog_h,
         tokens,
         |ui| {
             if modal_header_bar(ui, &mut state.icons, &title, tokens) {
                 action = Some(0);
             }
-            Frame::new()
-                .inner_margin(Margin::symmetric(20, 18))
+            ScrollArea::vertical()
+                .id_salt("candy_open_url_scroll")
+                .max_height(body_h)
+                .min_scrolled_height(body_h)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.set_min_height(98.0);
-                    let border_col = if trimmed.is_empty() {
-                        tokens.border_control
-                    } else if valid {
-                        tokens.selected_row_border
-                    } else {
-                        tokens.accent_hdr
-                    };
                     Frame::new()
-                        .fill(tokens.control_fill)
-                        .stroke(Stroke::new(1.0, border_col))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 7))
+                        .inner_margin(Margin::symmetric(20, 16))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.set_min_height(24.0);
-                            let has_text = !state.open_url_input.is_empty();
-                            let clear_reserve = if has_text { 62.0 } else { 4.0 };
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(&mut state.open_url_input)
-                                        .frame(Frame::NONE)
-                                        .hint_text(&placeholder)
-                                        .desired_width((ui.available_width() - clear_reserve).max(120.0)),
-                                );
-                                if needs_focus {
-                                    te.request_focus();
-                                    ctx.data_mut(|d| d.insert_temp(focus_id, true));
-                                }
-                                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                    action = Some(0);
-                                } else if ui.input(|i| i.key_pressed(Key::Enter)) && valid {
-                                    action = Some(1);
-                                }
-                                if has_text {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ghost_button(ui, &clear_lbl, false, tokens).clicked() {
-                                            state.open_url_input.clear();
-                                            te.request_focus();
-                                        }
-                                    });
-                                }
-                            });
+                            let border_col = if trimmed.is_empty() {
+                                tokens.border_control
+                            } else if valid {
+                                tokens.selected_row_border
+                            } else {
+                                tokens.accent_hdr
+                            };
+                            Frame::new()
+                                .fill(tokens.control_fill)
+                                .stroke(Stroke::new(1.0, border_col))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(12, 5))
+                                .show(ui, |ui| {
+                                    let row_w = ui.available_width();
+                                    let has_text = !state.open_url_input.is_empty();
+                                    let clear_reserve = if has_text { 62.0 } else { 4.0 };
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(row_w, 28.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            let te = ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut state.open_url_input,
+                                                )
+                                                .frame(Frame::NONE)
+                                                .hint_text(&placeholder)
+                                                .desired_width((row_w - clear_reserve).max(120.0)),
+                                            );
+                                            if needs_focus {
+                                                te.request_focus();
+                                                ctx.data_mut(|d| d.insert_temp(focus_id, true));
+                                            }
+                                            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                                action = Some(0);
+                                            } else if ui.input(|i| i.key_pressed(Key::Enter))
+                                                && valid
+                                            {
+                                                action = Some(1);
+                                            }
+                                            if has_text {
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if ghost_button(
+                                                            ui,
+                                                            &clear_lbl,
+                                                            false,
+                                                            tokens,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            state.open_url_input.clear();
+                                                            te.request_focus();
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        },
+                                    );
+                                });
+                            ui.add_space(10.0);
+                            let (status_txt, status_col) = if trimmed.is_empty() {
+                                (hint_ok.as_str(), tokens.fg_muted)
+                            } else if valid {
+                                (hint_ok.as_str(), tokens.accent_ok)
+                            } else {
+                                (hint_err.as_str(), tokens.accent_hdr)
+                            };
+                            ui.label(
+                                egui::RichText::new(status_txt)
+                                    .size(FONT_XS)
+                                    .color(status_col),
+                            );
                         });
-                    ui.add_space(10.0);
-                    let (status_txt, status_col) = if trimmed.is_empty() {
-                        (hint_ok.as_str(), tokens.fg_muted)
-                    } else if valid {
-                        (hint_ok.as_str(), tokens.accent_ok)
-                    } else {
-                        (hint_err.as_str(), tokens.accent_hdr)
-                    };
-                    ui.label(
-                        egui::RichText::new(status_txt)
-                            .size(FONT_XS)
-                            .color(status_col),
-                    );
                 });
 
             modal_footer_bar(ui, tokens, |ui| {
@@ -436,112 +462,121 @@ pub fn render_goto_time_modal(
     let mut jump_target: Option<f64> = None;
     let mut close = false;
 
+    let dialog_h = 224.0f32.min((stage_rect.height() - 32.0).max(180.0)).round();
+    let body_h = (dialog_h - 48.0 - 54.0).max(60.0);
+
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
         "candy_goto_time",
         stage_rect,
         420.0,
-        244.0,
+        dialog_h,
         tokens,
         |ui| {
             if modal_header_bar(ui, &mut state.icons, &title, tokens) {
                 close = true;
             }
-            Frame::new()
-                .inner_margin(Margin::symmetric(20, 16))
+            ScrollArea::vertical()
+                .id_salt("candy_goto_time_scroll")
+                .max_height(body_h)
+                .min_scrolled_height(body_h)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.set_min_height(108.0);
-                    let border_col = if trimmed.is_empty() {
-                        tokens.border_control
-                    } else if valid_sec.is_some() {
-                        tokens.selected_row_border
-                    } else {
-                        tokens.accent_hdr
-                    };
                     Frame::new()
-                        .fill(tokens.control_fill)
-                        .stroke(Stroke::new(1.0, border_col))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 8))
+                        .inner_margin(Margin::symmetric(20, 16))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(&mut state.goto_time_input)
-                                        .frame(Frame::NONE)
-                                        .hint_text(&placeholder)
-                                        .desired_width((ui.available_width() - 88.0).max(120.0)),
-                                );
-                                if needs_focus {
-                                    te.request_focus();
-                                    ctx.data_mut(|d| d.insert_temp(focus_id, true));
-                                }
-                                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                    close = true;
-                                } else if ui.input(|i| i.key_pressed(Key::Enter))
-                                    && let Some(sec) = valid_sec
-                                {
-                                    jump_target = Some(sec);
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!("/ {dur_tc}"))
-                                            .size(FONT_SM)
-                                            .monospace()
-                                            .color(tokens.fg_muted),
-                                    );
+                            let border_col = if trimmed.is_empty() {
+                                tokens.border_control
+                            } else if valid_sec.is_some() {
+                                tokens.selected_row_border
+                            } else {
+                                tokens.accent_hdr
+                            };
+                            Frame::new()
+                                .fill(tokens.control_fill)
+                                .stroke(Stroke::new(1.0, border_col))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        let te = ui.add(
+                                            egui::TextEdit::singleline(&mut state.goto_time_input)
+                                                .frame(Frame::NONE)
+                                                .hint_text(&placeholder)
+                                                .desired_width(
+                                                    (ui.available_width() - 88.0).max(120.0),
+                                                ),
+                                        );
+                                        if needs_focus {
+                                            te.request_focus();
+                                            ctx.data_mut(|d| d.insert_temp(focus_id, true));
+                                        }
+                                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                            close = true;
+                                        } else if ui.input(|i| i.key_pressed(Key::Enter))
+                                            && let Some(sec) = valid_sec
+                                        {
+                                            jump_target = Some(sec);
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!("/ {dur_tc}"))
+                                                        .size(FONT_SM)
+                                                        .monospace()
+                                                        .color(tokens.fg_muted),
+                                                )
+                                                .wrap_mode(egui::TextWrapMode::Extend),
+                                            );
+                                        });
+                                    });
                                 });
-                            });
+                            ui.add_space(12.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), 30.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for (pct_lbl, ratio) in
+                                        [("25%", 0.25), ("50%", 0.50), ("75%", 0.75)]
+                                    {
+                                        if secondary_button(
+                                            ui,
+                                            pct_lbl,
+                                            ButtonTone::Normal,
+                                            dur <= 1.0,
+                                            tokens,
+                                        )
+                                        .clicked()
+                                        {
+                                            state.goto_time_input = format_timecode(dur * ratio);
+                                        }
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let (hint, col) = if trimmed.is_empty() {
+                                            (enter_hint.clone(), tokens.fg_muted)
+                                        } else if exceeds {
+                                            (exceeds_hint.clone(), tokens.accent_hdr)
+                                        } else if let Some(s) = valid_sec {
+                                            (format!("→ {}", format_timecode(s)), tokens.accent_ok)
+                                        } else {
+                                            (invalid_hint.clone(), tokens.accent_hdr)
+                                        };
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(hint).size(FONT_XS).color(col),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                },
+                            );
                         });
-                    ui.add_space(12.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 30.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            for (pct_lbl, ratio) in [("25%", 0.25), ("50%", 0.50), ("75%", 0.75)] {
-                                if secondary_button(
-                                    ui,
-                                    pct_lbl,
-                                    ButtonTone::Normal,
-                                    dur <= 1.0,
-                                    tokens,
-                                )
-                                .clicked()
-                                {
-                                    // quick percentage fills the input so the user can confirm or tweak
-                                    state.goto_time_input = format_timecode(dur * ratio);
-                                }
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (hint, col) = if trimmed.is_empty() {
-                                    (enter_hint.clone(), tokens.fg_muted)
-                                } else if exceeds {
-                                    (exceeds_hint.clone(), tokens.accent_hdr)
-                                } else if let Some(s) = valid_sec {
-                                    (format!("→ {}", format_timecode(s)), tokens.accent_ok)
-                                } else {
-                                    (invalid_hint.clone(), tokens.accent_hdr)
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(hint).size(FONT_XS).color(col),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        },
-                    );
                 });
 
             modal_footer_bar(ui, tokens, |ui| {
-                ui.label(
-                    egui::RichText::new(&cur_lbl)
-                        .size(FONT_XS)
-                        .monospace()
-                        .color(tokens.fg_muted),
-                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if primary_button(ui, &jump_lbl, valid_sec.is_none(), tokens).clicked()
@@ -554,6 +589,17 @@ pub fn render_goto_time_modal(
                     {
                         close = true;
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&cur_lbl)
+                                    .size(FONT_XS)
+                                    .monospace()
+                                    .color(tokens.fg_muted),
+                            )
+                            .truncate(),
+                        );
+                    });
                 });
             });
         },
@@ -605,9 +651,14 @@ pub fn render_quick_search_modal(
             }
         });
 
-    let dialog_w = (stage_rect.width() - 32.0).clamp(320.0, 540.0);
-    let dialog_h = (stage_rect.height() - 48.0).clamp(200.0, 344.0);
-    let top_off = if stage_rect.height() < 380.0 { 16.0 } else { 64.0 };
+    let dialog_w = (stage_rect.width() - 32.0).clamp(280.0, 540.0).round();
+    let dialog_h = (stage_rect.height() - 48.0).clamp(200.0, 344.0).round();
+    let top_off = (if stage_rect.height() < 420.0 {
+        16.0_f32
+    } else {
+        64.0_f32
+    })
+    .min((stage_rect.height() - dialog_h - 16.0).max(8.0));
 
     let placeholder = state.i18n.tr("quick_search_placeholder").to_string();
     let empty_msg = state.i18n.tr("quick_search_empty").to_string();
@@ -693,28 +744,47 @@ pub fn render_quick_search_modal(
         activate = Some((hit.playlist_idx, hit.history_path.clone()));
     }
 
+    let card_pos = Pos2::new(
+        (stage_rect.center().x - dialog_w * 0.5).round(),
+        (stage_rect.top() + top_off + drop_y).round(),
+    );
+    let card_rect = Rect::from_min_size(card_pos, Vec2::new(dialog_w, dialog_h));
+
     let qs_card_resp = Area::new(Id::unique("candy_qs_card"))
-        .fixed_pos(Pos2::new(
-            stage_rect.center().x,
-            stage_rect.top() + top_off + drop_y,
-        ))
-        .pivot(Align2::CENTER_TOP)
+        .fixed_pos(card_pos)
+        .default_size(card_rect.size())
         .order(Order::Foreground)
         .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
+            ui.set_min_size(card_rect.size());
+            ui.set_max_size(card_rect.size());
             ui.multiply_opacity(t);
-            modal_card_frame(tokens).show(ui, |ui| {
-                ui.set_width(dialog_w);
-                ui.set_min_height(dialog_h);
-                ui.set_max_height(dialog_h);
+            let modal_shadow = Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_black_alpha(132),
+            };
+            ui.painter()
+                .add(modal_shadow.as_shape(card_rect, CornerRadius::same(RADIUS_MODAL)));
+            ui.painter().rect_filled(
+                card_rect,
+                CornerRadius::same(RADIUS_MODAL),
+                tokens.l3_modal,
+            );
+
+            ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
+                ui.set_clip_rect(card_rect);
+                ui.set_min_size(card_rect.size());
+                ui.set_max_size(card_rect.size());
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                // Header (`p: 12`, `36px` search box + optical-centered `Esc`, bottom divider)
+                // Header (`p: 12`, `36px` search box + optical-centered `Esc` = exact `60px`)
                 Frame::new()
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_width(dialog_w - 24.0);
+                        ui.set_width((dialog_w - 24.0).max(120.0));
                         Frame::new()
                             .fill(tokens.control_fill)
                             .stroke(Stroke::new(1.0, tokens.border_control))
@@ -748,19 +818,20 @@ pub fn render_quick_search_modal(
                                 });
                             });
                     });
-                let hy = ui.cursor().top();
+                let hy = card_rect.top() + 60.0;
                 ui.painter().line_segment(
                     [
-                        Pos2::new(ui.cursor().left(), hy),
-                        Pos2::new(ui.cursor().left() + dialog_w, hy),
+                        Pos2::new(card_rect.left() + 1.0, hy),
+                        Pos2::new(card_rect.right() - 1.0, hy),
                     ],
                     Stroke::new(1.0, tokens.border_subtle),
                 );
 
-                // Scrollable results body
-                let list_h = (dialog_h - 62.0 - 35.0).max(80.0);
+                // Scrollable results body (`60px` header + `list_h` + `34px` footer = exact `dialog_h`)
+                let list_h = (dialog_h - 60.0 - 34.0).max(80.0);
                 ScrollArea::vertical()
                     .id_salt("candy_qs_scroll")
+                    .max_width(dialog_w)
                     .max_height(list_h)
                     .min_scrolled_height(list_h)
                     .show(ui, |ui| {
@@ -771,7 +842,7 @@ pub fn render_quick_search_modal(
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 if hits.is_empty() {
                                     ui.vertical_centered(|ui| {
-                                        ui.add_space(48.0);
+                                        ui.add_space(((list_h - 28.0) * 0.42).max(16.0));
                                         ui.label(
                                             egui::RichText::new(&empty_msg)
                                                 .size(FONT_SM)
@@ -835,23 +906,42 @@ pub fn render_quick_search_modal(
                                                 CornerRadius::same(5),
                                                 tokens.control_fill,
                                             );
+                                            let badge_txt = truncate_text_to_width(
+                                                ui,
+                                                short_badge,
+                                                FontId::monospace(FONT_XS),
+                                                bw - 8.0,
+                                            );
                                             ui.painter().with_clip_rect(br).text(
                                                 br.center(),
                                                 Align2::CENTER_CENTER,
-                                                short_badge,
+                                                badge_txt,
                                                 FontId::monospace(FONT_XS),
                                                 tokens.fg_secondary,
                                             );
                                             right_lim = br.left() - 8.0;
                                         }
+                                        let text_w = (right_lim - (r.left() + 12.0)).max(40.0);
                                         let text_clip = Rect::from_min_max(
                                             Pos2::new(r.left() + 12.0, r.top()),
-                                            Pos2::new(right_lim.max(r.left() + 40.0), r.bottom()),
+                                            Pos2::new(r.left() + 12.0 + text_w, r.bottom()),
+                                        );
+                                        let title_txt = truncate_text_to_width(
+                                            ui,
+                                            &hit.title,
+                                            FontId::proportional(FONT_MD),
+                                            text_w,
+                                        );
+                                        let sub_txt = truncate_text_to_width(
+                                            ui,
+                                            &hit.subtitle,
+                                            FontId::proportional(FONT_XS),
+                                            text_w,
                                         );
                                         ui.painter().with_clip_rect(text_clip).text(
                                             Pos2::new(r.left() + 12.0, r.top() + 15.0),
                                             Align2::LEFT_CENTER,
-                                            &hit.title,
+                                            title_txt,
                                             FontId::proportional(FONT_MD),
                                             if sel {
                                                 tokens.accent_primary_hover
@@ -862,7 +952,7 @@ pub fn render_quick_search_modal(
                                         ui.painter().with_clip_rect(text_clip).text(
                                             Pos2::new(r.left() + 12.0, r.bottom() - 12.0),
                                             Align2::LEFT_CENTER,
-                                            &hit.subtitle,
+                                            sub_txt,
                                             FontId::proportional(FONT_XS),
                                             tokens.fg_muted,
                                         );
@@ -884,17 +974,23 @@ pub fn render_quick_search_modal(
                             });
                     });
 
-                // `34px` `pill_track` footer with top divider and optical-centered `↑` `↓` `Enter`
-                let fy = ui.cursor().top();
+                // `34px` `pill_track` footer hugging bottom rounded corners with top divider
+                let fy = card_rect.bottom() - 34.0;
                 ui.painter().line_segment(
                     [
-                        Pos2::new(ui.cursor().left(), fy),
-                        Pos2::new(ui.cursor().left() + dialog_w, fy),
+                        Pos2::new(card_rect.left() + 1.0, fy),
+                        Pos2::new(card_rect.right() - 1.0, fy),
                     ],
                     Stroke::new(1.0, tokens.border_subtle),
                 );
                 Frame::new()
                     .fill(tokens.pill_track)
+                    .corner_radius(CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: RADIUS_MODAL.saturating_sub(1),
+                        se: RADIUS_MODAL.saturating_sub(1),
+                    })
                     .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| {
                         ui.set_width((dialog_w - 28.0).max(120.0));
@@ -903,28 +999,47 @@ pub fn render_quick_search_modal(
                             ui.spacing_mut().item_spacing.x = 6.0;
                             kbd_badge_inline(ui, "↑", tokens);
                             kbd_badge_inline(ui, "↓", tokens);
-                            ui.label(
-                                egui::RichText::new(&hint_select)
-                                    .size(FONT_XS)
-                                    .color(tokens.fg_muted),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&hint_select)
+                                        .size(FONT_XS)
+                                        .color(tokens.fg_muted),
+                                )
+                                .wrap_mode(TextWrapMode::Extend)
+                                .selectable(false),
                             );
                             kbd_badge_inline(ui, "Enter", tokens);
-                            ui.label(
-                                egui::RichText::new(&hint_play)
-                                    .size(FONT_XS)
-                                    .color(tokens.fg_muted),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&hint_play)
+                                        .size(FONT_XS)
+                                        .color(tokens.fg_muted),
+                                )
+                                .wrap_mode(TextWrapMode::Extend)
+                                .selectable(false),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(
-                                    egui::RichText::new(&count_lbl)
-                                        .size(FONT_XS)
-                                        .monospace()
-                                        .color(tokens.fg_muted),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&count_lbl)
+                                            .size(FONT_XS)
+                                            .monospace()
+                                            .color(tokens.fg_muted),
+                                    )
+                                    .wrap_mode(TextWrapMode::Extend)
+                                    .selectable(false),
                                 );
                             });
                         });
                     });
-                });
+            });
+
+            ui.painter().rect_stroke(
+                card_rect,
+                CornerRadius::same(RADIUS_MODAL),
+                Stroke::new(1.0, tokens.border_modal),
+                StrokeKind::Inside,
+            );
         });
     ctx.move_to_top(qs_card_resp.response.layer_id);
 
@@ -972,8 +1087,8 @@ pub fn render_contact_sheet_modal(
         state.filename.clone()
     };
 
-    let dialog_h = (stage_rect.height() - 48.0).clamp(320.0, 524.0);
-    let body_h = (dialog_h - 48.0 - 54.0).max(160.0);
+    let dialog_h = (stage_rect.height() - 32.0).clamp(180.0, 524.0).round();
+    let body_h = (dialog_h - 48.0 - 54.0).max(60.0);
 
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
@@ -983,51 +1098,58 @@ pub fn render_contact_sheet_modal(
         dialog_h,
         tokens,
         |ui| {
-            // Custom `48px` header: LEFT title; RIGHT `[3×3 | 4×4 | 5×5] [信息栏] [toggle] [Close]`
+            // Custom `48px` header: RIGHT controls first so left title truncates cleanly without wrapping
             let w = ui.available_width();
             Frame::new()
                 .inner_margin(Margin::symmetric(20, 9))
                 .show(ui, |ui| {
                     ui.set_width((w - 40.0).max(120.0));
                     ui.set_min_height(30.0);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new(&title)
-                                .size(FONT_MD)
-                                .strong()
-                                .color(tokens.fg_primary),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if icon_button(
-                                ui,
-                                &mut state.icons,
-                                IconKind::Close,
-                                28.0,
-                                13.0,
-                                tokens,
-                                false,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                action = Some(0);
-                            }
-                            toggle_switch(ui, &mut state.ui.contact_sheet_header, tokens);
-                            ui.label(
+                    ui.set_max_height(30.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if icon_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::Close,
+                            28.0,
+                            13.0,
+                            tokens,
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(0);
+                        }
+                        toggle_switch(ui, &mut state.ui.contact_sheet_header, tokens);
+                        ui.add(
+                            egui::Label::new(
                                 egui::RichText::new(&info_lbl)
                                     .size(FONT_SM)
                                     .color(tokens.fg_secondary),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                        );
+                        ui.add_space(4.0);
+                        if let Some(g) = pill_group(
+                            ui,
+                            &["3×3", "4×4", "5×5"],
+                            Some(state.ui.contact_sheet_grid),
+                            tokens,
+                        ) {
+                            state.ui.contact_sheet_grid = g;
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&title)
+                                        .size(FONT_MD)
+                                        .strong()
+                                        .color(tokens.fg_primary),
+                                )
+                                .truncate(),
                             );
-                            ui.add_space(4.0);
-                            if let Some(g) = pill_group(
-                                ui,
-                                &["3×3", "4×4", "5×5"],
-                                Some(state.ui.contact_sheet_grid),
-                                tokens,
-                            ) {
-                                state.ui.contact_sheet_grid = g;
-                            }
                         });
                     });
                 });
@@ -1043,6 +1165,7 @@ pub fn render_contact_sheet_modal(
             // Scrollable body pinned strictly to `body_h` so footer is never clipped
             ScrollArea::vertical()
                 .id_salt("candy_contact_sheet_scroll")
+                .max_width(w)
                 .max_height(body_h)
                 .min_scrolled_height(body_h)
                 .auto_shrink([false, false])
@@ -1061,14 +1184,17 @@ pub fn render_contact_sheet_modal(
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{} · {dims}×{dims}",
-                                                    format_timecode(dur)
-                                                ))
-                                                .size(FONT_XS)
-                                                .monospace()
-                                                .color(tokens.fg_muted),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!(
+                                                        "{} · {dims}×{dims}",
+                                                        format_timecode(dur)
+                                                    ))
+                                                    .size(FONT_XS)
+                                                    .monospace()
+                                                    .color(tokens.fg_muted),
+                                                )
+                                                .wrap_mode(egui::TextWrapMode::Extend),
                                             );
                                             ui.add_space(10.0);
                                             ui.with_layout(
@@ -1188,7 +1314,7 @@ pub fn render_contact_sheet_modal(
     }
 }
 
-/// `GifSnapModal` (`460×398`, 4 `popover_divider_row`s + local-file validation + `modal_footer_bar`).
+/// `GifSnapModal` (`460×282`, 4 `popover_divider_row`s + local-file validation + `modal_footer_bar`).
 pub fn render_gif_snap_modal(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -1234,8 +1360,9 @@ pub fn render_gif_snap_modal(
         .i18n
         .tr_fmt("gif_save_folder_fmt", &[("start", &start_tc), ("end", &end_tc)]);
 
-    let clamped_h = 398.0f32.min((stage_rect.height() - 32.0).max(200.0));
-    let body_h = (clamped_h - 48.0 - 54.0).max(80.0);
+    let nominal_h = if is_local { 282.0f32 } else { 308.0f32 };
+    let clamped_h = nominal_h.min((stage_rect.height() - 32.0).max(180.0)).round();
+    let body_h = (clamped_h - 48.0 - 54.0).max(60.0);
 
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
@@ -1272,11 +1399,14 @@ pub fn render_gif_snap_modal(
                                     state.ui.gif_start_sec =
                                         (state.ui.gif_start_sec + 1.0).clamp(0.0, max_start);
                                 }
-                                ui.label(
-                                    egui::RichText::new(&start_tc)
-                                        .size(FONT_SM)
-                                        .monospace()
-                                        .color(tokens.fg_primary),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&start_tc)
+                                            .size(FONT_SM)
+                                            .monospace()
+                                            .color(tokens.fg_primary),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend),
                                 );
                                 if secondary_button(ui, "−1s", ButtonTone::Normal, false, tokens)
                                     .clicked()

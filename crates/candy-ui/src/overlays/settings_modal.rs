@@ -60,7 +60,11 @@ pub fn render_settings_modal(
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
 
                     // 1. Left `196px` vertical `pill_track` Sidebar (shrinks cleanly on narrow windows)
-                    let sidebar_w = if total_w < 540.0 { 136.0 } else { 196.0 };
+                    let sidebar_w = if total_w < 540.0 {
+                        (total_w * 0.34).clamp(108.0, 136.0).round()
+                    } else {
+                        196.0
+                    };
                     ui.allocate_ui_with_layout(
                         Vec2::new(sidebar_w, total_h),
                         Layout::top_down(Align::Min),
@@ -81,7 +85,7 @@ pub fn render_settings_modal(
                                     bottom: 14,
                                 })
                                 .show(ui, |ui| {
-                                    let inner_w = sidebar_w - 20.0;
+                                    let inner_w = (sidebar_w - 20.0).max(80.0);
                                     let inner_h = (total_h - 28.0).max(120.0);
                                     ui.set_min_width(inner_w);
                                     ui.set_max_width(inner_w);
@@ -94,7 +98,7 @@ pub fn render_settings_modal(
                                         Vec2::new(inner_w, 22.0),
                                         Sense::hover(),
                                     );
-                                    ui.painter().text(
+                                    ui.painter().with_clip_rect(title_r).text(
                                         Pos2::new(title_r.left() + 10.0, title_r.center().y),
                                         Align2::LEFT_CENTER,
                                         state.i18n.tr("settings_title"),
@@ -136,99 +140,126 @@ pub fn render_settings_modal(
                                         ),
                                     ];
 
+                                    let footer_h = 28.0;
+                                    let nav_avail_h = (inner_h - 32.0 - footer_h - 6.0).max(60.0);
+                                    let nav_natural_h = (nav.len() as f32) * 40.0 - 4.0;
                                     let active_idx = nav
                                         .iter()
                                         .position(|(tab, _, _)| *tab == state.settings_tab)
                                         .unwrap_or(0);
-                                    let nav_top = ui.cursor().top();
-                                    let nav_left = ui.cursor().left();
-                                    let stride = 40.0; // 36px item + 4px gap 
+                                    let stride = 40.0;
                                     let target_pill_y = (active_idx as f32) * stride;
-                                    let anim_pill_y = ctx.animate_value_with_time(
+                                    let anim_pill_y = crate::components::motion::animate_scalar(
+                                        ctx,
                                         Id::unique("candy_settings_nav_pill_y"),
                                         target_pill_y,
-                                        crate::components::motion::motion_secs(160.0),
-                                    );
-                                    let pill_rect = Rect::from_min_size(
-                                        Pos2::new(nav_left, nav_top + anim_pill_y),
-                                        Vec2::new(inner_w, 36.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        pill_rect,
-                                        CornerRadius::same(9),
-                                        tokens.selected_row_bg,
-                                    );
-                                    ui.painter().rect_stroke(
-                                        pill_rect,
-                                        CornerRadius::same(9),
-                                        Stroke::new(1.0, tokens.selected_row_border),
-                                        StrokeKind::Inside,
+                                        160.0,
                                     );
 
-                                    for (idx, (tab, icon, label)) in nav.iter().enumerate() {
-                                        let active = state.settings_tab == *tab;
-                                        let (r, resp) = ui.allocate_exact_size(
+                                    let mut draw_nav = |ui: &mut egui::Ui| {
+                                        let nav_top = ui.cursor().top();
+                                        let nav_left = ui.cursor().left();
+                                        let pill_rect = Rect::from_min_size(
+                                            Pos2::new(nav_left, nav_top + anim_pill_y),
                                             Vec2::new(inner_w, 36.0),
-                                            Sense::click(),
                                         );
-                                        if !active && resp.is_pointer_button_down_on() {
-                                            ui.painter().rect_filled(
-                                                r,
-                                                CornerRadius::same(9),
-                                                tokens.row_pressed,
+                                        ui.painter().rect_filled(
+                                            pill_rect,
+                                            CornerRadius::same(9),
+                                            tokens.selected_row_bg,
+                                        );
+                                        ui.painter().rect_stroke(
+                                            pill_rect,
+                                            CornerRadius::same(9),
+                                            Stroke::new(1.0, tokens.selected_row_border),
+                                            StrokeKind::Inside,
+                                        );
+
+                                        for (idx, (tab, icon, label)) in nav.iter().enumerate() {
+                                            let active = state.settings_tab == *tab;
+                                            let (r, resp) = ui.allocate_exact_size(
+                                                Vec2::new(inner_w, 36.0),
+                                                Sense::click(),
                                             );
-                                        } else if !active && resp.hovered() {
-                                            ui.painter().rect_filled(
-                                                r,
-                                                CornerRadius::same(9),
-                                                tokens.control_fill,
+                                            if !active && resp.is_pointer_button_down_on() {
+                                                ui.painter().rect_filled(
+                                                    r,
+                                                    CornerRadius::same(9),
+                                                    tokens.row_pressed,
+                                                );
+                                            } else if !active && resp.hovered() {
+                                                ui.painter().rect_filled(
+                                                    r,
+                                                    CornerRadius::same(9),
+                                                    tokens.control_fill,
+                                                );
+                                            }
+                                            let fg = if active {
+                                                tokens.accent_primary_hover
+                                            } else if resp.hovered() {
+                                                tokens.fg_primary
+                                            } else {
+                                                tokens.fg_secondary
+                                            };
+                                            let ir = Rect::from_center_size(
+                                                Pos2::new(r.left() + 18.5, r.center().y),
+                                                Vec2::splat(16.0),
                                             );
-                                        }
-                                        let fg = if active {
-                                            tokens.accent_primary_hover
-                                        } else if resp.hovered() {
-                                            tokens.fg_primary
-                                        } else {
-                                            tokens.fg_secondary
-                                        };
-                                        let ir = Rect::from_center_size(
-                                            Pos2::new(r.left() + 18.5, r.center().y),
-                                            Vec2::splat(16.0),
-                                        );
-                                        paint_icon_in_rect(
-                                            ui,
-                                            &mut state.icons,
-                                            *icon,
-                                            ir,
-                                            15.0,
-                                            fg,
-                                        );
-                                        ui.painter().text(
-                                            Pos2::new(r.left() + 35.0, r.center().y),
-                                            Align2::LEFT_CENTER,
-                                            label,
-                                            FontId::proportional(FONT_MD),
-                                            fg,
-                                        );
-                                        if resp.hovered() {
-                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        }
-                                        if resp.clicked() {
-                                            state.settings_tab = *tab;
-                                            state.ui.recording_hotkey_id = None;
-                                            state.ui.hotkey_conflict_notice = None;
-                                            if *tab == SettingsTab::Advanced {
-                                                state.refresh_advanced_caches();
+                                            paint_icon_in_rect(
+                                                ui,
+                                                &mut state.icons,
+                                                *icon,
+                                                ir,
+                                                15.0,
+                                                fg,
+                                            );
+                                            let lbl_clip = Rect::from_min_max(
+                                                Pos2::new(r.left() + 35.0, r.top()),
+                                                Pos2::new((r.right() - 6.0).max(r.left() + 40.0), r.bottom()),
+                                            );
+                                            let disp = crate::components::widgets::truncate_text_to_width(
+                                                ui,
+                                                label,
+                                                FontId::proportional(FONT_MD),
+                                                lbl_clip.width(),
+                                            );
+                                            ui.painter().with_clip_rect(lbl_clip).text(
+                                                Pos2::new(r.left() + 35.0, r.center().y),
+                                                Align2::LEFT_CENTER,
+                                                &disp,
+                                                FontId::proportional(FONT_MD),
+                                                fg,
+                                            );
+                                            if resp.hovered() {
+                                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            if resp.clicked() {
+                                                state.settings_tab = *tab;
+                                                state.ui.recording_hotkey_id = None;
+                                                state.ui.hotkey_conflict_notice = None;
+                                                if *tab == SettingsTab::Advanced {
+                                                    state.refresh_advanced_caches();
+                                                }
+                                            }
+                                            if idx + 1 < nav.len() {
+                                                ui.add_space(4.0);
                                             }
                                         }
-                                        if idx + 1 < nav.len() {
-                                            ui.add_space(4.0);
-                                        }
+                                    };
+
+                                    if nav_natural_h > nav_avail_h {
+                                        ScrollArea::vertical()
+                                            .id_salt("candy_settings_nav_scroll")
+                                            .max_width(inner_w)
+                                            .max_height(nav_avail_h)
+                                            .auto_shrink([false, false])
+                                            .show(ui, draw_nav);
+                                    } else {
+                                        draw_nav(ui);
                                     }
 
                                     // Bottom sidebar footer (`border_t`, `vX.Y.Z · 便携版` + optional update pill)
-                                    let footer_h = 28.0;
-                                    let rem_h = (ui.available_height() - footer_h).max(8.0);
+                                    let rem_h = (ui.available_height() - footer_h).max(6.0);
                                     ui.add_space(rem_h);
                                     let (foot_r, _) = ui.allocate_exact_size(
                                         Vec2::new(inner_w, footer_h),
@@ -251,13 +282,6 @@ pub fn render_settings_modal(
                                         })
                                     );
                                     let foot_cy = foot_r.top() + 18.0;
-                                    ui.painter().text(
-                                        Pos2::new(foot_r.left() + 8.0, foot_cy),
-                                        Align2::LEFT_CENTER,
-                                        mode_tag,
-                                        FontId::proportional(FONT_XS),
-                                        tokens.fg_muted,
-                                    );
                                     let update_pill = match &state.ui.update_stage {
                                         UpdateStage::UpToDate { .. } => Some((
                                             tokens.accent_ok_bg,
@@ -272,6 +296,7 @@ pub fn render_settings_modal(
                                         )),
                                         _ => None,
                                     };
+                                    let mut tag_right_lim = foot_r.right() - 6.0;
                                     if let Some((bg, fg, lbl)) = update_pill {
                                         let g = ui.painter().layout_no_wrap(
                                             lbl.clone(),
@@ -295,7 +320,25 @@ pub fn render_settings_modal(
                                             FontId::proportional(FONT_XS),
                                             fg,
                                         );
+                                        tag_right_lim = (pr.left() - 6.0).max(foot_r.left() + 24.0);
                                     }
+                                    let tag_clip = Rect::from_min_max(
+                                        Pos2::new(foot_r.left() + 8.0, foot_r.top()),
+                                        Pos2::new(tag_right_lim, foot_r.bottom()),
+                                    );
+                                    let disp_tag = crate::components::widgets::truncate_text_to_width(
+                                        ui,
+                                        &mode_tag,
+                                        FontId::proportional(FONT_XS),
+                                        tag_clip.width(),
+                                    );
+                                    ui.painter().with_clip_rect(tag_clip).text(
+                                        Pos2::new(foot_r.left() + 8.0, foot_cy),
+                                        Align2::LEFT_CENTER,
+                                        &disp_tag,
+                                        FontId::proportional(FONT_XS),
+                                        tokens.fg_muted,
+                                    );
                                 });
                         },
                     );
@@ -311,7 +354,7 @@ pub fn render_settings_modal(
                     );
 
                     // 2. Right Pane (`48px` header + scrollable grouped cards)
-                    let right_w = (total_w - sidebar_w).max(320.0);
+                    let right_w = (total_w - sidebar_w).max(140.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(right_w, total_h),
                         Layout::top_down(Align::Min),
@@ -1352,7 +1395,7 @@ fn render_tab_hotkeys(
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
-                ui.set_width((ui.available_width() - 16.0).max(120.0));
+                ui.set_width(ui.available_width().max(120.0));
                 ui.label(
                     egui::RichText::new(conflict)
                         .size(FONT_SM)
@@ -1367,6 +1410,7 @@ fn render_tab_hotkeys(
     settings_group(ui, &grp_list, tokens, |ui| {
         for (idx, (spec, bound)) in bindings.iter().enumerate() {
             let recording = state.ui.recording_hotkey_id.as_deref() == Some(spec.id);
+            let is_unbound = !recording && bound.is_empty();
             settings_row_ex(
                 ui,
                 &format!("hk_{}", spec.id),
@@ -1383,19 +1427,27 @@ fn render_tab_hotkeys(
                     } else {
                         bound.clone()
                     };
+                    let max_bw = (ui.available_width() - 80.0).clamp(80.0, 260.0);
+                    let disp = crate::components::widgets::truncate_text_to_width(
+                        ui,
+                        &text,
+                        FontId::proportional(FONT_SM),
+                        (max_bw - 20.0).max(40.0),
+                    );
                     let g = ui.painter().layout_no_wrap(
-                        text.clone(),
+                        disp.clone(),
                         FontId::proportional(FONT_SM),
                         tokens.fg_primary,
                     );
-                    let bw = (g.size().x + 22.0).max(60.0).ceil();
+                    let bw = (g.size().x + 22.0).clamp(60.0, max_bw).ceil();
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(bw, 30.0), Sense::click());
+                    let pressed = resp.is_pointer_button_down_on();
                     ui.painter().rect_filled(
                         r,
                         CornerRadius::same(8),
                         if recording {
                             tokens.accent_hdr_bg
-                        } else if resp.is_pointer_button_down_on() {
+                        } else if pressed {
                             tokens.control_pressed
                         } else if resp.hovered() {
                             tokens.control_hover
@@ -1410,6 +1462,8 @@ fn render_tab_hotkeys(
                             1.0,
                             if recording {
                                 tokens.accent_hdr
+                            } else if pressed {
+                                tokens.border_control_pressed
                             } else if resp.hovered() {
                                 tokens.border_control_hover
                             } else {
@@ -1418,13 +1472,15 @@ fn render_tab_hotkeys(
                         ),
                         StrokeKind::Inside,
                     );
-                    ui.painter().text(
+                    ui.painter().with_clip_rect(r.shrink(4.0)).text(
                         r.center(),
                         Align2::CENTER_CENTER,
-                        &text,
+                        &disp,
                         FontId::proportional(FONT_SM),
                         if recording {
                             tokens.accent_hdr
+                        } else if is_unbound {
+                            tokens.fg_muted
                         } else {
                             tokens.fg_primary
                         },

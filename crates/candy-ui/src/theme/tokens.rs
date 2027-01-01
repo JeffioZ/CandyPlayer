@@ -380,6 +380,12 @@ pub fn apply_candy_visuals(ctx: &egui::Context, tokens: &ThemeTokens) {
     visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_SM);
 
     ctx.set_visuals(visuals);
+    ctx.style_mut_of(egui::Theme::Dark, |s| {
+        s.interaction.selectable_labels = false;
+    });
+    ctx.style_mut_of(egui::Theme::Light, |s| {
+        s.interaction.selectable_labels = false;
+    });
 }
 
 /// Format seconds cleanly as `MM:SS`, `-MM:SS`, or `H:MM:SS` (1:1 with `candy-ui::controller::format_timecode`).

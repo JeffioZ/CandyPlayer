@@ -73,6 +73,7 @@ static MINI_PLAYLIST_OPEN: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MINI_TRANSPARENT_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WORK_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+static WAS_WORK_MAX_BEFORE_FS: AtomicBool = AtomicBool::new(false);
 static STEALTH_CLOAKED: AtomicBool = AtomicBool::new(false);
 static VID_RGN_W: AtomicI32 = AtomicI32::new(-1);
 static VID_RGN_H: AtomicI32 = AtomicI32::new(-1);
@@ -228,12 +229,19 @@ impl DualLayerHdrHost {
         }
         let ui = HWND(self.ui_hwnd as *mut c_void);
         if fullscreen {
-            // Entering fullscreen supersedes soft work-area maximize so maximize state stays in sync.
-            WORK_MAXIMIZED.store(false, Ordering::Release);
+            // Remember soft work-area maximize across fullscreen so exiting fullscreen restores cleanly.
+            let was_max = WORK_MAXIMIZED.swap(false, Ordering::AcqRel);
+            WAS_WORK_MAX_BEFORE_FS.store(was_max, Ordering::Release);
+        } else {
+            let restore_max = WAS_WORK_MAX_BEFORE_FS.swap(false, Ordering::AcqRel);
+            if restore_max && !MINI_TRANSPARENT_CHROME_ACTIVE.load(Ordering::Acquire) {
+                WORK_MAXIMIZED.store(true, Ordering::Release);
+            }
         }
         unsafe {
+            let mini_active = MINI_TRANSPARENT_CHROME_ACTIVE.load(Ordering::Acquire);
             let maximized = WORK_MAXIMIZED.load(Ordering::Acquire) || IsZoomed(ui).as_bool();
-            let corner: DWM_WINDOW_CORNER_PREFERENCE = if fullscreen || maximized {
+            let corner: DWM_WINDOW_CORNER_PREFERENCE = if fullscreen || maximized || mini_active {
                 DWMWCP_DONOTROUND
             } else {
                 DWMWCP_ROUND
@@ -255,11 +263,12 @@ impl DualLayerHdrHost {
                         size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
                     );
                 }
-                let border_col = if fullscreen || AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
-                    COLORREF(DWMWA_COLOR_NONE)
-                } else {
-                    COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
-                };
+                let border_col =
+                    if fullscreen || mini_active || AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
+                        COLORREF(DWMWA_COLOR_NONE)
+                    } else {
+                        COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
+                    };
                 let _ = DwmSetWindowAttribute(
                     ui,
                     DWMWA_BORDER_COLOR,
@@ -287,6 +296,9 @@ impl DualLayerHdrHost {
         if MINI_TRANSPARENT_CHROME_ACTIVE.swap(active, Ordering::AcqRel) == active {
             return;
         }
+        // Keep `AUDIO_MIN_SIZE_MODE` synchronized so `WM_DISPLAYCHANGE` / `WM_GETMINMAXINFO`
+        // never blows the compact Mini Mode window back up to `480×270`!
+        AUDIO_MIN_SIZE_MODE.store(active, Ordering::Relaxed);
         let ui = HWND(self.ui_hwnd as *mut c_void);
         unsafe {
             let nc_policy: u32 = if active {

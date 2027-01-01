@@ -50,21 +50,17 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
             ui.set_min_size(Vec2::new(capsule_w, capsule_h));
             ui.set_max_size(Vec2::new(capsule_w, capsule_h));
 
-            // Subtle drop shadow behind floating Obsidian Glass capsule
-            let shadow_rect = Rect::from_min_size(pos, Vec2::new(capsule_w, capsule_h))
-                .expand(1.0)
-                .translate(Vec2::new(0.0, 8.0));
-            ui.painter().rect_filled(
-                shadow_rect,
-                CornerRadius::same(RADIUS_POPOVER + 2),
-                Color32::from_black_alpha(115),
-            );
-
             Frame::new()
                 .fill(tokens.l1_chrome)
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
                 .corner_radius(CornerRadius::same(RADIUS_POPOVER))
                 .inner_margin(Margin::symmetric(12, 6))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(128),
+                })
                 .show(ui, |ui| {
                     // Row 1: Timeline rail + 58px/64px monospace timecodes
                     render_timeline_row(
@@ -80,7 +76,10 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                     ui.add_space(3.0);
 
                     // Row 2: Left transport | Volume   ||   Right [Speed] [Video] [Audio] [Sub/Lyrics] | [Playlist] [MoreDots] [Fullscreen]
-                    ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(capsule_w - 24.0, 34.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
 
                         // Prev
@@ -523,21 +522,42 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                 });
         });
 
-    // Floating vertical Volume micro-popover (`44×148px`, `Order::Tooltip`, `140ms` leave grace)
+    // Floating vertical Volume micro-popover (`44×148px`, `Order::Tooltip`, `140ms` leave grace, 0-FPS idle while hovered)
     let now = Instant::now();
-    if vol_btn_hovered && hud_t > 0.35 && state.active_popover.is_none() && state.ui.context_menu.is_none() {
+    if vol_btn_hovered
+        && hud_t > 0.35
+        && state.active_popover.is_none()
+        && state.ui.context_menu.is_none()
+    {
         state.ui.volume_popover_hover_until = Some(now + Duration::from_millis(140));
     }
-    let vol_pop_open = state
+    let vol_pop_wanted = state
         .ui
         .volume_popover_hover_until
         .is_some_and(|until| now < until)
         && hud_t > 0.35
         && state.active_popover.is_none()
         && state.ui.context_menu.is_none();
-    if vol_pop_open && vol_btn_rect != Rect::NOTHING {
-        ctx.request_repaint_after(Duration::from_millis(40));
-        render_vertical_volume_popover(state, ctx, vol_btn_rect, &tokens);
+    if !vol_pop_wanted {
+        state.ui.volume_popover_hover_until = None;
+    }
+    let vol_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_volume_popover_presence",
+        vol_pop_wanted,
+        130.0,
+        110.0,
+    );
+    if vol_t > 0.005 && vol_btn_rect != Rect::NOTHING {
+        render_vertical_volume_popover(
+            state,
+            ctx,
+            vol_btn_rect,
+            vol_btn_hovered,
+            vol_t * hud_t,
+            vol_pop_wanted,
+            &tokens,
+        );
     }
 
     // Unclipped Timeline scrub preview pill rendered in its own `Order::Tooltip` Area!
@@ -548,6 +568,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
         Area::new(Id::unique("candy_timeline_scrub_preview"))
             .fixed_pos(anchor)
             .pivot(Align2::CENTER_BOTTOM)
+            .constrain_to(rect.shrink(6.0))
             .order(Order::Tooltip)
             .fade_in(false)
             .interactable(false)
@@ -578,11 +599,14 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     .truncate(),
                                 );
                             }
-                            ui.label(
-                                RichText::new(tc)
-                                    .font(FontId::monospace(FONT_XS))
-                                    .strong()
-                                    .color(tokens.fg_primary),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(tc)
+                                        .font(FontId::monospace(FONT_XS))
+                                        .strong()
+                                        .color(tokens.fg_primary),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
                             );
                         });
                     });
@@ -592,7 +616,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
     // Suppress tooltips while any popover, volume popover, or context menu is open
     if state.active_popover.is_none()
         && state.ui.context_menu.is_none()
-        && !vol_pop_open
+        && !vol_pop_wanted
         && let Some((anchor, label, shortcut)) = hover_tip
     {
         show_tooltip_pill(ctx, anchor, &label, shortcut, &tokens);
@@ -621,17 +645,26 @@ fn tagged_icon_button(
 ) -> egui::Response {
     let resp = icon_button(ui, atlas, kind, 32.0, 16.0, tokens, active, disabled);
     if let Some(tag) = badge {
+        let font = FontId::monospace(8.5);
+        let disp = crate::components::widgets::truncate_text_to_width(ui, tag, font.clone(), 22.0);
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(disp.clone(), font.clone(), tokens.accent_primary_hover)
+            .size()
+            .x
+            .ceil();
+        let pill_w = (text_w + 5.0).clamp(12.0, 26.0);
         let br = Rect::from_min_size(
-            Pos2::new(resp.rect.right() - 13.0, resp.rect.top() + 1.0),
-            Vec2::new(12.0, 11.0),
+            Pos2::new((resp.rect.right() - pill_w - 1.0).max(resp.rect.left() + 1.0), resp.rect.top() + 1.0),
+            Vec2::new(pill_w, 11.0),
         );
         ui.painter()
             .rect_filled(br, CornerRadius::same(3), tokens.selected_row_bg);
-        ui.painter().text(
+        ui.painter().with_clip_rect(br).text(
             br.center(),
             Align2::CENTER_CENTER,
-            tag,
-            FontId::monospace(8.5),
+            &disp,
+            font,
             tokens.accent_primary_hover,
         );
     }
@@ -642,11 +675,15 @@ fn render_vertical_volume_popover(
     state: &mut PlayerState,
     ctx: &egui::Context,
     anchor_btn: Rect,
+    anchor_hovered: bool,
+    alpha: f32,
+    interactable: bool,
     tokens: &ThemeTokens,
 ) {
     let pop_w = 44.0;
-    let pop_h = 148.0;
-    let pop_pos = Pos2::new(anchor_btn.center().x, anchor_btn.top() - 8.0);
+    let pop_h = 152.0;
+    let rise_y = crate::components::motion::travel_px(5.0) * (1.0 - alpha);
+    let pop_pos = Pos2::new(anchor_btn.center().x, anchor_btn.top() - 8.0 + rise_y);
     let mut rail_dragging = false;
 
     let resp = Area::new(Id::unique("candy_vertical_volume_popover"))
@@ -654,8 +691,9 @@ fn render_vertical_volume_popover(
         .pivot(Align2::CENTER_BOTTOM)
         .order(Order::Tooltip)
         .fade_in(false)
-        .interactable(true)
+        .interactable(interactable)
         .show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
             Frame::new()
                 .fill(tokens.l2_popover)
                 .stroke(Stroke::new(1.0, tokens.border_glass))
@@ -678,18 +716,24 @@ fn render_vertical_volume_popover(
                         } else {
                             tokens.fg_primary
                         };
-                        ui.label(
-                            RichText::new(format!("{}%", if state.muted { 0 } else { state.volume }))
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "{}%",
+                                    if state.muted { 0 } else { state.volume }
+                                ))
                                 .font(FontId::monospace(10.5))
                                 .color(vol_col),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         );
-                        ui.add_space(8.0);
-                        // vertical `6×96px` rail uses fixed 0-100% drag scale;
-                        // boost >100% pins fill at 100% in amber (adjustable up to 500% via wheel/keys).
+                        ui.add_space(6.0);
+                        // vertical `6×94px` rail inside `106px` hit rect (`6px` top/bottom inset so
+                        // the `11px` knob never protrudes outside its grab area at 0% or 100%).
                         let (hit_rect, rail_resp) =
-                            ui.allocate_exact_size(Vec2::new(24.0, 96.0), Sense::click_and_drag());
+                            ui.allocate_exact_size(Vec2::new(24.0, 106.0), Sense::click_and_drag());
                         rail_dragging = rail_resp.dragged();
-                        let track = Rect::from_center_size(hit_rect.center(), Vec2::new(6.0, 96.0));
+                        let track = Rect::from_center_size(hit_rect.center(), Vec2::new(6.0, 94.0));
                         let ratio = if state.muted {
                             0.0
                         } else {
@@ -726,7 +770,9 @@ fn render_vertical_volume_popover(
                         if rail_resp.hovered() || rail_resp.dragged() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        if (rail_resp.clicked() || rail_resp.dragged())
+                        if (rail_resp.clicked()
+                            || rail_resp.dragged()
+                            || rail_resp.is_pointer_button_down_on())
                             && let Some(p) = rail_resp.interact_pointer_pos()
                         {
                             let r = ((track.bottom() - p.y) / track.height()).clamp(0.0, 1.0);
@@ -752,6 +798,14 @@ fn render_vertical_volume_popover(
                 let next = (i32::from(state.volume) + delta).clamp(0, 500) as u16;
                 state.set_volume(next);
             }
+        }
+    } else if !anchor_hovered
+        && let Some(until) = state.ui.volume_popover_hover_until
+    {
+        // Only schedule a single wakeup when the 140ms leave-grace timer expires (strict 0 FPS while hovering!).
+        let rem = until.saturating_duration_since(Instant::now());
+        if !rem.is_zero() {
+            ctx.request_repaint_after(rem);
         }
     }
 }

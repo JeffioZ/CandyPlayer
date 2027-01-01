@@ -60,6 +60,17 @@ struct PresenceTrack {
     duration_secs: f32,
 }
 
+impl Default for PresenceTrack {
+    fn default() -> Self {
+        Self {
+            from: 0.0,
+            target: 0.0,
+            started_at: Instant::now(),
+            duration_secs: 0.001,
+        }
+    }
+}
+
 fn animate_presence_inner(
     ctx: &egui::Context,
     id: Id,
@@ -121,6 +132,14 @@ pub fn animate_presence(
     animate_presence_inner(ctx, Id::unique(key), open, open_ms, close_ms, ease_out_quint)
 }
 
+/// Immediately clear a named `animate_presence` track so hidden overlays cannot ghost-flash
+/// when re-entering normal mode from Mini Mode.
+pub fn reset_presence(ctx: &egui::Context, key: &str) {
+    ctx.data_mut(|d| {
+        d.remove_temp::<PresenceTrack>(Id::unique(key));
+    });
+}
+
 /// Crisp `ease_out_cubic` two-way presence animation for tactile micro-controls (timeline hover rail, etc.).
 pub fn animate_presence_cubic(
     ctx: &egui::Context,
@@ -144,6 +163,55 @@ pub fn animate_presence_id_cubic(
 }
 
 #[derive(Clone, Copy)]
+struct ScalarTrack {
+    from: f32,
+    target: f32,
+    started_at: Instant,
+    duration_secs: f32,
+}
+
+/// Smooth wall-clock scalar animation (e.g. sliding segmented tab thumb or active sidebar pill).
+/// Replaces `egui`'s `animate_value_with_time` so waking from 0-FPS idle never jumps on Frame 1.
+pub fn animate_scalar(
+    ctx: &egui::Context,
+    id: Id,
+    target: f32,
+    duration_ms: f32,
+) -> f32 {
+    let now = Instant::now();
+    let dur = motion_secs(duration_ms);
+    let (value, animating) = ctx.data_mut(|d| {
+        let track = d.get_temp_mut_or_insert_with(id, || ScalarTrack {
+            from: target,
+            target,
+            started_at: now - Duration::from_secs(10),
+            duration_secs: dur,
+        });
+        let eval = |tr: &ScalarTrack| -> (f32, f32) {
+            let raw = (now.saturating_duration_since(tr.started_at).as_secs_f32()
+                / tr.duration_secs.max(0.001))
+            .clamp(0.0, 1.0);
+            let eased = ease_out_quint(raw);
+            (tr.from + (tr.target - tr.from) * eased, raw)
+        };
+        if (track.target - target).abs() > 0.5 {
+            let (cur, _) = eval(track);
+            track.from = cur;
+            track.target = target;
+            track.started_at = now;
+            track.duration_secs = dur;
+            return (cur, true);
+        }
+        let (val, raw) = eval(track);
+        (val, raw < 1.0 && (track.from - track.target).abs() > 0.5)
+    });
+    if animating {
+        ctx.request_repaint();
+    }
+    value
+}
+
+#[derive(Clone, Copy)]
 struct EnterTrack {
     key: u64,
     started_at: Instant,
@@ -158,8 +226,9 @@ impl Default for EnterTrack {
     }
 }
 
-/// One-shot `0.0 -> 1.0` entrance animation triggered whenever `trigger_key` changes (or after `reset_enter`).
-/// Ideal for modals, context menus, and hover tooltips that are only rendered while active.
+/// One-shot entrance animation triggered whenever `trigger_key` changes (or after `reset_enter`).
+/// Uses native VSync `request_repaint()` (no 12ms timer cap on 120/144/240Hz displays) and starts
+/// at a subtle non-zero floor (`0.08`) so Frame 1 is never completely invisible.
 pub fn animate_enter(
     ctx: &egui::Context,
     id_name: &str,
@@ -182,12 +251,13 @@ pub fn animate_enter(
     let dur = motion_secs(duration_ms);
     let raw = (now.saturating_duration_since(started_at).as_secs_f32() / dur).clamp(0.0, 1.0);
     if raw < 1.0 {
-        ctx.request_repaint_after(Duration::from_millis(12));
+        ctx.request_repaint();
     }
-    ease_out_quint(raw)
+    let eased = ease_out_quint(raw);
+    if raw >= 1.0 { 1.0 } else { 0.08 + 0.92 * eased }
 }
 
-/// Reset a one-shot entrance tracker when a surface closes so the next open replays cleanly from `0.0`.
+/// Reset a one-shot entrance tracker when a surface closes so the next open replays cleanly from start.
 pub fn reset_enter(ctx: &egui::Context, id_name: &str) {
     let id = Id::unique(id_name);
     ctx.data_mut(|d| d.remove_temp::<EnterTrack>(id));
@@ -260,7 +330,7 @@ pub fn animate_popover_glide_x(
     });
 
     if animating {
-        ctx.request_repaint_after(Duration::from_millis(12));
+        ctx.request_repaint();
     }
     current_x
 }
@@ -307,7 +377,7 @@ pub fn tooltip_hover_alpha(ctx: &egui::Context, key_hash: u64) -> Option<f32> {
     let fade_ms = motion_secs(115.0) * 1000.0;
     let raw = ((elapsed_ms - delay_ms) / fade_ms).clamp(0.0, 1.0);
     if raw < 1.0 {
-        ctx.request_repaint_after(Duration::from_millis(12));
+        ctx.request_repaint();
     }
     Some(ease_out_quint(raw))
 }
@@ -317,7 +387,7 @@ pub fn mark_tooltip_shown(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(Id::unique(TOOLTIP_ACTIVE_FLAG_ID), true));
 }
 
-/// Reset tooltip entrance animation when a frame finishes with no hovered tooltip trigger.
+/// Reset tooltip hover intent when a frame finishes with no hovered tooltip trigger.
 pub fn reset_tooltip_if_unused(ctx: &egui::Context) {
     let was_shown = ctx.data_mut(|d| {
         let id = Id::unique(TOOLTIP_ACTIVE_FLAG_ID);
@@ -326,7 +396,6 @@ pub fn reset_tooltip_if_unused(ctx: &egui::Context) {
         v
     });
     if !was_shown {
-        reset_enter(ctx, "candy_tooltip_pill_enter");
         ctx.data_mut(|d| {
             d.insert_temp::<Option<TooltipIntentTrack>>(Id::unique(TOOLTIP_INTENT_ID), None);
         });

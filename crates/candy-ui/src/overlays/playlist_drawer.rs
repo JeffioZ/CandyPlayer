@@ -6,7 +6,7 @@
 use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect};
 use crate::components::widgets::{
     ButtonTone, menu_item_row, menu_item_row_ex, menu_separator, paint_candy_checkbox_in,
-    pill_group, secondary_button,
+    pill_group, secondary_button, truncate_text_to_width,
 };
 use crate::state::{ContextMenuKind, PlayerState, PlaylistEntry, PlaylistTab};
 use crate::theme::tokens::{
@@ -20,6 +20,24 @@ use egui::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Compute aspect-preserving center-crop UV rectangle so album covers never stretch inside
+/// either `46×46` square or `80×45` widescreen thumbnail slots.
+fn cover_crop_uv(tex_size: Vec2, slot_size: Vec2) -> Rect {
+    let tw = tex_size.x.max(1.0);
+    let th = tex_size.y.max(1.0);
+    let tex_aspect = tw / th;
+    let slot_aspect = slot_size.x.max(1.0) / slot_size.y.max(1.0);
+    if tex_aspect > slot_aspect {
+        let keep_w = (slot_aspect / tex_aspect).clamp(0.05, 1.0);
+        let pad = (1.0 - keep_w) * 0.5;
+        Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
+    } else {
+        let keep_h = (tex_aspect / slot_aspect).clamp(0.05, 1.0);
+        let pad = (1.0 - keep_h) * 0.5;
+        Rect::from_min_max(Pos2::new(0.0, pad), Pos2::new(1.0, 1.0 - pad))
+    }
+}
+
 pub fn render_playlist_drawer(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -27,16 +45,22 @@ pub fn render_playlist_drawer(
     tokens: &ThemeTokens,
     drawer_t: f32,
 ) {
-    if !state.show_playlist {
+    if !state.show_playlist || state.playlist_tab != PlaylistTab::Current {
         state.ui.playlist_loop_menu_open = false;
         state.ui.playlist_sort_menu_open = false;
         state.ui.playlist_more_menu_open = false;
     }
 
     let drawer_w = 340.0f32.min((stage_rect.width() - 32.0).max(260.0));
-    let top_y = stage_rect.top() + 48.0;
-    let bottom_y = (stage_rect.bottom() - 90.0).max(top_y + 200.0);
-    let drawer_h = bottom_y - top_y;
+    let avail_h = (stage_rect.height() - 56.0).max(160.0);
+    let preferred_top = stage_rect.top() + 48.0;
+    let preferred_h = (stage_rect.bottom() - 90.0 - preferred_top).clamp(160.0, avail_h);
+    let top_y = if preferred_top + preferred_h > stage_rect.bottom() - 12.0 {
+        (stage_rect.bottom() - 12.0 - preferred_h).max(stage_rect.top() + 8.0)
+    } else {
+        preferred_top
+    };
+    let drawer_h = preferred_h.min((stage_rect.bottom() - 8.0 - top_y).max(160.0));
     let slide_x = crate::components::motion::travel_px(18.0) * (1.0 - drawer_t);
     let drawer_pos = Pos2::new(stage_rect.right() - drawer_w - 16.0 + slide_x, top_y);
     let mut loop_btn_rect = Rect::NOTHING;
@@ -88,39 +112,51 @@ pub fn render_playlist_drawer(
                 });
         });
 
-    // Floating LoopMode / Sort / More sub-popovers anchored cleanly near drawer top-right
-    // (`pop_top` shifts down when search bar is open, 1:1 with drawer.rs:834, 952!).
-    let pop_top = if state.ui.playlist_search_open && !state.playlist.is_empty() {
+    // Floating LoopMode / Sort / More sub-popovers anchored directly to their trigger buttons
+    // and constrained cleanly inside `stage_rect`.
+    let pop_top_fallback = if state.ui.playlist_search_open && !state.playlist.is_empty() {
         top_y + 120.0
     } else {
         top_y + 82.0
     };
-    if state.show_playlist && state.ui.playlist_loop_menu_open {
-        render_loop_mode_popover(
-            state,
-            ctx,
-            Pos2::new(drawer_pos.x + drawer_w - 14.0, top_y + 44.0),
-            loop_btn_rect,
-            tokens,
-        );
+    if state.show_playlist
+        && state.playlist_tab == PlaylistTab::Current
+        && state.ui.playlist_loop_menu_open
+    {
+        let anchor = if loop_btn_rect.is_positive() {
+            Pos2::new(loop_btn_rect.right(), loop_btn_rect.bottom() + 4.0)
+        } else {
+            Pos2::new(drawer_pos.x + drawer_w - 14.0, top_y + 44.0)
+        };
+        render_loop_mode_popover(state, ctx, stage_rect, anchor, loop_btn_rect, tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_pl_loop_menu_enter");
     }
-    if state.show_playlist && state.ui.playlist_sort_menu_open {
-        render_sort_popover(
-            state,
-            ctx,
-            Pos2::new(drawer_pos.x + drawer_w - 50.0, pop_top),
-            sort_btn_rect,
-            tokens,
-        );
+    if state.show_playlist
+        && state.playlist_tab == PlaylistTab::Current
+        && state.ui.playlist_sort_menu_open
+    {
+        let anchor = if sort_btn_rect.is_positive() {
+            Pos2::new(sort_btn_rect.right(), sort_btn_rect.bottom() + 4.0)
+        } else {
+            Pos2::new(drawer_pos.x + drawer_w - 50.0, pop_top_fallback)
+        };
+        render_sort_popover(state, ctx, stage_rect, anchor, sort_btn_rect, tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_pl_sort_menu_enter");
     }
-    if state.show_playlist && state.ui.playlist_more_menu_open {
-        render_more_popover(
-            state,
-            ctx,
-            Pos2::new(drawer_pos.x + drawer_w - 14.0, pop_top),
-            more_btn_rect,
-            tokens,
-        );
+    if state.show_playlist
+        && state.playlist_tab == PlaylistTab::Current
+        && state.ui.playlist_more_menu_open
+    {
+        let anchor = if more_btn_rect.is_positive() {
+            Pos2::new(more_btn_rect.right(), more_btn_rect.bottom() + 4.0)
+        } else {
+            Pos2::new(drawer_pos.x + drawer_w - 14.0, pop_top_fallback)
+        };
+        render_more_popover(state, ctx, stage_rect, anchor, more_btn_rect, tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_pl_more_menu_enter");
     }
 }
 
@@ -183,10 +219,20 @@ fn render_drawer_header(
             }
 
             let is_queue = state.playlist_tab == PlaylistTab::Current;
+            let btn_sz = if has_chapters && w < 330.0 { 24.0 } else { 26.0 };
+            let btn_gap = if has_chapters && w < 330.0 { 1.0 } else { 2.0 };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let close_r =
-                    icon_button(ui, &mut state.icons, IconKind::Close, 26.0, 12.5, tokens, false, false);
+                ui.spacing_mut().item_spacing.x = btn_gap;
+                let close_r = icon_button(
+                    ui,
+                    &mut state.icons,
+                    IconKind::Close,
+                    btn_sz,
+                    12.5,
+                    tokens,
+                    false,
+                    false,
+                );
                 if close_r.hovered() {
                     tip = Some((close_r.rect, state.i18n.tr("pl_tip_close").to_string()));
                 }
@@ -207,7 +253,7 @@ fn render_drawer_header(
                         ui,
                         &mut state.icons,
                         loop_icon,
-                        26.0,
+                        btn_sz,
                         13.0,
                         tokens,
                         state.ui.playlist_loop_menu_open
@@ -237,8 +283,16 @@ fn render_drawer_header(
                     } else {
                         IconKind::ViewCompact
                     };
-                    let view_r =
-                        icon_button(ui, &mut state.icons, view_icon, 26.0, 13.0, tokens, thumb_on, false);
+                    let view_r = icon_button(
+                        ui,
+                        &mut state.icons,
+                        view_icon,
+                        btn_sz,
+                        13.0,
+                        tokens,
+                        thumb_on,
+                        false,
+                    );
                     if view_r.hovered() {
                         let k = if thumb_on { "pl_tip_compact" } else { "pl_tip_thumbs" };
                         tip = Some((view_r.rect, state.i18n.tr(k).to_string()));
@@ -253,7 +307,7 @@ fn render_drawer_header(
                             ui,
                             &mut state.icons,
                             IconKind::Search,
-                            26.0,
+                            btn_sz,
                             13.0,
                             tokens,
                             state.ui.playlist_search_open,
@@ -264,7 +318,11 @@ fn render_drawer_header(
                         }
                         if sr.clicked() {
                             state.ui.playlist_search_open = !state.ui.playlist_search_open;
-                            if !state.ui.playlist_search_open {
+                            if state.ui.playlist_search_open {
+                                ctx.data_mut(|d| {
+                                    d.insert_temp(Id::unique("candy_pl_search_autofocus"), true);
+                                });
+                            } else {
                                 state.playlist_filter.clear();
                             }
                         }
@@ -309,6 +367,17 @@ fn render_drawer_search_bar(state: &mut PlayerState, ui: &mut egui::Ui, tokens: 
                         .hint_text(&placeholder)
                         .desired_width((inner_w - 46.0).max(40.0)),
                 );
+                let need_focus = ui.ctx().data_mut(|d| {
+                    let id = Id::unique("candy_pl_search_autofocus");
+                    let v = d.get_temp::<bool>(id).unwrap_or(false);
+                    if v {
+                        d.insert_temp(id, false);
+                    }
+                    v
+                });
+                if need_focus {
+                    te.request_focus();
+                }
                 if (te.has_focus() || te.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     if !state.playlist_filter.is_empty() {
                         state.playlist_filter.clear();
@@ -317,7 +386,7 @@ fn render_drawer_search_bar(state: &mut PlayerState, ui: &mut egui::Ui, tokens: 
                         te.surrender_focus();
                     }
                 }
-                // Always visible Close button: clears query if non-empty, else collapses search bar 
+                // Always visible Close button: clears query if non-empty, else collapses search bar
                 if icon_button(ui, &mut state.icons, IconKind::Close, 20.0, 10.0, tokens, false, false)
                     .clicked()
                 {
@@ -358,10 +427,10 @@ fn render_drawer_toolbar(
             state.i18n.tr_fmt("pl_remove_n_fmt", &[("n", &n_s)])
         };
         ui.allocate_ui_with_layout(
-            Vec2::new(w, 28.0),
+            Vec2::new(w, 30.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 3.0;
                 if secondary_button(ui, &sel_lbl, ButtonTone::Normal, false, tokens).clicked() {
                     if all_sel {
                         state.ui.playlist_selected.clear();
@@ -398,7 +467,7 @@ fn render_drawer_toolbar(
                     state.move_selected_playlist_items(1);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = 3.0;
                     if secondary_button(ui, &done_lbl, ButtonTone::Normal, false, tokens).clicked() {
                         state.ui.playlist_select_mode = false;
                         state.ui.playlist_selected.clear();
@@ -495,10 +564,13 @@ fn render_drawer_toolbar(
                     state.ui.playlist_loop_menu_open = false;
                 }
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(&count_lbl)
-                        .size(FONT_XS)
-                        .color(tokens.fg_muted),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&count_lbl)
+                            .size(FONT_XS)
+                            .color(tokens.fg_muted),
+                    )
+                    .truncate(),
                 );
             });
         },
@@ -582,7 +654,7 @@ fn render_current_queue(
                     let (orig_idx, entry) = &filtered[row_i];
                     let is_active = state.current_index == Some(*orig_idx);
                     let is_checked = state.ui.playlist_selected.contains(orig_idx);
-                    let w = ui.available_width();
+                    let w = (ui.available_width() - 6.0).max(120.0);
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
 
                     let bg = if is_active {
@@ -626,151 +698,184 @@ fn render_current_queue(
                         );
                         ui.painter()
                             .rect_filled(thumb_rect, CornerRadius::same(7), tokens.l0_stage);
+                        if is_active && entry.is_audio && let Some(cov) = &state.cover_tex {
+                            let uv = cover_crop_uv(cov.resolution_vec2(), thumb_rect.size());
+                            ui.painter().add(
+                                egui::epaint::RectShape::filled(
+                                    thumb_rect,
+                                    CornerRadius::same(7),
+                                    Color32::WHITE,
+                                )
+                                .with_texture(cov.id(), uv),
+                            );
+                        } else {
+                            paint_icon_in_rect(
+                                ui,
+                                &mut state.icons,
+                                if entry.is_audio {
+                                    IconKind::LyricsNote
+                                } else {
+                                    IconKind::TabPlayCircle
+                                },
+                                thumb_rect,
+                                18.0,
+                                if is_active {
+                                    tokens.accent_primary
+                                } else {
+                                    tokens.fg_muted
+                                },
+                            );
+                        }
+                        // Paint 1px rounded border AFTER cover art so corners stay crisp & intact.
                         ui.painter().rect_stroke(
                             thumb_rect,
                             CornerRadius::same(7),
-                        Stroke::new(1.0, tokens.border_subtle),
-                        StrokeKind::Inside,
-                    );
-                    if is_active && entry.is_audio && let Some(cov) = &state.cover_tex {
-                        ui.painter().image(
-                            cov.id(),
-                            thumb_rect,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
+                            Stroke::new(1.0, tokens.border_subtle),
+                            StrokeKind::Inside,
                         );
-                    } else {
-                        paint_icon_in_rect(
+                        // Subtle bottom-right short badge pill (`#090B0FD9`), strictly clipped inside thumb_rect
+                        if !entry.badge.is_empty() {
+                            let short_badge = entry
+                                .badge
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or(&entry.badge);
+                            let g = ui.painter().layout_no_wrap(
+                                short_badge.to_owned(),
+                                FontId::monospace(9.0),
+                                tokens.fg_secondary,
+                            );
+                            let pill_w = (g.size().x + 8.0)
+                                .clamp(22.0, (thumb_rect.width() - 6.0).max(22.0));
+                            let bg_pill = Rect::from_min_max(
+                                Pos2::new(
+                                    thumb_rect.right() - 3.0 - pill_w,
+                                    thumb_rect.bottom() - 15.0,
+                                ),
+                                Pos2::new(thumb_rect.right() - 3.0, thumb_rect.bottom() - 3.0),
+                            );
+                            ui.painter().rect_filled(
+                                bg_pill,
+                                CornerRadius::same(3),
+                                Color32::from_rgba_unmultiplied(9, 11, 15, 217),
+                            );
+                            ui.painter().with_clip_rect(bg_pill).text(
+                                bg_pill.center(),
+                                Align2::CENTER_CENTER,
+                                short_badge,
+                                FontId::monospace(9.0),
+                                tokens.fg_secondary,
+                            );
+                        }
+                        let tx = thumb_rect.right() + 8.0;
+                        let text_w = (rect.right() - 6.0 - tx).max(32.0);
+                        let clip = Rect::from_min_max(
+                            Pos2::new(tx, rect.top()),
+                            Pos2::new(tx + text_w, rect.bottom()),
+                        );
+                        let title_txt = truncate_text_to_width(
                             ui,
-                            &mut state.icons,
-                            if entry.is_audio {
-                                IconKind::LyricsNote
+                            &entry.title,
+                            FontId::proportional(FONT_SM),
+                            text_w,
+                        );
+                        let title_y = if entry.subtitle.is_empty() {
+                            rect.center().y
+                        } else {
+                            rect.top() + 18.0
+                        };
+                        ui.painter().with_clip_rect(clip).text(
+                            Pos2::new(tx, title_y),
+                            Align2::LEFT_CENTER,
+                            title_txt,
+                            FontId::proportional(FONT_SM),
+                            if is_active {
+                                tokens.accent_primary_hover
                             } else {
-                                IconKind::TabPlayCircle
+                                tokens.fg_primary
                             },
-                            thumb_rect,
-                            18.0,
+                        );
+                        if !entry.subtitle.is_empty() {
+                            let sub_txt = truncate_text_to_width(
+                                ui,
+                                &entry.subtitle,
+                                FontId::proportional(FONT_XS),
+                                text_w,
+                            );
+                            ui.painter().with_clip_rect(clip).text(
+                                Pos2::new(tx, rect.bottom() - 15.0),
+                                Align2::LEFT_CENTER,
+                                sub_txt,
+                                FontId::proportional(FONT_XS),
+                                tokens.fg_muted,
+                            );
+                        }
+                    } else {
+                        // Compact Row (`38px`): `22px` mono index + `12px` title + right badge
+                        ui.painter().text(
+                            Pos2::new(x + 10.0, rect.center().y),
+                            Align2::CENTER_CENTER,
+                            format!("{:02}", orig_idx + 1),
+                            FontId::monospace(FONT_XS),
                             if is_active {
                                 tokens.accent_primary
                             } else {
                                 tokens.fg_muted
                             },
                         );
-                    }
-                    // Subtle bottom-right short badge pill (`#090B0FD9`), strictly clipped inside thumb_rect
-                    if !entry.badge.is_empty() {
+                        let tx = x + 28.0;
                         let short_badge = entry
                             .badge
                             .split_whitespace()
                             .next()
                             .unwrap_or(&entry.badge);
-                        let g = ui.painter().layout_no_wrap(
-                            short_badge.to_owned(),
-                            FontId::monospace(9.0),
-                            tokens.fg_secondary,
-                        );
-                        let pill_w = (g.size().x + 8.0).clamp(22.0, (thumb_rect.width() - 6.0).max(22.0));
-                        let bg_pill = Rect::from_min_max(
-                            Pos2::new(thumb_rect.right() - 3.0 - pill_w, thumb_rect.bottom() - 15.0),
-                            Pos2::new(thumb_rect.right() - 3.0, thumb_rect.bottom() - 3.0),
-                        );
-                        ui.painter().rect_filled(
-                            bg_pill,
-                            CornerRadius::same(3),
-                            Color32::from_rgba_unmultiplied(9, 11, 15, 217),
-                        );
-                        ui.painter().with_clip_rect(bg_pill).text(
-                            bg_pill.center(),
-                            Align2::CENTER_CENTER,
-                            short_badge,
-                            FontId::monospace(9.0),
-                            tokens.fg_secondary,
-                        );
-                    }
-                    let tx = thumb_rect.right() + 8.0;
-                    let clip = Rect::from_min_max(
-                        Pos2::new(tx, rect.top()),
-                        Pos2::new(rect.right() - 6.0, rect.bottom()),
-                    );
-                    ui.painter().with_clip_rect(clip).text(
-                        Pos2::new(tx, rect.top() + 18.0),
-                        Align2::LEFT_CENTER,
-                        &entry.title,
-                        FontId::proportional(FONT_SM),
-                        if is_active {
-                            tokens.accent_primary_hover
+                        let badge_w = if short_badge.is_empty() {
+                            0.0
                         } else {
-                            tokens.fg_primary
-                        },
-                    );
-                    if !entry.subtitle.is_empty() {
+                            let g = ui.painter().layout_no_wrap(
+                                short_badge.to_owned(),
+                                FontId::monospace(FONT_XS),
+                                tokens.fg_muted,
+                            );
+                            (g.size().x + 12.0).min(88.0)
+                        };
+                        let right_lim = (rect.right() - 10.0 - badge_w).max(tx + 24.0);
+                        let text_w = (right_lim - tx).max(24.0);
+                        let clip = Rect::from_min_max(
+                            Pos2::new(tx, rect.top()),
+                            Pos2::new(right_lim, rect.bottom()),
+                        );
+                        let title_txt = truncate_text_to_width(
+                            ui,
+                            &entry.title,
+                            FontId::proportional(FONT_SM),
+                            text_w,
+                        );
                         ui.painter().with_clip_rect(clip).text(
-                            Pos2::new(tx, rect.bottom() - 15.0),
+                            Pos2::new(tx, rect.center().y),
                             Align2::LEFT_CENTER,
-                            &entry.subtitle,
-                            FontId::proportional(FONT_XS),
-                            tokens.fg_muted,
+                            title_txt,
+                            FontId::proportional(FONT_SM),
+                            if is_active {
+                                tokens.accent_primary_hover
+                            } else {
+                                tokens.fg_primary
+                            },
                         );
+                        if !short_badge.is_empty() {
+                            let badge_clip = Rect::from_min_max(
+                                Pos2::new(right_lim, rect.top()),
+                                Pos2::new(rect.right() - 8.0, rect.bottom()),
+                            );
+                            ui.painter().with_clip_rect(badge_clip).text(
+                                Pos2::new(rect.right() - 10.0, rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                short_badge,
+                                FontId::monospace(FONT_XS),
+                                tokens.fg_muted,
+                            );
+                        }
                     }
-                } else {
-                    // Compact Row (`38px`): `22px` mono index + `12px` title + right badge
-                    ui.painter().text(
-                        Pos2::new(x + 10.0, rect.center().y),
-                        Align2::CENTER_CENTER,
-                        format!("{:02}", orig_idx + 1),
-                        FontId::monospace(FONT_XS),
-                        if is_active {
-                            tokens.accent_primary
-                        } else {
-                            tokens.fg_muted
-                        },
-                    );
-                    let tx = x + 28.0;
-                    let short_badge = entry
-                        .badge
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or(&entry.badge);
-                    let badge_w = if short_badge.is_empty() {
-                        0.0
-                    } else {
-                        let g = ui.painter().layout_no_wrap(
-                            short_badge.to_owned(),
-                            FontId::monospace(FONT_XS),
-                            tokens.fg_muted,
-                        );
-                        (g.size().x + 12.0).min(88.0)
-                    };
-                    let right_lim = rect.right() - 10.0 - badge_w;
-                    let clip = Rect::from_min_max(
-                        Pos2::new(tx, rect.top()),
-                        Pos2::new(right_lim.max(tx + 20.0), rect.bottom()),
-                    );
-                    ui.painter().with_clip_rect(clip).text(
-                        Pos2::new(tx, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        &entry.title,
-                        FontId::proportional(FONT_SM),
-                        if is_active {
-                            tokens.accent_primary_hover
-                        } else {
-                            tokens.fg_primary
-                        },
-                    );
-                    if !short_badge.is_empty() {
-                        let badge_clip = Rect::from_min_max(
-                            Pos2::new(right_lim.max(tx + 20.0), rect.top()),
-                            Pos2::new(rect.right() - 8.0, rect.bottom()),
-                        );
-                        ui.painter().with_clip_rect(badge_clip).text(
-                            Pos2::new(rect.right() - 10.0, rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            short_badge,
-                            FontId::monospace(FONT_XS),
-                            tokens.fg_muted,
-                        );
-                    }
-                }
 
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -823,12 +928,14 @@ fn render_playlist_empty_state(
         .id_salt("candy_playlist_empty_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
             let avail_h = ui.available_height();
-            let top_pad = ((avail_h - 268.0) * 0.42).max(16.0);
+            let top_pad = ((avail_h - 246.0) * 0.40).max(16.0);
             ui.add_space(top_pad);
 
             ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
                 ui.painter()
                     .rect_filled(icon_box, CornerRadius::same(16), tokens.pill_track);
@@ -951,21 +1058,22 @@ fn render_playlist_empty_state(
             );
 
             ui.add_space(10.0);
-            // `pill_track` source card (`p: 4, r: 11`) with `h: 32px` source rows + bare `10.5px` muted hint
+            // `pill_track` source card (`p: 4, r: 11`) with `1px` outer inset so stroke never clips
             Frame::new()
                 .fill(tokens.pill_track)
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
                 .corner_radius(CornerRadius::same(11))
                 .inner_margin(Margin::same(4))
+                .outer_margin(Margin::symmetric(1, 0))
                 .show(ui, |ui| {
-                    ui.set_width((w - 8.0).max(60.0));
+                    ui.set_width((w - 10.0).max(60.0));
                     ui.spacing_mut().item_spacing.y = 2.0;
                     if empty_source_row(
                         ui,
                         &mut state.icons,
                         IconKind::TabLink,
                         &open_url_lbl,
-                        "Ctrl+U",
+                        crate::theme::tokens::platform_chord("Ctrl+U", "Cmd+U"),
                         tokens,
                     )
                     .clicked()
@@ -1023,7 +1131,7 @@ fn empty_source_row(
         FontId::monospace(10.5),
         tokens.fg_muted,
     );
-    let right_lim = rect.right() - 10.0 - hint_g.size().x - 8.0;
+    let right_lim = (rect.right() - 10.0 - hint_g.size().x - 8.0).max(rect.left() + 48.0);
     ui.painter().text(
         Pos2::new(rect.right() - 10.0, rect.center().y),
         Align2::RIGHT_CENTER,
@@ -1033,12 +1141,18 @@ fn empty_source_row(
     );
     let clip = Rect::from_min_max(
         Pos2::new(rect.left() + 32.0, rect.top()),
-        Pos2::new(right_lim.max(rect.left() + 48.0), rect.bottom()),
+        Pos2::new(right_lim, rect.bottom()),
+    );
+    let lbl_txt = truncate_text_to_width(
+        ui,
+        label,
+        FontId::proportional(FONT_SM),
+        (right_lim - (rect.left() + 32.0)).max(24.0),
     );
     ui.painter().with_clip_rect(clip).text(
         Pos2::new(rect.left() + 32.0, rect.center().y),
         Align2::LEFT_CENTER,
-        label,
+        lbl_txt,
         FontId::proportional(FONT_SM),
         if resp.hovered() {
             tokens.fg_primary
@@ -1063,7 +1177,7 @@ fn render_chapters_tab(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             ui.spacing_mut().item_spacing.y = 2.0;
             for (idx, ch) in chapters.iter().enumerate() {
                 let active = active_idx == Some(idx);
-                let w = ui.available_width();
+                let w = (ui.available_width() - 6.0).max(120.0);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
                 if active {
                     ui.painter()
@@ -1082,6 +1196,11 @@ fn render_chapters_tab(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
                         .rect_filled(rect, CornerRadius::same(8), tokens.control_fill);
                 }
                 let tc = format_timecode(ch.start_sec, false);
+                let tc_w = ui
+                    .painter()
+                    .layout_no_wrap(tc.clone(), FontId::monospace(FONT_XS), tokens.fg_muted)
+                    .size()
+                    .x;
                 ui.painter().text(
                     Pos2::new(rect.right() - 10.0, rect.center().y),
                     Align2::RIGHT_CENTER,
@@ -1093,14 +1212,21 @@ fn render_chapters_tab(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
                         tokens.fg_muted
                     },
                 );
+                let right_lim = (rect.right() - 18.0 - tc_w).max(rect.left() + 40.0);
                 let clip = Rect::from_min_max(
                     Pos2::new(rect.left() + 10.0, rect.top()),
-                    Pos2::new(rect.right() - 64.0, rect.bottom()),
+                    Pos2::new(right_lim, rect.bottom()),
+                );
+                let title_txt = truncate_text_to_width(
+                    ui,
+                    &ch.title,
+                    FontId::proportional(FONT_SM),
+                    (right_lim - (rect.left() + 10.0)).max(24.0),
                 );
                 ui.painter().with_clip_rect(clip).text(
                     Pos2::new(rect.left() + 10.0, rect.center().y),
                     Align2::LEFT_CENTER,
-                    &ch.title,
+                    title_txt,
                     FontId::proportional(FONT_SM),
                     if active {
                         tokens.accent_primary_hover
@@ -1184,7 +1310,7 @@ fn render_recent_tab(
                     ui.add_space(2.0);
                 }
 
-                let w = ui.available_width();
+                let w = (ui.available_width() - 6.0).max(120.0);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
                 if resp.is_pointer_button_down_on() {
                     ui.painter()
@@ -1197,6 +1323,11 @@ fn render_recent_tab(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let tc = format_timecode(item.duration_sec * f64::from(item.progress_ratio), false);
+                let tc_w = ui
+                    .painter()
+                    .layout_no_wrap(tc.clone(), FontId::monospace(FONT_XS), tokens.fg_muted)
+                    .size()
+                    .x;
                 ui.painter().text(
                     Pos2::new(rect.right() - 10.0, rect.center().y),
                     Align2::RIGHT_CENTER,
@@ -1204,14 +1335,21 @@ fn render_recent_tab(
                     FontId::monospace(FONT_XS),
                     tokens.fg_muted,
                 );
+                let right_lim = (rect.right() - 18.0 - tc_w).max(rect.left() + 40.0);
                 let clip = Rect::from_min_max(
                     Pos2::new(rect.left() + 10.0, rect.top()),
-                    Pos2::new(rect.right() - 62.0, rect.bottom()),
+                    Pos2::new(right_lim, rect.bottom()),
+                );
+                let title_txt = truncate_text_to_width(
+                    ui,
+                    &item.title,
+                    FontId::proportional(FONT_SM),
+                    (right_lim - (rect.left() + 10.0)).max(24.0),
                 );
                 ui.painter().with_clip_rect(clip).text(
                     Pos2::new(rect.left() + 10.0, rect.center().y),
                     Align2::LEFT_CENTER,
-                    &item.title,
+                    title_txt,
                     FontId::proportional(FONT_SM),
                     if resp.hovered() {
                         tokens.fg_primary
@@ -1241,11 +1379,13 @@ fn render_recent_tab(
 fn render_loop_mode_popover(
     state: &mut PlayerState,
     ctx: &egui::Context,
+    stage_rect: Rect,
     anchor_right_top: Pos2,
     trigger_rect: Rect,
     tokens: &ThemeTokens,
 ) {
-    // order & leading icons: Sequential -> LoopPlaylist -> LoopSingle -> Shuffle -> PauseAfterCurrent
+    let t = crate::components::motion::animate_enter(ctx, "candy_pl_loop_menu_enter", 1, 130.0);
+    let drop_y = -crate::components::motion::travel_px(4.0) * (1.0 - t);
     let modes: [(LoopMode, IconKind, String); 5] = [
         (
             LoopMode::Sequential,
@@ -1275,12 +1415,14 @@ fn render_loop_mode_popover(
     ];
     let mut close = false;
     let resp = Area::new(Id::unique("candy_pl_loop_menu"))
-        .fixed_pos(anchor_right_top)
+        .fixed_pos(Pos2::new(anchor_right_top.x, anchor_right_top.y + drop_y))
         .pivot(Align2::RIGHT_TOP)
+        .constrain_to(stage_rect.shrink(6.0))
         .order(Order::Tooltip)
         .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             Frame::new()
                 .fill(tokens.l3_modal)
                 .stroke(Stroke::new(1.0, tokens.border_modal))
@@ -1293,12 +1435,12 @@ fn render_loop_mode_popover(
                     color: Color32::from_black_alpha(140),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(188.0);
+                    ui.set_width(196.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (mode, icon, label) in &modes {
                         let active = state.loop_mode == *mode;
                         let (r, row_resp) =
-                            ui.allocate_exact_size(Vec2::new(188.0, 30.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(196.0, 30.0), Sense::click());
                         if active {
                             ui.painter()
                                 .rect_filled(r, CornerRadius::same(7), tokens.selected_row_bg);
@@ -1325,10 +1467,17 @@ fn render_loop_mode_popover(
                                 tokens.fg_icon
                             },
                         );
+                        let lbl_w = (r.right() - 28.0 - (r.left() + 30.0)).max(40.0);
+                        let lbl_txt = truncate_text_to_width(
+                            ui,
+                            label,
+                            FontId::proportional(FONT_SM),
+                            lbl_w,
+                        );
                         ui.painter().text(
                             Pos2::new(r.left() + 30.0, r.center().y),
                             Align2::LEFT_CENTER,
-                            label,
+                            lbl_txt,
                             FontId::proportional(FONT_SM),
                             if active {
                                 tokens.accent_primary_hover
@@ -1368,16 +1517,22 @@ fn render_loop_mode_popover(
             .is_some_and(|p| !resp.response.rect.contains(p) && !trigger_rect.contains(p));
     if close || outside_click {
         state.ui.playlist_loop_menu_open = false;
+        if outside_click {
+            state.ui.suppress_next_stage_click = true;
+        }
     }
 }
 
 fn render_sort_popover(
     state: &mut PlayerState,
     ctx: &egui::Context,
+    stage_rect: Rect,
     anchor_right_top: Pos2,
     trigger_rect: Rect,
     tokens: &ThemeTokens,
 ) {
+    let t = crate::components::motion::animate_enter(ctx, "candy_pl_sort_menu_enter", 1, 130.0);
+    let drop_y = -crate::components::motion::travel_px(4.0) * (1.0 - t);
     let sort_hdr = state.i18n.tr("pl_sort_by").to_string();
     let watch_hdr = state.i18n.tr("pl_watch_state").to_string();
     let sort_modes = [
@@ -1393,12 +1548,14 @@ fn render_sort_popover(
     ];
     let mut close = false;
     let resp = Area::new(Id::unique("candy_pl_sort_menu"))
-        .fixed_pos(anchor_right_top)
+        .fixed_pos(Pos2::new(anchor_right_top.x, anchor_right_top.y + drop_y))
         .pivot(Align2::RIGHT_TOP)
+        .constrain_to(stage_rect.shrink(6.0))
         .order(Order::Tooltip)
         .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             Frame::new()
                 .fill(tokens.l3_modal)
                 .stroke(Stroke::new(1.0, tokens.border_modal))
@@ -1411,7 +1568,7 @@ fn render_sort_popover(
                     color: Color32::from_black_alpha(140),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(176.0);
+                    ui.set_width(184.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
 
                     ui.label(
@@ -1423,7 +1580,7 @@ fn render_sort_popover(
                     for (idx, label) in sort_modes.iter().enumerate() {
                         let active = state.ui.playlist_sort_mode == idx;
                         let (r, row_resp) =
-                            ui.allocate_exact_size(Vec2::new(176.0, 28.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(184.0, 28.0), Sense::click());
                         if active {
                             ui.painter()
                                 .rect_filled(r, CornerRadius::same(7), tokens.selected_row_bg);
@@ -1434,10 +1591,16 @@ fn render_sort_popover(
                             ui.painter()
                                 .rect_filled(r, CornerRadius::same(7), tokens.control_hover);
                         }
+                        let lbl_txt = truncate_text_to_width(
+                            ui,
+                            label,
+                            FontId::proportional(FONT_SM),
+                            (r.width() - 38.0).max(40.0),
+                        );
                         ui.painter().text(
                             Pos2::new(r.left() + 10.0, r.center().y),
                             Align2::LEFT_CENTER,
-                            label,
+                            lbl_txt,
                             FontId::proportional(FONT_SM),
                             if active {
                                 tokens.accent_primary_hover
@@ -1480,7 +1643,7 @@ fn render_sort_popover(
                     for (idx, label) in watch_modes.iter().enumerate() {
                         let active = state.ui.playlist_watch_filter == idx;
                         let (r, row_resp) =
-                            ui.allocate_exact_size(Vec2::new(176.0, 28.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(184.0, 28.0), Sense::click());
                         if active {
                             ui.painter()
                                 .rect_filled(r, CornerRadius::same(7), tokens.selected_row_bg);
@@ -1491,10 +1654,16 @@ fn render_sort_popover(
                             ui.painter()
                                 .rect_filled(r, CornerRadius::same(7), tokens.control_hover);
                         }
+                        let lbl_txt = truncate_text_to_width(
+                            ui,
+                            label,
+                            FontId::proportional(FONT_SM),
+                            (r.width() - 38.0).max(40.0),
+                        );
                         ui.painter().text(
                             Pos2::new(r.left() + 10.0, r.center().y),
                             Align2::LEFT_CENTER,
-                            label,
+                            lbl_txt,
                             FontId::proportional(FONT_SM),
                             if active {
                                 tokens.accent_primary_hover
@@ -1532,22 +1701,31 @@ fn render_sort_popover(
             .is_some_and(|p| !resp.response.rect.contains(p) && !trigger_rect.contains(p));
     if close || outside_click {
         state.ui.playlist_sort_menu_open = false;
+        if outside_click {
+            state.ui.suppress_next_stage_click = true;
+        }
     }
 }
 
 fn render_more_popover(
     state: &mut PlayerState,
     ctx: &egui::Context,
+    stage_rect: Rect,
     anchor_right_top: Pos2,
     trigger_rect: Rect,
     tokens: &ThemeTokens,
 ) {
+    let t = crate::components::motion::animate_enter(ctx, "candy_pl_more_menu_enter", 1, 130.0);
+    let drop_y = -crate::components::motion::travel_px(4.0) * (1.0 - t);
     let confirm_active = state
         .ui
         .playlist_clear_confirm_until
-        .is_some_and(|t| Instant::now() < t);
-    if confirm_active {
-        ctx.request_repaint_after(Duration::from_millis(250));
+        .is_some_and(|until| Instant::now() < until);
+    if let Some(until) = state.ui.playlist_clear_confirm_until
+        && confirm_active
+    {
+        let wait = until.saturating_duration_since(Instant::now());
+        ctx.request_repaint_after(wait.max(Duration::from_millis(50)));
     }
     let add_files_lbl = state.i18n.tr("playlist_add_files").to_string();
     let add_folder_lbl = state.i18n.tr("playlist_add_folder").to_string();
@@ -1563,12 +1741,14 @@ fn render_more_popover(
 
     let mut close = false;
     let resp = Area::new(Id::unique("candy_pl_more_menu"))
-        .fixed_pos(anchor_right_top)
+        .fixed_pos(Pos2::new(anchor_right_top.x, anchor_right_top.y + drop_y))
         .pivot(Align2::RIGHT_TOP)
+        .constrain_to(stage_rect.shrink(6.0))
         .order(Order::Tooltip)
         .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             Frame::new()
                 .fill(tokens.l3_modal)
                 .stroke(Stroke::new(1.0, tokens.border_modal))
@@ -1581,7 +1761,7 @@ fn render_more_popover(
                     color: Color32::from_black_alpha(140),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(206.0);
+                    ui.set_width(236.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
                     if menu_item_row(
                         ui,
@@ -1687,5 +1867,8 @@ fn render_more_popover(
             .is_some_and(|p| !resp.response.rect.contains(p) && !trigger_rect.contains(p));
     if close || outside_click {
         state.ui.playlist_more_menu_open = false;
+        if outside_click {
+            state.ui.suppress_next_stage_click = true;
+        }
     }
 }

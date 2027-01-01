@@ -54,6 +54,7 @@ unsafe extern "C" {
     fn candy_macos_metal_destroy(bridge: *mut c_void);
     fn candy_macos_metal_device_name(bridge: *mut c_void, buf: *mut c_char, buf_len: usize);
     fn candy_macos_metal_resize(bridge: *mut c_void, width: u32, height: u32, scale: f32);
+    fn candy_macos_metal_set_transparent(bridge: *mut c_void, enabled: c_int);
     fn candy_macos_metal_set_edr(bridge: *mut c_void, enabled: c_int);
     fn candy_macos_metal_get_gl_proc(bridge: *mut c_void, name: *const c_char) -> *mut c_void;
     fn candy_macos_metal_make_gl_current(bridge: *mut c_void) -> c_int;
@@ -341,6 +342,14 @@ impl UiRenderer for MacosMetalRenderer {
 
     fn make_mpv_gl_context_current(&self) -> bool {
         MacosMetalRenderer::make_gl_context_current(self)
+    }
+
+    fn set_mini_transparent(&mut self, enabled: bool) {
+        if !self.bridge.is_null() {
+            unsafe {
+                candy_macos_metal_set_transparent(self.bridge, i32::from(enabled));
+            }
+        }
     }
 
     fn prepare_video_pass(

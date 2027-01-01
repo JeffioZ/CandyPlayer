@@ -139,8 +139,8 @@ impl IconKind {
             Self::WarningTriangle => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2L2.4 16.5h15.2L10 3.2z"/><line x1="10" y1="8.2" x2="10" y2="11.8"/><circle cx="10" cy="14.3" r="0.8" fill="currentColor" stroke="none"/></svg>"#,
             Self::FastForward => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M2 3.5l5.5 4.5L2 12.5v-9zm6.5 0L14 8l-5.5 4.5v-9z"/></svg>"#,
             Self::DolbyDoubleD => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 20" fill="currentColor"><path d="M2 2h6.8c4.6 0 7.2 3.1 7.2 8s-2.6 8-7.2 8H2V2zm3.2 3v10h3.4c2.6 0 4.1-1.9 4.1-5s-1.5-5-4.1-5H5.2z"/><path d="M30 2h-6.8c-4.6 0-7.2 3.1-7.2 8s2.6 8 7.2 8H30V2zm-3.2 3v10h-3.4c-2.6 0-4.1-1.9-4.1-5s1.5-5 4.1-5h3.4z"/></svg>"#,
-            Self::Hdr10Badge => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="2.5" width="32" height="15" rx="3.5"/><path d="M6 13V7M10 13V7M6 10h4M14 13V7h2.2a2.1 2.1 0 0 1 0 4.2H14M21 7v6M26.5 7a2.5 3 0 1 0 0 6 2.5 3 0 1 0 0-6z" stroke-linecap="round"/></svg>"#,
-            Self::DtsBadge => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="1.5" y="2.5" width="25" height="15" rx="3.5"/><path d="M6.5 13V7h2a2.5 3 0 0 1 0 6h-2M13.5 7v6M11.8 7h3.4"/></svg>"#,
+            Self::Hdr10Badge => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="2.5" width="40" height="15" rx="3.5"/><path d="M5.5 13V7M9.2 13V7M5.5 10h3.7M12.2 13V7h1.8a2.3 3 0 0 1 0 6h-1.8M18.8 13V7h2a1.7 1.7 0 0 1 0 3.4h-2M20.8 10.4L22.6 13M26.2 7v6M32 7a2.5 3 0 1 0 0 6 2.5 3 0 1 0 0-6z"/></svg>"#,
+            Self::DtsBadge => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="2.5" width="30" height="15" rx="3.5"/><path d="M6 13V7h2a2.4 3 0 0 1 0 6H6M14.2 7v6M12.1 7h4.2M24.2 8.2c-.4-.8-1.2-1.2-2.2-1.2-1.3 0-2.1.6-2.1 1.5 0 .9.7 1.3 2.1 1.5 1.5.2 2.3.7 2.3 1.6 0 1-.9 1.4-2.3 1.4-1.1 0-1.9-.4-2.4-1.1"/></svg>"#,
             Self::HiResWave => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 12v-4M7 15V5M11 17V3M15 14V6M19 12v-4"/></svg>"#,
         }
     }
@@ -148,8 +148,8 @@ impl IconKind {
     pub fn aspect_ratio(self) -> f32 {
         match self {
             Self::DolbyDoubleD => 32.0 / 20.0,
-            Self::Hdr10Badge => 34.0 / 20.0,
-            Self::DtsBadge => 28.0 / 20.0,
+            Self::Hdr10Badge => 42.0 / 20.0,
+            Self::DtsBadge => 32.0 / 20.0,
             Self::HiResWave => 24.0 / 20.0,
             _ => 1.0,
         }
@@ -406,13 +406,6 @@ pub fn window_caption_button(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
-}
-
-/// Subtle keyboard shortcut pill (`Space`, `Ctrl+U`, `Tab`, `Esc`) matching `kbd_badge`
-/// (`h = 19px`, `min_w = 19px`, `r = 4px`, `tokens.pill_track`, optical ink vertical centering).
-#[allow(dead_code)]
-pub fn kbd_badge(ui: &mut Ui, shortcut: &str, tokens: &ThemeTokens) {
-    let _ = crate::components::widgets::kbd_badge_inline(ui, shortcut, tokens);
 }
 
 /// rounded toggle switch (`38×22`, `1px border_glass` when off, `16×16` circular knob)

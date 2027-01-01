@@ -11,7 +11,8 @@ use crate::components::icons::{IconKind, icon_button, toggle_switch_ex};
 use crate::components::widgets::{
     ButtonTone, clickable_slider_bar, compute_control_popover_left, dashed_add_button, pill_group,
     pill_group_ex, pill_tabs_full, popover_card_frame, popover_divider_row, popover_divider_row_ex,
-    popover_footer_bar_i18n, secondary_button, selectable_track_row, tune_slider_row_with_reset,
+    popover_footer_bar_i18n, secondary_button, selectable_track_row, truncate_text_to_width,
+    tune_slider_row_with_reset,
 };
 use crate::state::{ActivePopover, PlayerState, PlaylistSource, SPEED_PRESETS, StageMode, VideoTuneState};
 use crate::theme::tokens::{FONT_MD, FONT_SM, FONT_XS, ThemeTokens, format_timecode};
@@ -46,8 +47,9 @@ pub fn render_control_popover(
         switched,
         is_open,
     } = motion;
+    let is_narrow = stage_rect.width() < 640.0;
     let (raw_w, offset_right): (f32, f32) = match pop {
-        ActivePopover::Speed => (312.0, 271.0),
+        ActivePopover::Speed => (312.0, if is_narrow { 104.0 } else { 271.0 }),
         ActivePopover::Video => (376.0, 229.0),
         ActivePopover::Audio => (376.0, 191.0),
         ActivePopover::Subtitle => (376.0, 151.0),
@@ -69,7 +71,21 @@ pub fn render_control_popover(
     } else {
         crate::components::motion::travel_px(6.0) * (1.0 - pop_t)
     };
-    let content_opacity = if !fresh_open && pop_t > 0.85 {
+    // Only apply sibling cross-fade if the user actually switched between sibling popovers
+    // during this open session (eliminates a subtle opacity dip on fresh open past 85%).
+    let sib_id = Id::unique("candy_popover_sibling_switched");
+    let sibling_active = ctx.data_mut(|d| {
+        if fresh_open || pop_t <= 0.005 {
+            d.insert_temp(sib_id, false);
+            false
+        } else if switched {
+            d.insert_temp(sib_id, true);
+            true
+        } else {
+            d.get_temp::<bool>(sib_id).unwrap_or(false)
+        }
+    });
+    let content_opacity = if sibling_active && pop_t > 0.85 {
         let sub_t = crate::components::motion::animate_enter(
             ctx,
             "candy_popover_sibling_fade",
@@ -115,9 +131,9 @@ pub fn render_control_popover(
         ctx.move_to_top(area_resp.response.layer_id);
     }
 
-    // Click outside popover AND outside the 800px bottom control capsule dismisses cleanly
-    // (no dead zone on left/right stage margins!).
-    let capsule_w = (stage_rect.width() - 36.0).clamp(280.0, 800.0);
+    // Click outside popover AND outside the bottom control capsule dismisses cleanly
+    // without leaking the paired release/click onto the video stage underneath.
+    let capsule_w = (stage_rect.width() - 36.0).clamp(320.0, 800.0);
     let capsule_rect = Rect::from_min_max(
         Pos2::new(stage_rect.center().x - capsule_w * 0.5, stage_rect.bottom() - 92.0),
         Pos2::new(stage_rect.center().x + capsule_w * 0.5, stage_rect.bottom()),
@@ -129,6 +145,7 @@ pub fn render_control_popover(
         && !capsule_rect.contains(ptr)
     {
         state.active_popover = None;
+        state.ui.suppress_next_stage_click = true;
     }
 }
 
@@ -650,7 +667,9 @@ fn render_audio_popover(
 
     let body_h = 224.0f32.min((stage_rect.height() - 250.0).max(120.0));
     if state.ui.audio_tab == 0 {
-        let list_h = (body_h - 40.0).max(80.0);
+        // Tab 1 renders `body_h` + `8px` gap + `34px` footer (`body_h + 42`);
+        // Tab 0 renders `list_h` + `8px` gap + `32px` add button -> `body_h + 2` matches cleanly.
+        let list_h = (body_h + 2.0).max(80.0);
         let default_active_msg = state.i18n.tr("audio_default_track_active").to_string();
         let badge_ext = state.i18n.tr("badge_external").to_string();
         let badge_emb = state.i18n.tr("badge_embedded").to_string();
@@ -877,13 +896,14 @@ fn render_subtitle_popover(
         state.ui.sub_tab = tab;
     }
 
-    let body_h = 228.0f32.min((stage_rect.height() - 250.0).max(120.0));
+    let body_h = 264.0f32.min((stage_rect.height() - 230.0).max(130.0));
     if state.ui.sub_tab == 0 {
         let tracks = state.telemetry.sub_tracks.clone();
         let active_sub = state.telemetry.active_sub_id;
         let has_secondary = tracks.len() >= 2;
-        let footer_reserve = if has_secondary { 76.0 } else { 40.0 };
-        let list_h = (body_h - footer_reserve).max(76.0);
+        // Tab 1 height = `body_h + 42`; Tab 0 = `list_h + (44 if secondary) + 40`.
+        let footer_reserve = if has_secondary { 44.0 } else { 0.0 };
+        let list_h = (body_h + 2.0 - footer_reserve).max(76.0);
         let sub_off_lbl = state.i18n.tr("sub_off").to_string();
         let badge_ext = state.i18n.tr("badge_external").to_string();
         let badge_emb = state.i18n.tr("badge_embedded").to_string();
@@ -929,12 +949,18 @@ fn render_subtitle_popover(
         if has_secondary {
             let lbl_sec = state.i18n.tr("sub_secondary").to_string();
             let opt_none = state.i18n.tr("opt_none").to_string();
-            let cur_sec_label = state
+            let raw_sec_label = state
                 .ui
                 .secondary_sub_id
                 .and_then(|sid| tracks.iter().find(|t| t.id == sid).map(|t| t.title.clone()))
                 .unwrap_or(opt_none);
             popover_divider_row(ui, &lbl_sec, true, tokens, |ui| {
+                let cur_sec_label = truncate_text_to_width(
+                    ui,
+                    &raw_sec_label,
+                    FontId::proportional(FONT_SM),
+                    150.0,
+                );
                 if secondary_button(ui, &cur_sec_label, ButtonTone::Normal, false, tokens).clicked()
                 {
                     let ids: Vec<Option<i64>> = std::iter::once(None)
@@ -970,6 +996,7 @@ fn render_subtitle_popover(
             .unwrap_or(candy_core::state::SubtitleTrackKind::SrtOrVtt);
         let caps = candy_core::subtitle::font_stack::capabilities_for_track(active_sub_kind);
         let can_style = caps.can_edit_font_and_color;
+        let can_scale = caps.can_adjust_position_scale_delay;
 
         ScrollArea::vertical()
             .id_salt("sub_tune_scroll")
@@ -981,13 +1008,15 @@ fn render_subtitle_popover(
                 ui.spacing_mut().item_spacing.y = 0.0;
 
                 if let Some(notice) = caps.notice_zh {
+                    let notice_w = (ui.available_width() - 2.0).max(120.0);
                     Frame::new()
                         .fill(tokens.accent_hdr_bg)
                         .stroke(Stroke::new(1.0, tokens.accent_hdr_border))
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::same(7))
+                        .outer_margin(Margin::symmetric(1, 0))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            ui.set_width((notice_w - 14.0).max(100.0));
                             ui.label(
                                 egui::RichText::new(notice)
                                     .size(FONT_XS)
@@ -1028,14 +1057,14 @@ fn render_subtitle_popover(
                 });
 
                 let lbl_sz = state.i18n.tr("sub_size").to_string();
-                popover_divider_row_ex(ui, &lbl_sz, !can_style, false, tokens, |ui| {
+                popover_divider_row_ex(ui, &lbl_sz, !can_scale, false, tokens, |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let sz_px = (state.sub_scale * 20.0).round() as i32;
                     ui.label(
                         egui::RichText::new(format!("{sz_px}px"))
                             .size(FONT_XS)
                             .monospace()
-                            .color(if can_style {
+                            .color(if can_scale {
                                 tokens.fg_secondary
                             } else {
                                 tokens.fg_secondary.gamma_multiply(0.42)
@@ -1049,7 +1078,7 @@ fn render_subtitle_popover(
                         32.0,
                         1.0,
                         false,
-                        !can_style,
+                        !can_scale,
                         150.0,
                         tokens,
                     ) {
@@ -1080,11 +1109,11 @@ fn render_subtitle_popover(
                         let sense = if can_style { Sense::click() } else { Sense::hover() };
                         let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), sense);
                         ui.painter()
-                            .circle_filled(r.center(), 8.0, col.gamma_multiply(alpha));
+                            .circle_filled(r.center(), 7.4, col.gamma_multiply(alpha));
                         if active {
                             ui.painter().circle_stroke(
                                 r.center(),
-                                9.5,
+                                8.8,
                                 Stroke::new(1.5, tokens.accent_primary.gamma_multiply(alpha)),
                             );
                         }
@@ -1245,11 +1274,17 @@ fn render_lyrics_popover(
 ) {
     let w = ui.available_width();
     let title = state.i18n.tr("lyrics_panel").to_string();
-    ui.label(
-        egui::RichText::new(&title)
-            .size(FONT_MD)
-            .strong()
-            .color(tokens.fg_primary),
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, 24.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.label(
+                egui::RichText::new(&title)
+                    .size(FONT_MD)
+                    .strong()
+                    .color(tokens.fg_primary),
+            );
+        },
     );
     let div_y = ui.cursor().top();
     ui.painter().line_segment(
@@ -1260,80 +1295,83 @@ fn render_lyrics_popover(
         Stroke::new(1.0, tokens.border_subtle),
     );
 
-    let lbl_bi = state.i18n.tr("lyrics_bilingual").to_string();
-    popover_divider_row(ui, &lbl_bi, false, tokens, |ui| {
-        if toggle_switch_ex(
-            ui,
-            &mut state.settings.av.show_bilingual_lyric_translation,
-            false,
-            tokens,
-        )
-        .clicked()
-        {
-            state.save_settings();
-        }
-    });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let lbl_bi = state.i18n.tr("lyrics_bilingual").to_string();
+        popover_divider_row(ui, &lbl_bi, false, tokens, |ui| {
+            if toggle_switch_ex(
+                ui,
+                &mut state.settings.av.show_bilingual_lyric_translation,
+                false,
+                tokens,
+            )
+            .clicked()
+            {
+                state.save_settings();
+            }
+        });
 
-    let lbl_off = state.i18n.tr("lyrics_offset").to_string();
-    popover_divider_row(ui, &lbl_off, false, tokens, |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if speed_step_btn(ui, "+0.5", tokens).clicked() {
-            state.ui.lyrics_offset_sec += 0.5;
-        }
-        let modified = state.ui.lyrics_offset_sec.abs() > 0.05;
-        let (vr, vresp) = ui.allocate_exact_size(
-            Vec2::new(50.0, 22.0),
-            if modified { Sense::click() } else { Sense::hover() },
-        );
-        if modified {
-            ui.painter().rect_filled(
-                vr,
-                CornerRadius::same(5),
+        let lbl_off = state.i18n.tr("lyrics_offset").to_string();
+        popover_divider_row(ui, &lbl_off, false, tokens, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if speed_step_btn(ui, "+0.5", tokens).clicked() {
+                state.ui.lyrics_offset_sec += 0.5;
+            }
+            let modified = state.ui.lyrics_offset_sec.abs() > 0.05;
+            let (vr, vresp) = ui.allocate_exact_size(
+                Vec2::new(50.0, 22.0),
+                if modified { Sense::click() } else { Sense::hover() },
+            );
+            if modified {
+                ui.painter().rect_filled(
+                    vr,
+                    CornerRadius::same(5),
+                    if vresp.hovered() {
+                        tokens.accent_hdr_border
+                    } else {
+                        tokens.accent_hdr_bg
+                    },
+                );
                 if vresp.hovered() {
-                    tokens.accent_hdr_border
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if vresp.clicked() {
+                    state.ui.lyrics_offset_sec = 0.0;
+                    let msg = state.i18n.tr("hud_lyrics_offset_reset").to_string();
+                    state.show_toast(msg);
+                }
+            }
+            ui.painter().text(
+                vr.center(),
+                Align2::CENTER_CENTER,
+                format!("{:+.1}s", state.ui.lyrics_offset_sec),
+                FontId::monospace(FONT_XS),
+                if modified {
+                    tokens.accent_hdr
                 } else {
-                    tokens.accent_hdr_bg
+                    tokens.fg_muted
                 },
             );
-            if vresp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if speed_step_btn(ui, "−0.5", tokens).clicked() {
+                state.ui.lyrics_offset_sec -= 0.5;
             }
-            if vresp.clicked() {
-                state.ui.lyrics_offset_sec = 0.0;
-                let msg = state.i18n.tr("hud_lyrics_offset_reset").to_string();
-                state.show_toast(msg);
-            }
-        }
-        ui.painter().text(
-            vr.center(),
-            Align2::CENTER_CENTER,
-            format!("{:+.1}s", state.ui.lyrics_offset_sec),
-            FontId::monospace(FONT_XS),
-            if modified {
-                tokens.accent_hdr
-            } else {
-                tokens.fg_muted
-            },
-        );
-        if speed_step_btn(ui, "−0.5", tokens).clicked() {
-            state.ui.lyrics_offset_sec -= 0.5;
-        }
-    });
+        });
 
-    let lbl_fs = state.i18n.tr("lyrics_font_size").to_string();
-    popover_divider_row(ui, &lbl_fs, true, tokens, |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(
-            egui::RichText::new(format!("{}px", state.settings.av.lyric_font_size_px))
-                .size(FONT_XS)
-                .monospace()
-                .color(tokens.fg_secondary),
-        );
-        let mut sz = f32::from(state.settings.av.lyric_font_size_px);
-        if clickable_slider_bar(ui, &mut sz, 16.0, 30.0, 1.0, false, 118.0, tokens) {
-            state.settings.av.lyric_font_size_px = sz.round() as u8;
-            state.save_settings();
-        }
+        let lbl_fs = state.i18n.tr("lyrics_font_size").to_string();
+        popover_divider_row(ui, &lbl_fs, true, tokens, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                egui::RichText::new(format!("{}px", state.settings.av.lyric_font_size_px))
+                    .size(FONT_XS)
+                    .monospace()
+                    .color(tokens.fg_secondary),
+            );
+            let mut sz = f32::from(state.settings.av.lyric_font_size_px);
+            if clickable_slider_bar(ui, &mut sz, 16.0, 30.0, 1.0, false, 118.0, tokens) {
+                state.settings.av.lyric_font_size_px = sz.round() as u8;
+                state.save_settings();
+            }
+        });
     });
 
     let add_lrc = state.i18n.tr("lyrics_add_ext").to_string();
@@ -1375,11 +1413,17 @@ fn render_tools_popover(
     let is_mini = stage_rect.width() < 640.0;
     let title = state.i18n.tr("tools_more").to_string();
 
-    ui.label(
-        egui::RichText::new(&title)
-            .size(FONT_MD)
-            .strong()
-            .color(tokens.fg_primary),
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, 24.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.label(
+                egui::RichText::new(&title)
+                    .size(FONT_MD)
+                    .strong()
+                    .color(tokens.fg_primary),
+            );
+        },
     );
     let div_y = ui.cursor().top();
     ui.painter().line_segment(
@@ -1809,6 +1853,11 @@ pub fn render_specs_card(
                     let needs_scroll = rows_natural_h > overview_max_h;
 
                     let box_inner_w = (inner_w - 24.0).max(200.0);
+                    let content_w = if needs_scroll {
+                        (box_inner_w - 8.0).max(180.0)
+                    } else {
+                        box_inner_w
+                    };
                     Frame::new()
                         .fill(tokens.pill_track)
                         .stroke(Stroke::new(1.0, tokens.border_subtle))
@@ -1820,8 +1869,8 @@ pub fn render_specs_card(
                             ui.spacing_mut().item_spacing.y = 0.0;
 
                             let mut paint_rows = |ui: &mut egui::Ui| {
-                                ui.set_min_width(box_inner_w);
-                                ui.set_max_width(box_inner_w);
+                                ui.set_min_width(content_w);
+                                ui.set_max_width(content_w);
                                 ui.spacing_mut().item_spacing.y = 0.0;
 
                                 kv_sheet_row(ui, &lbl_name, &file_lbl, false, false, tokens);
@@ -2002,7 +2051,17 @@ pub fn render_specs_card(
                                     active_source,
                                     Some(PlaylistSource::LocalFile(_))
                                 );
-                                let anchor_w = (inner_w - 132.0).max(80.0);
+                                let reveal_w = ui
+                                    .painter()
+                                    .layout_no_wrap(
+                                        reveal_lbl.clone(),
+                                        FontId::proportional(FONT_SM),
+                                        tokens.fg_secondary,
+                                    )
+                                    .size()
+                                    .x
+                                    + 26.0;
+                                let anchor_w = (inner_w - reveal_w - 8.0).max(60.0);
                                 let (ar, _) = ui.allocate_exact_size(
                                     Vec2::new(anchor_w, 24.0),
                                     Sense::hover(),
@@ -2163,9 +2222,16 @@ pub fn render_specs_card(
                                     let drop_txt = state
                                         .i18n
                                         .tr_fmt("specs_dropped_fmt", &[("n", &n_str)]);
+                                    let avail_drop = ui.available_width().max(32.0);
+                                    let drop_disp = truncate_text_to_width(
+                                        ui,
+                                        &drop_txt,
+                                        FontId::monospace(FONT_XS),
+                                        avail_drop,
+                                    );
                                     ui.add(
                                         egui::Label::new(
-                                            egui::RichText::new(drop_txt)
+                                            egui::RichText::new(drop_disp)
                                                 .size(FONT_XS)
                                                 .monospace()
                                                 .color(if state.telemetry.dropped_frames > 0 {
@@ -2181,7 +2247,7 @@ pub fn render_specs_card(
                         },
                     );
                 } else {
-                    // Details tab: stationary rounded Frame with bounded internal ScrollArea + pinned footer
+                    // Details tab: stationary rounded Frame matched to Overview height + pinned footer
                     let non_empty = |s: &str| -> String {
                         if s.trim().is_empty() {
                             "—".into()
@@ -2272,7 +2338,8 @@ pub fn render_specs_card(
                         .collect::<Vec<_>>()
                         .join("\n");
 
-                    let details_body_h = (stage_rect.height() - 220.0).clamp(110.0, 214.0);
+                    let target_h = if is_audio { 138.0 } else { 170.0 };
+                    let details_body_h = (stage_rect.height() - 220.0).clamp(110.0, target_h);
                     let box_inner_w = (inner_w - 20.0).max(200.0);
                     Frame::new()
                         .fill(tokens.pill_track)
@@ -2382,7 +2449,7 @@ pub fn render_specs_card(
         ctx.move_to_top(area_resp.response.layer_id);
     }
 
-    // Click outside Specs Card (below titlebar) dismisses cleanly!
+    // Click outside Specs Card (below titlebar) dismisses cleanly without leaking a stage click.
     if state.show_specs_card
         && ctx.input(|i| i.pointer.primary_pressed())
         && let Some(ptr) = ctx.input(|i| i.pointer.interact_pos())
@@ -2390,39 +2457,8 @@ pub fn render_specs_card(
         && ptr.y > stage_rect.top() + 48.0
     {
         state.show_specs_card = false;
+        state.ui.suppress_next_stage_click = true;
     }
-}
-
-fn truncate_text_to_width(ui: &egui::Ui, text: &str, font: FontId, max_w: f32) -> String {
-    let full = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
-    if full.size().x <= max_w {
-        return text.to_owned();
-    }
-    let ellipsis = "…";
-    let mut chars: Vec<char> = text.chars().collect();
-    let mut lo = 0usize;
-    let mut hi = chars.len();
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let mut candidate: String = chars[..mid].iter().collect();
-        candidate.push_str(ellipsis);
-        let w = ui
-            .painter()
-            .layout_no_wrap(candidate, font.clone(), Color32::WHITE)
-            .size()
-            .x;
-        if w <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    chars.truncate(lo);
-    let mut out: String = chars.into_iter().collect();
-    out.push_str(ellipsis);
-    out
 }
 
 fn kv_sheet_row(
@@ -2510,7 +2546,8 @@ fn kv_badge_row(
 ) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::hover());
-    ui.painter().text(
+    let lbl_clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + 74.0, rect.bottom()));
+    ui.painter().with_clip_rect(lbl_clip).text(
         Pos2::new(rect.left(), rect.center().y),
         Align2::LEFT_CENTER,
         label,
@@ -2523,6 +2560,7 @@ fn kv_badge_row(
             .max_rect(right_rect)
             .layout(Layout::right_to_left(Align::Center)),
         |ui| {
+            ui.set_clip_rect(right_rect);
             ui.spacing_mut().item_spacing.x = 5.0;
             add_badges(ui);
         },
@@ -2551,5 +2589,6 @@ fn tech_badge(ui: &mut egui::Ui, txt: &str, fg: Color32, tokens: &ThemeTokens) {
         StrokeKind::Inside,
     );
     ui.painter()
+        .with_clip_rect(r)
         .text(r.center(), Align2::CENTER_CENTER, txt, FontId::monospace(FONT_XS), fg);
 }

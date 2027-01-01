@@ -256,6 +256,8 @@ void candy_macos_install_open_url_handler(CandyOpenUrlCallback cb) {
 @property(nonatomic, assign) uint32_t height;
 @property(nonatomic, assign) BOOL edrEnabled;
 @property(nonatomic, assign) BOOL videoHasFrame;
+@property(nonatomic, weak) NSView *hostView;
+@property(nonatomic, assign) BOOL transparentMode;
 
 // Offscreen CGL 3.2 Core + zero-copy IOSurface (GL_RGBA16F <-> MTLPixelFormatRGBA16Float)
 @property(nonatomic, assign) CGLContextObj cglCtx;
@@ -507,6 +509,8 @@ void *candy_macos_metal_create(void *ns_view_ptr, uint32_t width, uint32_t heigh
         bridge.device = device;
         bridge.queue = queue;
         bridge.metalLayer = layer;
+        bridge.hostView = view;
+        bridge.transparentMode = NO;
         bridge.videoPipeline = videoPipeline;
         bridge.eguiPipeline = eguiPipeline;
         bridge.linearSampler = sampler;
@@ -548,6 +552,34 @@ void candy_macos_metal_resize(void *bridge_ptr, uint32_t width, uint32_t height,
         bridge.height = h;
         bridge.metalLayer.contentsScale = (scale >= 1.0f) ? scale : 2.0f;
         bridge.metalLayer.drawableSize = CGSizeMake(w, h);
+    }
+}
+
+void candy_macos_metal_set_transparent(void *bridge_ptr, int enabled) {
+    if (!bridge_ptr) return;
+    @autoreleasepool {
+        CandyMetalBridge *bridge = (__bridge CandyMetalBridge *)bridge_ptr;
+        BOOL want = enabled ? YES : NO;
+        if (bridge.transparentMode == want) return;
+        bridge.transparentMode = want;
+        bridge.metalLayer.opaque = !want;
+        NSWindow *win = bridge.hostView.window;
+        if (win) {
+            [win setOpaque:!want];
+            [win setHasShadow:!want];
+            if (want) {
+                [win setBackgroundColor:[NSColor clearColor]];
+            } else {
+                [win setBackgroundColor:[NSColor colorWithSRGBRed:10.0 / 255.0
+                                                            green:12.0 / 255.0
+                                                             blue:16.0 / 255.0
+                                                            alpha:1.0]];
+            }
+            [[win standardWindowButton:NSWindowCloseButton] setHidden:want];
+            [[win standardWindowButton:NSWindowMiniaturizeButton] setHidden:want];
+            [[win standardWindowButton:NSWindowZoomButton] setHidden:want];
+            [win invalidateShadow];
+        }
     }
 }
 

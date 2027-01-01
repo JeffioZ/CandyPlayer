@@ -139,56 +139,81 @@ pub fn decode_cover_if_changed(
     }))
 }
 
-/// Synthesize a crisp 256×256 procedural matte vinyl cover when an audio track has no embedded/sibling artwork.
+/// Synthesize a crisp 256×256 anti-aliased procedural matte vinyl cover when an audio track has no embedded/sibling artwork.
 pub fn synthesize_vinyl_fallback_cover(accent: (u8, u8, u8), secondary: (u8, u8, u8)) -> ColorImage {
     const N: usize = 256;
     let mut rgba = vec![0u8; N * N * 4];
-    let cx = N as f32 * 0.5;
-    let cy = N as f32 * 0.5;
+    let half = N as f32 * 0.5;
+    let aa = 1.5 / half; // ~1.5px smoothstep transition width
+
+    #[inline]
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+    #[inline]
+    fn lerp3(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) {
+        (
+            a.0 + (b.0 - a.0) * t,
+            a.1 + (b.1 - a.1) * t,
+            a.2 + (b.2 - a.2) * t,
+        )
+    }
+
     for y in 0..N {
         for x in 0..N {
-            let u = x as f32 / N as f32;
-            let v = y as f32 / N as f32;
-            let dx = (x as f32 - cx) / (N as f32 * 0.5);
-            let dy = (y as f32 - cy) / (N as f32 * 0.5);
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let u = px / N as f32;
+            let v = py / N as f32;
+            let dx = (px - half) / half;
+            let dy = (py - half) / half;
             let dist = dx.hypot(dy);
 
             let bg_t = (u * 0.6 + v * 0.4).clamp(0.0, 1.0);
-            let mut r = secondary.0 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
-                + accent.0 as f32 * 0.22 * (1.0 - dist.min(1.0));
-            let mut g = secondary.1 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
-                + accent.1 as f32 * 0.22 * (1.0 - dist.min(1.0));
-            let mut b = secondary.2 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
-                + accent.2 as f32 * 0.22 * (1.0 - dist.min(1.0));
+            let bg = (
+                secondary.0 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
+                    + accent.0 as f32 * 0.22 * (1.0 - dist.min(1.0)),
+                secondary.1 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
+                    + accent.1 as f32 * 0.22 * (1.0 - dist.min(1.0)),
+                secondary.2 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
+                    + accent.2 as f32 * 0.22 * (1.0 - dist.min(1.0)),
+            );
 
-            if dist < 0.78 {
-                let groove = ((dist * 54.0).sin() * 0.5 + 0.5) * 10.0;
-                let sheen = ((dx * 0.7 - dy * 0.7).abs()).powf(3.0) * 28.0;
-                r = 16.0 + groove + sheen * (accent.0 as f32 / 255.0);
-                g = 18.0 + groove + sheen * (accent.1 as f32 / 255.0);
-                b = 24.0 + groove + sheen * (accent.2 as f32 / 255.0);
-                if (dist - 0.78).abs() < 0.015 {
-                    r += accent.0 as f32 * 0.35;
-                    g += accent.1 as f32 * 0.35;
-                    b += accent.2 as f32 * 0.35;
-                }
-            }
-            if dist < 0.28 {
+            // Vinyl disc body + fine grooves + anisotropic diagonal sheen + anti-aliased accent rim
+            let disc_mask = 1.0 - smoothstep(0.78 - aa, 0.78 + aa, dist);
+            let groove = ((dist * 54.0).sin() * 0.5 + 0.5) * 10.0;
+            let sheen = ((dx * 0.7 - dy * 0.7).abs()).powf(3.0) * 28.0;
+            let rim_band = (1.0 - smoothstep(0.0, 0.016, (dist - 0.772).abs())) * disc_mask;
+            let vinyl = (
+                16.0 + groove + sheen * (accent.0 as f32 / 255.0) + accent.0 as f32 * 0.35 * rim_band,
+                18.0 + groove + sheen * (accent.1 as f32 / 255.0) + accent.1 as f32 * 0.35 * rim_band,
+                24.0 + groove + sheen * (accent.2 as f32 / 255.0) + accent.2 as f32 * 0.35 * rim_band,
+            );
+            let mut col = lerp3(bg, vinyl, disc_mask);
+
+            // Center label disc
+            let label_mask = 1.0 - smoothstep(0.28 - aa, 0.28 + aa, dist);
+            if label_mask > 0.0 {
                 let label_t = (dist / 0.28).clamp(0.0, 1.0);
-                r = accent.0 as f32 * (1.0 - 0.35 * label_t);
-                g = accent.1 as f32 * (1.0 - 0.35 * label_t);
-                b = accent.2 as f32 * (1.0 - 0.35 * label_t);
+                let label_col = (
+                    accent.0 as f32 * (1.0 - 0.35 * label_t),
+                    accent.1 as f32 * (1.0 - 0.35 * label_t),
+                    accent.2 as f32 * (1.0 - 0.35 * label_t),
+                );
+                col = lerp3(col, label_col, label_mask);
             }
-            if dist < 0.06 {
-                r = 12.0;
-                g = 14.0;
-                b = 20.0;
+
+            // Center spindle hole
+            let hole_mask = 1.0 - smoothstep(0.06 - aa, 0.06 + aa, dist);
+            if hole_mask > 0.0 {
+                col = lerp3(col, (12.0, 14.0, 20.0), hole_mask);
             }
 
             let idx = (y * N + x) * 4;
-            rgba[idx] = r.clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx] = col.0.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = col.1.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = col.2.round().clamp(0.0, 255.0) as u8;
             rgba[idx + 3] = 255;
         }
     }

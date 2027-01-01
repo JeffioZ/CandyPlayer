@@ -29,51 +29,6 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
 
     let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
 
-    // Paint continuous GPU-interpolated 68px top vertical fade scrim (`#090B0F` smooth cubic-like ease to exact 0)
-    // using a single vertex-colored `egui::epaint::Mesh` (zero staircase banding, zero overlap seams).
-    if !is_empty {
-        let scrim_total_h = 68.0;
-        let segments = 24usize;
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            Order::Middle,
-            Id::unique("candy_titlebar_scrim"),
-        ));
-        let mut mesh = egui::epaint::Mesh::default();
-        mesh.vertices.reserve((segments + 1) * 2);
-        mesh.indices.reserve(segments * 6);
-        let left = bar_rect.left();
-        let right = bar_rect.right();
-        let top = bar_rect.top();
-        for i in 0..=segments {
-            let u = (i as f32) / (segments as f32);
-            let alpha = if i == segments {
-                0
-            } else {
-                ((1.0 - u).powf(2.2) * 188.0 * hud_t)
-                    .round()
-                    .clamp(0.0, 255.0) as u8
-            };
-            let color = Color32::from_rgba_unmultiplied(0x09, 0x0B, 0x0F, alpha);
-            let y = top + u * scrim_total_h;
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: Pos2::new(left, y),
-                uv: egui::epaint::WHITE_UV,
-                color,
-            });
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: Pos2::new(right, y),
-                uv: egui::epaint::WHITE_UV,
-                color,
-            });
-            if i < segments {
-                let base = (i * 2) as u32;
-                mesh.indices
-                    .extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
-            }
-        }
-        painter.add(egui::Shape::mesh(mesh));
-    }
-
     // Reserve right-side width so long filenames always truncate cleanly before hitting right controls.
     let specs_w = if !is_empty && !is_mini_width { 174.0 } else { 0.0 };
     let mini_btn_w = if is_audio { 34.0 } else { 0.0 };
@@ -100,6 +55,59 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
             ui.set_min_size(bar_rect.size());
             ui.set_max_size(bar_rect.size());
 
+            // Paint continuous GPU-interpolated 68px top vertical fade scrim FIRST inside the titlebar
+            // Area with expanded clip rect so it sits strictly BEHIND titlebar controls AND behind
+            // Specs Card / Playlist Drawer (which call `move_to_top`). `ui.multiply_opacity(hud_t)`
+            // automatically scales its alpha in lockstep with the bar!
+            if !is_empty {
+                let scrim_total_h = 68.0;
+                let segments = 24usize;
+                let scrim_rect = Rect::from_min_max(
+                    bar_rect.min,
+                    Pos2::new(bar_rect.right(), bar_rect.top() + scrim_total_h),
+                );
+                let mut mesh = egui::epaint::Mesh::default();
+                mesh.vertices.reserve((segments + 1) * 2);
+                mesh.indices.reserve(segments * 6);
+                let left = bar_rect.left();
+                let right = bar_rect.right();
+                let top = bar_rect.top();
+                for i in 0..=segments {
+                    let u = (i as f32) / (segments as f32);
+                    let alpha = if i == segments {
+                        0
+                    } else {
+                        ((1.0 - u).powf(2.2) * 188.0).round().clamp(0.0, 255.0) as u8
+                    };
+                    let color = Color32::from_rgba_unmultiplied(0x09, 0x0B, 0x0F, alpha);
+                    let y = top + u * scrim_total_h;
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: Pos2::new(left, y),
+                        uv: egui::epaint::WHITE_UV,
+                        color,
+                    });
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: Pos2::new(right, y),
+                        uv: egui::epaint::WHITE_UV,
+                        color,
+                    });
+                    if i < segments {
+                        let base = (i * 2) as u32;
+                        mesh.indices.extend_from_slice(&[
+                            base,
+                            base + 1,
+                            base + 2,
+                            base + 1,
+                            base + 3,
+                            base + 2,
+                        ]);
+                    }
+                }
+                ui.painter()
+                    .with_clip_rect(scrim_rect)
+                    .add(egui::Shape::mesh(mesh));
+            }
+
             Frame::new()
                 .fill(Color32::TRANSPARENT)
                 .inner_margin(Margin::symmetric(14, 5))
@@ -118,10 +126,16 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 drag_rect.min,
                                 Pos2::new(drag_rect.right() - 8.0, drag_rect.bottom()),
                             );
+                            let disp_name = crate::components::widgets::truncate_text_to_width(
+                                ui,
+                                &state.filename,
+                                FontId::proportional(FONT_BASE),
+                                (clip.width() - 2.0).max(12.0),
+                            );
                             ui.painter().with_clip_rect(clip).text(
                                 Pos2::new(drag_rect.left() + 2.0, drag_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                &state.filename,
+                                &disp_name,
                                 FontId::proportional(FONT_BASE),
                                 tokens.fg_primary,
                             );
@@ -368,10 +382,16 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                     Pos2::new(pill_rect.left() + 17.0, pill_rect.top()),
                                     Pos2::new(pill_rect.right() - 6.0, pill_rect.bottom()),
                                 );
+                                let disp_spec = crate::components::widgets::truncate_text_to_width(
+                                    ui,
+                                    &label,
+                                    FontId::proportional(FONT_XS),
+                                    text_clip.width().max(12.0),
+                                );
                                 ui.painter().with_clip_rect(text_clip).text(
                                     Pos2::new(pill_rect.left() + 17.0, pill_rect.center().y),
                                     Align2::LEFT_CENTER,
-                                    &label,
+                                    &disp_spec,
                                     FontId::proportional(FONT_XS),
                                     if active || resp.hovered() {
                                         tokens.fg_primary
@@ -419,10 +439,13 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                         .corner_radius(CornerRadius::same(RADIUS_PILL))
                                         .inner_margin(Margin::symmetric(8, 3))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(format!("{chg}{}%", bat.percent))
-                                                    .font(FontId::monospace(FONT_XS))
-                                                    .color(bat_col),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("{chg}{}%", bat.percent))
+                                                        .font(FontId::monospace(FONT_XS))
+                                                        .color(bat_col),
+                                                )
+                                                .wrap_mode(egui::TextWrapMode::Extend),
                                             );
                                         });
                                 }
@@ -432,10 +455,13 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                     .corner_radius(CornerRadius::same(RADIUS_PILL))
                                     .inner_margin(Margin::symmetric(8, 3))
                                     .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(&state.ui.cached_clock_hhmm)
-                                                .font(FontId::monospace(FONT_XS))
-                                                .color(tokens.fg_secondary),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&state.ui.cached_clock_hhmm)
+                                                    .font(FontId::monospace(FONT_XS))
+                                                    .color(tokens.fg_secondary),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Extend),
                                         );
                                     });
                             }

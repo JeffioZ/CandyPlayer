@@ -277,7 +277,12 @@ impl CandyApp {
         self.state.wants_cursor_hidden()
     }
 
+    pub fn on_window_focused(&mut self, focused: bool) {
+        self.state.ui.window_focused = focused;
+    }
+
     pub fn on_cursor_entered(&mut self) {
+        self.state.ui.cursor_inside_window = true;
         self.state.stealth_hidden = false;
         if self.state.settings.general.stealth_mode {
             self.state.stealth_armed = true;
@@ -285,6 +290,7 @@ impl CandyApp {
     }
 
     pub fn on_cursor_left(&mut self) {
+        self.state.ui.cursor_inside_window = false;
         if self.state.settings.general.stealth_mode
             && self.state.stealth_armed
             && self.state.active_popover.is_none()
@@ -306,7 +312,6 @@ impl CandyApp {
         self.state.is_fullscreen
     }
 
-    #[cfg(target_family = "windows")]
     pub fn is_mini_mode(&self) -> bool {
         self.state.mini_mode
     }
@@ -351,12 +356,15 @@ impl CandyApp {
             && !self.state.stealth_hidden
     }
 
-    /// True when Mini Mode is active on a per-pixel alpha compositor (`D3D11 + DirectComposition`),
-    /// so the area outside the floating rounded capsule and docks clears crystal transparent.
+    /// True when Mini Mode is active on a per-pixel alpha compositor (`D3D11 + DirectComposition`
+    /// or `macOS Metal CAMetalLayer`), so areas outside the floating rounded capsule clear transparent.
     pub fn is_transparent_mini_mode(&self) -> bool {
         self.state.mini_mode
             && !self.state.stealth_hidden
-            && self.state.renderer_diag.kind == RendererKind::D3d11Dcomp
+            && matches!(
+                self.state.renderer_diag.kind,
+                RendererKind::D3d11Dcomp | RendererKind::MacosMetal
+            )
     }
 
     pub fn frame_clear_rgba(&self) -> [f32; 4] {
@@ -454,9 +462,15 @@ impl CandyApp {
             self.state.ingest_paths(ctx, &dropped, !append_only);
         }
 
-        let pointer_moved =
-            ctx.input(|i| i.pointer.delta().length_sq() > 0.5 || i.pointer.any_down());
-        if pointer_moved {
+        let pointer_activity = ctx.input(|i| {
+            i.pointer.delta().length_sq() > 0.5
+                || i.pointer.any_down()
+                || i.smooth_scroll_delta.length_sq() > 0.1
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
+        });
+        if pointer_activity {
             self.state.hud_last_activity = Instant::now();
         }
 
@@ -543,6 +557,12 @@ impl CandyApp {
                 self.state.show_specs_card = false;
             } else if self.state.is_fullscreen {
                 self.state.toggle_fullscreen(ctx);
+            } else if self.state.show_playlist && self.state.ui.playlist_search_open {
+                if !self.state.playlist_filter.is_empty() {
+                    self.state.playlist_filter.clear();
+                } else {
+                    self.state.ui.playlist_search_open = false;
+                }
             } else if self.state.show_playlist {
                 self.state.show_playlist = false;
             }
@@ -793,49 +813,72 @@ impl CandyApp {
     }
 
     fn draw_window_resize_borders(&self, ctx: &egui::Context, rect: Rect) {
-        if self.state.mini_mode || self.state.is_maximized || self.state.is_fullscreen {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (ctx, rect);
             return;
         }
-        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
-            return;
-        };
-        let m = 6.0;
-        let left = (pos.x - rect.left()).abs() <= m;
-        let right = (rect.right() - pos.x).abs() <= m;
-        let top = (pos.y - rect.top()).abs() <= m;
-        let bottom = (rect.bottom() - pos.y).abs() <= m;
-
-        let dir = match (left, right, top, bottom) {
-            (true, _, true, _) => Some(ResizeDirection::NorthWest),
-            (_, true, true, _) => Some(ResizeDirection::NorthEast),
-            (true, _, _, true) => Some(ResizeDirection::SouthWest),
-            (_, true, _, true) => Some(ResizeDirection::SouthEast),
-            (true, _, _, _) => Some(ResizeDirection::West),
-            (_, true, _, _) => Some(ResizeDirection::East),
-            (_, _, true, _) => Some(ResizeDirection::North),
-            (_, _, _, true) => Some(ResizeDirection::South),
-            _ => None,
-        };
-
-        if let Some(direction) = dir {
-            let icon = match direction {
-                ResizeDirection::North | ResizeDirection::South => egui::CursorIcon::ResizeVertical,
-                ResizeDirection::East | ResizeDirection::West => egui::CursorIcon::ResizeHorizontal,
-                ResizeDirection::NorthWest | ResizeDirection::SouthEast => {
-                    egui::CursorIcon::ResizeNwSe
-                }
-                ResizeDirection::NorthEast | ResizeDirection::SouthWest => {
-                    egui::CursorIcon::ResizeNeSw
-                }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if self.state.mini_mode
+                || self.state.is_maximized
+                || self.state.is_fullscreen
+                || self.any_modal_open()
+                || self.state.active_popover.is_some()
+                || self.state.ui.context_menu.is_some()
+            {
+                return;
+            }
+            let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+                return;
             };
-            ctx.set_cursor_icon(icon);
-            if ctx.input(|i| i.pointer.primary_pressed()) {
-                ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            let m = 6.0;
+            let top_m = 4.0;
+            let left = (pos.x - rect.left()).abs() <= m;
+            let right = (rect.right() - pos.x).abs() <= m;
+            let top = (pos.y - rect.top()).abs() <= top_m;
+            let bottom = (rect.bottom() - pos.y).abs() <= m;
+
+            let dir = match (left, right, top, bottom) {
+                (true, _, true, _) => Some(ResizeDirection::NorthWest),
+                (_, true, true, _) => Some(ResizeDirection::NorthEast),
+                (true, _, _, true) => Some(ResizeDirection::SouthWest),
+                (_, true, _, true) => Some(ResizeDirection::SouthEast),
+                (true, _, _, _) => Some(ResizeDirection::West),
+                (_, true, _, _) => Some(ResizeDirection::East),
+                (_, _, true, _) => Some(ResizeDirection::North),
+                (_, _, _, true) => Some(ResizeDirection::South),
+                _ => None,
+            };
+
+            if let Some(direction) = dir {
+                let icon = match direction {
+                    ResizeDirection::North | ResizeDirection::South => {
+                        egui::CursorIcon::ResizeVertical
+                    }
+                    ResizeDirection::East | ResizeDirection::West => {
+                        egui::CursorIcon::ResizeHorizontal
+                    }
+                    ResizeDirection::NorthWest | ResizeDirection::SouthEast => {
+                        egui::CursorIcon::ResizeNwSe
+                    }
+                    ResizeDirection::NorthEast | ResizeDirection::SouthWest => {
+                        egui::CursorIcon::ResizeNeSw
+                    }
+                };
+                ctx.set_cursor_icon(icon);
+                if ctx.input(|i| i.pointer.primary_pressed()) {
+                    ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+                }
             }
         }
     }
 
     fn handle_media_stage_pointer(&mut self, ctx: &egui::Context, sense: &egui::Response) {
+        let ptr_in_lyrics = self.state.ui.lyrics_panel_rect.is_some_and(|lr| {
+            ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()))
+                .is_some_and(|p| lr.contains(p))
+        });
         let left_act = if self.state.settings.playback.click_canvas_to_pause {
             candy_core::config::settings::MouseClickAction::TogglePlayPause
         } else {
@@ -845,13 +888,14 @@ impl CandyApp {
             && let Some(pos) = sense.interact_pointer_pos()
         {
             self.state.ui.context_menu = Some(crate::state::ContextMenuKind::Canvas { pos });
-        } else if sense.middle_clicked() {
+        } else if sense.middle_clicked() && !ptr_in_lyrics {
             let act = self.state.settings.playback.mouse_middle_click;
             self.execute_mouse_action(act, ctx);
-        } else if sense.double_clicked() {
+        } else if sense.double_clicked() && !ptr_in_lyrics {
             let act = self.state.settings.playback.mouse_left_double_click;
             self.execute_mouse_action(act, ctx);
         } else if left_act == candy_core::config::settings::MouseClickAction::DragWindow
+            && !ptr_in_lyrics
             && crate::components::widgets::should_start_window_drag(
                 ctx,
                 sense,
@@ -860,14 +904,19 @@ impl CandyApp {
         {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         } else if sense.clicked() {
-            if self.state.active_popover.is_some() || self.state.ui.context_menu.is_some() {
+            if self.state.ui.suppress_next_stage_click {
+                self.state.ui.suppress_next_stage_click = false;
+            } else if self.state.active_popover.is_some() || self.state.ui.context_menu.is_some() {
                 self.state.active_popover = None;
                 self.state.ui.context_menu = None;
-            } else if left_act != candy_core::config::settings::MouseClickAction::DragWindow {
+            } else if !ptr_in_lyrics
+                && left_act != candy_core::config::settings::MouseClickAction::DragWindow
+            {
                 self.execute_mouse_action(left_act, ctx);
             }
         }
         if sense.hovered()
+            && !ptr_in_lyrics
             && self.state.active_popover.is_none()
             && self.state.ui.context_menu.is_none()
             && !self.any_modal_open()
@@ -996,11 +1045,13 @@ impl CandyApp {
                 }
                 if self.state.mini_mode {
                     render_mini_bar(&mut self.state, ui, &ctx, rect);
+                    render_overlays(&mut self.state, &ctx, rect, 0.0);
                     return;
                 }
                 self.draw_window_resize_borders(&ctx, rect);
 
                 if self.state.stage_mode == StageMode::Empty {
+                    self.state.ui.lyrics_panel_rect = None;
                     let bg_sense = ui.interact(
                         rect,
                         Id::unique("candy_empty_stage_ctx"),
@@ -1021,8 +1072,12 @@ impl CandyApp {
                     ) {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     } else if bg_sense.clicked() {
-                        self.state.active_popover = None;
-                        self.state.ui.context_menu = None;
+                        if self.state.ui.suppress_next_stage_click {
+                            self.state.ui.suppress_next_stage_click = false;
+                        } else {
+                            self.state.active_popover = None;
+                            self.state.ui.context_menu = None;
+                        }
                     }
                     render_empty_stage(&mut self.state, ui, &ctx, rect);
                 } else if self.state.is_audio_stage() {
@@ -1034,18 +1089,25 @@ impl CandyApp {
                     self.handle_media_stage_pointer(&ctx, &bg_sense);
                     render_audio_stage(&mut self.state, ui, rect);
                 } else {
+                    self.state.ui.lyrics_panel_rect = None;
                     self.render_video_stage(ui, rect);
                 }
 
                 let hovering_chrome = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
                     p.y <= rect.top() + 56.0 || p.y >= rect.bottom() - 104.0
                 });
+                let vol_hover_alive = self
+                    .state
+                    .ui
+                    .volume_popover_hover_until
+                    .is_some_and(|u| Instant::now() < u);
                 let hud_idle_elapsed = self.state.hud_last_activity.elapsed().as_secs_f32();
                 let hud_pinned_open = self.state.stage_mode != StageMode::Video
                     || self.state.audio_only_mode
                     || self.state.settings.general.chrome_always_visible
                     || self.state.active_paused()
                     || hovering_chrome
+                    || vol_hover_alive
                     || self.state.show_playlist
                     || self.state.active_popover.is_some()
                     || self.state.show_specs_card
@@ -1071,7 +1133,7 @@ impl CandyApp {
                     render_control_bar(&mut self.state, &ctx, rect, hud_t);
                 }
 
-                render_overlays(&mut self.state, &ctx, rect);
+                render_overlays(&mut self.state, &ctx, rect, hud_t);
 
                 d3d11_hud_hidden = self.is_active_d3d11_video()
                     && hud_t <= 0.005
@@ -1083,6 +1145,9 @@ impl CandyApp {
                     && !self.any_modal_open();
             });
 
+        if !ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.state.ui.suppress_next_stage_click = false;
+        }
         self.state.tick_playback(&ctx, d3d11_hud_hidden);
         crate::components::motion::reset_tooltip_if_unused(&ctx);
     }

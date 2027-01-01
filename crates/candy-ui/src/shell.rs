@@ -183,6 +183,7 @@ struct ActiveRuntime {
     os_drag_in_progress: bool,
     clear_primary_button_next_frame: bool,
     last_pointer_pos: egui::Pos2,
+    last_mini_min_size: Option<bool>,
     next_repaint_at: Option<Instant>,
 }
 
@@ -214,7 +215,7 @@ impl CandyShellRunner {
         let geom = compute_safe_initial_geometry(&settings, event_loop);
         let mut base_attrs = WindowAttributes::default()
             .with_title("CandyPlayer")
-            .with_min_inner_size(LogicalSize::new(364.0, 58.0))
+            .with_min_inner_size(LogicalSize::new(480.0, 270.0))
             .with_visible(false);
 
         #[cfg(target_os = "macos")]
@@ -509,6 +510,7 @@ impl CandyShellRunner {
             os_drag_in_progress: false,
             clear_primary_button_next_frame: false,
             last_pointer_pos: egui::Pos2::ZERO,
+            last_mini_min_size: Some(false),
             next_repaint_at: None,
         });
         Ok(())
@@ -653,15 +655,16 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
                 rt.app.on_cursor_left();
                 rt.window.request_redraw();
             }
-            WindowEvent::Focused(false) => {
-                if rt.os_drag_in_progress {
+            WindowEvent::Focused(focused) => {
+                rt.app.on_window_focused(*focused);
+                if !focused && rt.os_drag_in_progress {
                     rt.os_drag_in_progress = false;
                     rt.clear_primary_button_next_frame = true;
-                    rt.window.request_redraw();
                 }
+                rt.window.request_redraw();
             }
             WindowEvent::MouseInput {
-                state: winit::event::ElementState::Released,
+                state: winit::event::ElementState::Pressed | winit::event::ElementState::Released,
                 ..
             } => {
                 rt.os_drag_in_progress = false;
@@ -813,18 +816,23 @@ fn refresh_active_monitor_context(rt: &mut ActiveRuntime) {
     }
 }
 
-fn poll_os_services_throttled(rt: &mut ActiveRuntime) {
-    let want_awake = rt.app.wants_screen_awake();
-    if want_awake != rt.last_screen_awake {
-        rt.app.platform().set_keep_screen_awake(want_awake);
-        rt.last_screen_awake = want_awake;
-    }
-
+fn sync_cursor_visibility(rt: &mut ActiveRuntime) {
     let want_hide_cursor = rt.app.wants_cursor_hidden();
     if want_hide_cursor != rt.last_cursor_hidden {
         rt.window.set_cursor_visible(!want_hide_cursor);
         rt.app.platform().set_cursor_visible(!want_hide_cursor);
         rt.last_cursor_hidden = want_hide_cursor;
+    } else if want_hide_cursor {
+        // Re-assert hidden after `egui_state.handle_platform_output` so egui-winit never unhides it.
+        rt.window.set_cursor_visible(false);
+    }
+}
+
+fn poll_os_services_throttled(rt: &mut ActiveRuntime) {
+    let want_awake = rt.app.wants_screen_awake();
+    if want_awake != rt.last_screen_awake {
+        rt.app.platform().set_keep_screen_awake(want_awake);
+        rt.last_screen_awake = want_awake;
     }
 
     if rt.last_os_poll.elapsed() < Duration::from_millis(500) {
@@ -888,19 +896,6 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
     sync_window_chrome_state(rt);
     poll_os_services_throttled(rt);
 
-    #[cfg(target_family = "windows")]
-    if let Some(host) = &rt.hdr_host {
-        let video_active = rt.app.is_active_d3d11_video();
-        host.set_video_layer_active(video_active);
-        host.set_fullscreen_chrome(rt.app.is_fullscreen());
-        host.set_mini_transparent_chrome(rt.app.is_mini_mode());
-        host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(host) = &rt.mac_host {
-        host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
-    }
-
     let mut raw_input = rt.egui_state.take_egui_input(&rt.window);
     if rt.clear_primary_button_next_frame {
         rt.clear_primary_button_next_frame = false;
@@ -920,10 +915,44 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
 
     rt.egui_state
         .handle_platform_output(&rt.window, full_output.platform_output);
+    // Sync cursor auto-hide AFTER `handle_platform_output` so egui-winit never unhides a hidden cursor.
+    sync_cursor_visibility(rt);
+
+    // Sync OS window min-size & native compositor chrome AFTER `run_ui` (eliminates 1-frame flash on mode switch!).
+    let is_mini = rt.app.is_mini_mode();
+    if rt.last_mini_min_size != Some(is_mini) {
+        rt.last_mini_min_size = Some(is_mini);
+        let min_sz = if is_mini {
+            LogicalSize::new(364.0, 58.0)
+        } else {
+            LogicalSize::new(480.0, 270.0)
+        };
+        rt.window.set_min_inner_size(Some(min_sz));
+    }
+    rt.renderer
+        .set_mini_transparent(rt.app.is_transparent_mini_mode());
+
+    #[cfg(target_family = "windows")]
+    if let Some(host) = &rt.hdr_host {
+        let video_active = rt.app.is_active_d3d11_video();
+        host.set_video_layer_active(video_active);
+        host.set_fullscreen_chrome(rt.app.is_fullscreen());
+        host.set_mini_transparent_chrome(is_mini);
+        host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(host) = &rt.mac_host {
+        host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
+    }
 
     let mut actions = Vec::new();
     let mut started_os_drag = false;
     if let Some(vp_out) = full_output.viewport_output.get(&ViewportId::ROOT) {
+        #[cfg(target_family = "windows")]
+        let has_inner_size_cmd = vp_out
+            .commands
+            .iter()
+            .any(|c| matches!(c, ViewportCommand::InnerSize(_)));
         let mut forward_cmds = Vec::with_capacity(vp_out.commands.len());
         for cmd in &vp_out.commands {
             match cmd {
@@ -935,7 +964,7 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
                     if let Some(host) = &rt.hdr_host
                         && host.is_maximized() != *want_max
                     {
-                        if !*want_max && rt.app.is_mini_mode() {
+                        if !*want_max && (rt.app.is_mini_mode() || has_inner_size_cmd) {
                             host.clear_maximized_for_mini();
                         } else {
                             host.toggle_maximize();

@@ -270,7 +270,7 @@ impl CadenceAuraState {
         }
 
         if active {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            ctx.request_repaint();
         }
 
         let tex = self.texture.get_or_insert_with(|| {

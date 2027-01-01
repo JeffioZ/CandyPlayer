@@ -123,12 +123,15 @@ pub fn render_empty_stage(
     let caret_rect =
         Rect::from_min_size(Pos2::new(div_rect.right(), cta_top), Vec2::new(caret_w, cta_h));
 
-    // Soft ambient shadow beneath CTA pill
-    ui.painter().rect_filled(
-        pill_rect.expand(2.0).translate(Vec2::new(0.0, 6.0)),
-        CornerRadius::same(RADIUS_PILL),
-        Color32::from_black_alpha(105),
-    );
+    // Soft blurred ambient shadow beneath CTA pill
+    let cta_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(115),
+    };
+    ui.painter()
+        .add(cta_shadow.as_shape(pill_rect, CornerRadius::same(RADIUS_PILL)));
 
     let main_resp = ui.interact(main_rect, Id::unique("candy_empty_open_main"), Sense::click());
     let caret_resp = ui.interact(caret_rect, Id::unique("candy_empty_open_caret"), Sense::click());
@@ -148,6 +151,9 @@ pub fn render_empty_stage(
         tokens.accent_primary
     };
 
+    // Continuous base pill prevents a 1px black void through the divider seam
+    ui.painter()
+        .rect_filled(pill_rect, CornerRadius::same(RADIUS_PILL), tokens.accent_primary);
     ui.painter().rect_filled(
         main_rect,
         CornerRadius {
@@ -158,8 +164,6 @@ pub fn render_empty_stage(
         },
         main_fill,
     );
-    ui.painter()
-        .rect_filled(div_rect, 0.0, Color32::from_black_alpha(48));
     ui.painter().rect_filled(
         caret_rect,
         CornerRadius {
@@ -170,9 +174,19 @@ pub fn render_empty_stage(
         },
         caret_fill,
     );
+    ui.painter().line_segment(
+        [
+            Pos2::new(div_rect.center().x, pill_rect.top() + 7.0),
+            Pos2::new(div_rect.center().x, pill_rect.bottom() - 7.0),
+        ],
+        Stroke::new(1.0, Color32::from_white_alpha(52)),
+    );
 
+    // Optically center `[+ label]` inside `main_rect` even when clamped to `116px`
+    let content_w = 15.0 + 7.0 + label_g.size().x;
+    let content_left = (main_rect.center().x - content_w * 0.5).max(main_rect.left() + cta_pl);
     let plus_box = Rect::from_center_size(
-        Pos2::new(main_rect.left() + cta_pl + 7.5, main_rect.center().y),
+        Pos2::new(content_left + 7.5, main_rect.center().y),
         Vec2::splat(16.0),
     );
     paint_icon_in_rect(
@@ -184,7 +198,7 @@ pub fn render_empty_stage(
         tokens.fg_inverse,
     );
     ui.painter().text(
-        Pos2::new(main_rect.left() + cta_pl + 22.0, main_rect.center().y),
+        Pos2::new(content_left + 22.0, main_rect.center().y),
         Align2::LEFT_CENTER,
         &open_label,
         FontId::proportional(FONT_BASE),
@@ -205,7 +219,12 @@ pub fn render_empty_stage(
         tokens.fg_inverse,
     );
 
-    if main_resp.hovered() || caret_resp.hovered() {
+    if main_resp.hovered()
+        || caret_resp.hovered()
+        || ctx
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| pill_rect.contains(p))
+    {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if main_resp.clicked() {
@@ -225,7 +244,7 @@ pub fn render_empty_stage(
         110.0,
     );
     if split_t > 0.005 {
-        let menu_w = 188.0;
+        let menu_w = 236.0f32.min((rect.width() - 24.0).max(188.0));
         let travel = crate::components::motion::travel_px(6.0) * (1.0 - split_t);
         let (menu_pos, pivot) = if flip_dropdown_up {
             (
@@ -245,6 +264,7 @@ pub fn render_empty_stage(
             .fade_in(false)
             .fixed_pos(menu_pos)
             .pivot(pivot)
+            .constrain_to(rect.shrink(6.0))
             .interactable(split_open)
             .show(ctx, |ui| {
                 ui.multiply_opacity(split_t);
@@ -260,7 +280,8 @@ pub fn render_empty_stage(
                         color: Color32::from_black_alpha(140),
                     })
                     .show(ui, |ui| {
-                        ui.set_width(menu_w - 10.0);
+                        ui.set_min_width(menu_w - 10.0);
+                        ui.set_max_width(menu_w - 10.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let lbl_folder = state.i18n.tr("open_folder").to_string();
                         let lbl_url = state.i18n.tr("open_url_nas").to_string();

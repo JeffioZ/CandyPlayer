@@ -126,21 +126,6 @@ pub fn popover_card_frame(tokens: &ThemeTokens) -> Frame {
         })
 }
 
-/// modal card surface (`l3_modal, r: 16, border_modal, drop shadow`).
-pub fn modal_card_frame(tokens: &ThemeTokens) -> Frame {
-    Frame::new()
-        .fill(tokens.l3_modal)
-        .stroke(Stroke::new(1.0, tokens.border_modal))
-        .corner_radius(CornerRadius::same(RADIUS_MODAL))
-        .inner_margin(Margin::ZERO)
-        .shadow(Shadow {
-            offset: [0, 10],
-            blur: 28,
-            spread: 0,
-            color: Color32::from_black_alpha(132),
-        })
-}
-
 /// Paint a full-window L4 scrim (`#04060A8F`) + centered L3 modal card (`r = 16`)
 /// with restrained `180ms ease_out_quint` fade & `10px` gentle rise.
 /// Returns `true` if the user clicked the scrim outside the card to dismiss.
@@ -666,10 +651,11 @@ pub fn pill_tabs_full(
 
     if let Some(active_idx) = active {
         let target_x = (active_idx.min(n - 1) as f32) * item_w;
-        let anim_x = ui.ctx().animate_value_with_time(
+        let anim_x = crate::components::motion::animate_scalar(
+            ui.ctx(),
             ui.make_persistent_id(format!("{id_salt}_thumb_x")),
             target_x,
-            crate::components::motion::motion_secs(150.0),
+            150.0,
         );
         let thumb_rect = Rect::from_min_size(
             Pos2::new(outer.left() + 2.0 + anim_x, outer.top() + 2.0),
@@ -757,7 +743,7 @@ pub fn clickable_slider_bar_ex(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(48.0), 20.0), sense);
     let mut changed = false;
     if !disabled
-        && (resp.clicked() || resp.dragged())
+        && (resp.clicked() || resp.dragged() || resp.is_pointer_button_down_on())
         && let Some(pos) = resp.interact_pointer_pos()
     {
         let usable = (rect.width() - 12.0).max(1.0);
@@ -895,10 +881,14 @@ pub fn tune_slider_row_with_reset(
                     changed = true;
                 }
             }
-            let txt = format!("{:+}{suffix}", *value);
-            ui.painter().text(
-                Pos2::new(val_rect.right() - 4.0, val_rect.center().y),
-                Align2::RIGHT_CENTER,
+            let txt = if *value == 0 {
+                format!("0{suffix}")
+            } else {
+                format!("{:+}{suffix}", *value)
+            };
+            ui.painter().with_clip_rect(val_rect).text(
+                val_rect.center(),
+                Align2::CENTER_CENTER,
                 txt,
                 FontId::monospace(FONT_XS),
                 if modified {
@@ -1197,12 +1187,13 @@ pub fn settings_row_ex(
     let min_outer_h = if hint.is_some() { 54.0 } else { 42.0 };
 
     let rw_id = ui.make_persistent_id(format!("candy_set_rw_{id_salt}"));
-    let est_right_w = ui
+    let max_right_w = (inner_w - 74.0).max(38.0);
+    let cached_right_w = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(rw_id))
-        .unwrap_or(140.0)
-        .clamp(38.0, (inner_w - 108.0).max(38.0));
-    let est_left_w = (inner_w - est_right_w - 14.0).max(100.0);
+        .unwrap_or(140.0);
+    let est_right_w = cached_right_w.clamp(38.0, max_right_w);
+    let est_left_w = (inner_w - est_right_w - 14.0).max(60.0);
 
     let label_color = if dim_label_only {
         tokens.fg_muted
@@ -1245,13 +1236,13 @@ pub fn settings_row_ex(
     );
     let actual_right_w = right_scope.response.rect.width().max(0.0);
 
-    if (actual_right_w - est_right_w).abs() > 1.5 {
+    if (actual_right_w - cached_right_w).abs() > 1.5 {
         ui.ctx().data_mut(|d| d.insert_temp(rw_id, actual_right_w));
         ui.ctx().request_repaint();
     }
 
     // 2. Paint left label + optional hint strictly inside the remaining left column.
-    let actual_left_w = (inner_w - actual_right_w - 14.0).max(60.0);
+    let actual_left_w = (inner_w - actual_right_w.min(max_right_w) - 14.0).max(60.0);
     let (final_label, final_hint) = if (actual_left_w - est_left_w).abs() > 2.0 {
         (
             ui.painter().layout(
@@ -1413,15 +1404,48 @@ pub fn dropdown_select(
         is_open = false;
     }
 
+    if is_open && !ui.clip_rect().intersects(rect) {
+        is_open = false;
+    }
+
     if is_open {
         let vp = ui.ctx().input(|i| i.viewport_rect());
+        let enter_id = format!("candy_dd_enter_{id}");
+        let dd_t = crate::components::motion::animate_enter(ui.ctx(), &enter_id, 1, 130.0);
+        let est_menu_h = ((options.len() as f32) * 32.0 + 10.0).min(250.0);
+        let flip_above =
+            rect.bottom() + 4.0 + est_menu_h > vp.bottom() - 8.0 && rect.top() - vp.top() > est_menu_h + 12.0;
+        let travel = crate::components::motion::travel_px(5.0) * (1.0 - dd_t);
+        let (anchor_pos, pivot) = if flip_above {
+            (Pos2::new(rect.left(), rect.top() - 4.0 + travel), Align2::LEFT_BOTTOM)
+        } else {
+            (Pos2::new(rect.left(), rect.bottom() + 4.0 - travel), Align2::LEFT_TOP)
+        };
+
+        // Full-viewport transparent click-capture backdrop prevents outside clicks from leaking into
+        // underlying toggles or closing the parent Settings modal scrim!
+        let mut backdrop_clicked = false;
+        Area::new(Id::unique(format!("dd_backdrop_{id}")))
+            .fixed_pos(vp.min)
+            .order(Order::Tooltip)
+            .fade_in(false)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (_, b_resp) = ui.allocate_exact_size(vp.size(), Sense::click());
+                if b_resp.clicked() || b_resp.secondary_clicked() {
+                    backdrop_clicked = true;
+                }
+            });
+
         let popup_resp = Area::new(Id::unique(format!("dd_menu_{id}")))
-            .fixed_pos(Pos2::new(rect.left(), rect.bottom() + 4.0))
+            .fixed_pos(anchor_pos)
+            .pivot(pivot)
             .constrain_to(vp.shrink(6.0))
             .order(Order::Tooltip)
             .fade_in(false)
             .interactable(true)
             .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(dd_t);
                 Frame::new()
                     .fill(tokens.l3_modal)
                     .stroke(Stroke::new(1.0, tokens.border_modal))
@@ -1439,6 +1463,7 @@ pub fn dropdown_select(
                         ui.set_max_width(inner_w);
                         ScrollArea::vertical()
                             .id_salt(format!("dd_scroll_{id}"))
+                            .max_width(inner_w)
                             .max_height(240.0)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
@@ -1476,10 +1501,16 @@ pub fn dropdown_select(
                                             r.bottom(),
                                         ),
                                     );
+                                    let disp_opt = truncate_text_to_width(
+                                        ui,
+                                        opt,
+                                        FontId::proportional(FONT_SM),
+                                        opt_clip.width().max(12.0),
+                                    );
                                     ui.painter().with_clip_rect(opt_clip).text(
                                         Pos2::new(r.left() + 10.0, r.center().y),
                                         Align2::LEFT_CENTER,
-                                        opt,
+                                        &disp_opt,
                                         FontId::proportional(FONT_SM),
                                         if active {
                                             tokens.accent_primary_hover
@@ -1512,13 +1543,12 @@ pub fn dropdown_select(
                             });
                     });
             });
-        if ui.input(|i| i.pointer.any_pressed())
-            && let Some(p) = ui.input(|i| i.pointer.interact_pos())
-            && !rect.contains(p)
-            && !popup_resp.response.rect.contains(p)
-        {
+        ui.ctx().move_to_top(popup_resp.response.layer_id);
+        if backdrop_clicked {
             is_open = false;
         }
+    } else {
+        crate::components::motion::reset_enter(ui.ctx(), &format!("candy_dd_enter_{id}"));
     }
 
     ui.data_mut(|d| {
@@ -1619,16 +1649,54 @@ pub fn menu_item_row_ex(
         text_x = rect.left() + 30.0;
     }
     let kbd_w = shortcut
-        .map(|sc| paint_kbd_badge_right(ui, rect, 10.0, sc, tokens) + 12.0)
+        .map(|sc| {
+            let galley = ui.painter().layout_no_wrap(
+                sc.to_owned(),
+                FontId::proportional(FONT_XS),
+                tokens.fg_muted,
+            );
+            let bw = (galley.size().x + 10.0).max(19.0).ceil();
+            let center = Pos2::new(rect.right() - 10.0 - bw * 0.5, y_center);
+            if disabled {
+                let badge_rect = Rect::from_center_size(center, Vec2::new(bw, 19.0));
+                ui.painter().rect_filled(
+                    badge_rect,
+                    CornerRadius::same(4),
+                    tokens.pill_track.gamma_multiply(0.36),
+                );
+                ui.painter().rect_stroke(
+                    badge_rect,
+                    CornerRadius::same(4),
+                    Stroke::new(1.0, tokens.border_subtle.gamma_multiply(0.36)),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    badge_rect.center(),
+                    Align2::CENTER_CENTER,
+                    sc,
+                    FontId::proportional(FONT_XS),
+                    tokens.fg_muted.gamma_multiply(0.36),
+                );
+            } else {
+                paint_kbd_badge_at(ui, center, sc, tokens);
+            }
+            bw + 18.0
+        })
         .unwrap_or(10.0);
     let clip = Rect::from_min_max(
         Pos2::new(text_x, rect.top()),
         Pos2::new((rect.right() - kbd_w).max(text_x + 12.0), rect.bottom()),
     );
+    let disp_label = truncate_text_to_width(
+        ui,
+        label,
+        FontId::proportional(FONT_SM),
+        clip.width().max(12.0),
+    );
     ui.painter().with_clip_rect(clip).text(
         Pos2::new(text_x, y_center),
         Align2::LEFT_CENTER,
-        label,
+        &disp_label,
         FontId::proportional(FONT_SM),
         fg,
     );
@@ -1647,7 +1715,43 @@ pub fn menu_separator(ui: &mut Ui, tokens: &ThemeTokens) {
     );
 }
 
-/// Mac tooltip pill (`h: 28, px: 10, r: 8, l3_modal, border_modal`, optional optical-centered `kbd_badge`).
+/// Binary-search single-line text truncation ending with `…` so no UI surface slices characters mid-glyph.
+pub fn truncate_text_to_width(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
+    if text.is_empty() || max_w <= 4.0 {
+        return String::new();
+    }
+    let full = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
+    if full.size().x <= max_w {
+        return text.to_owned();
+    }
+    let ellipsis = "…";
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push_str(ellipsis);
+        let w = ui
+            .painter()
+            .layout_no_wrap(candidate, font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        if w <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars.truncate(lo);
+    let mut out: String = chars.into_iter().collect();
+    out.push_str(ellipsis);
+    out
+}
+
+/// Mac tooltip pill (`h: 28, px: 10, r: 8, l3_modal, border_modal`, optical-centered label + optional `kbd_badge`).
 /// Uses a `160ms` hover-intent delay, zero 1-frame pivot jump (keyed by content hash), `6px` anchor gap, auto-flips below near top edge.
 pub fn show_tooltip_pill(
     ctx: &egui::Context,
@@ -1674,6 +1778,7 @@ pub fn show_tooltip_pill(
         anchor_rect.top() - 6.0 + travel
     };
     let x = anchor_rect.center().x.clamp(vp.left() + 8.0, vp.right() - 8.0);
+    let max_pill_w = (vp.width() - 24.0).clamp(120.0, 380.0);
 
     Area::new(Id::unique(("candy_hover_tooltip_pill", key_hash)))
         .fixed_pos(Pos2::new(x, y))
@@ -1696,18 +1801,50 @@ pub fn show_tooltip_pill(
                     color: Color32::from_black_alpha(120),
                 })
                 .show(ui, |ui| {
-                    ui.set_min_height(28.0);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(
-                            egui::RichText::new(label)
-                                .size(FONT_SM)
-                                .color(tokens.fg_primary),
+                    let kbd_w = shortcut.map(|sc| {
+                        let g = ui.painter().layout_no_wrap(
+                            sc.to_owned(),
+                            FontId::proportional(FONT_XS),
+                            tokens.fg_muted,
                         );
-                        if let Some(sc) = shortcut {
-                            kbd_badge_inline(ui, sc, tokens);
-                        }
+                        (g.size().x + 10.0).max(19.0).ceil()
                     });
+                    let kbd_reserve = kbd_w.map(|bw| bw + 8.0).unwrap_or(0.0);
+                    let max_lbl_w = (max_pill_w - 20.0 - kbd_reserve).max(60.0);
+                    let disp = truncate_text_to_width(
+                        ui,
+                        label,
+                        FontId::proportional(FONT_SM),
+                        max_lbl_w,
+                    );
+                    let lbl_w = ui
+                        .painter()
+                        .layout_no_wrap(
+                            disp.clone(),
+                            FontId::proportional(FONT_SM),
+                            tokens.fg_primary,
+                        )
+                        .size()
+                        .x
+                        .ceil();
+                    let inner_w = (lbl_w + kbd_reserve).min(max_pill_w - 20.0);
+                    let (row_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, 28.0), Sense::hover());
+                    ui.painter().text(
+                        Pos2::new(row_rect.left(), row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &disp,
+                        FontId::proportional(FONT_SM),
+                        tokens.fg_primary,
+                    );
+                    if let (Some(sc), Some(bw)) = (shortcut, kbd_w) {
+                        paint_kbd_badge_at(
+                            ui,
+                            Pos2::new(row_rect.right() - bw * 0.5, row_rect.center().y),
+                            sc,
+                            tokens,
+                        );
+                    }
                 });
         });
 }
