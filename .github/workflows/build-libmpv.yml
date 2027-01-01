@@ -108,7 +108,7 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Checkout CandyPlayer scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Clone upstream mpv-winbuild recipe
         run: |
@@ -124,7 +124,7 @@ jobs:
 
       - name: Restore MinGW-GCC cross toolchain cache
         id: toolchain-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: mpv-winbuild/build64/install
           key: candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
@@ -149,7 +149,7 @@ jobs:
 
       - name: Save MinGW-GCC cross toolchain cache immediately
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: mpv-winbuild/build64/install
           key: candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
@@ -186,7 +186,7 @@ jobs:
           ls -lh "dist/CandyPlayer-libmpv-windows-${SUFFIX}${{ matrix.gcc_arch }}.7z"
 
       - name: Upload Windows raw build for smoke test
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libmpv-windows-${{ inputs.win7_compat == true && 'win7-' || '' }}${{ matrix.gcc_arch }}
           path: |
@@ -202,10 +202,10 @@ jobs:
       matrix: ${{ fromJson(needs.plan.outputs.win_matrix) }}
     steps:
       - name: Checkout CandyPlayer scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download Windows libmpv artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: libmpv-windows-${{ inputs.win7_compat == true && 'win7-' || '' }}${{ matrix.gcc_arch }}
           path: dist/test-win
@@ -232,7 +232,7 @@ jobs:
       matrix: ${{ fromJson(needs.plan.outputs.mac_matrix) }}
     steps:
       - name: Checkout CandyPlayer scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build single-arch macOS libmpv.2.dylib
         run: |
@@ -252,7 +252,7 @@ jobs:
           ls -lh "dist/CandyPlayer-libmpv-macos-${{ matrix.arch }}.tar.xz"
 
       - name: Upload macOS libmpv artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libmpv-macos-${{ matrix.arch }}
           path: |
@@ -269,7 +269,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download all verified artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-stage
           merge-multiple: true
@@ -282,7 +282,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload combined release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: CandyPlayer-libmpv-release-${{ needs.plan.outputs.release_tag }}
           path: |
@@ -291,7 +291,7 @@ jobs:
 
       - name: Publish GitHub Release (optional)
         if: inputs.publish_release == true
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.plan.outputs.release_tag }}
           name: "CandyPlayer libmpv (${{ needs.plan.outputs.release_tag }})"
