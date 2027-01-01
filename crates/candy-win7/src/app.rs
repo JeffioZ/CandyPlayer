@@ -47,15 +47,14 @@ impl CandyWin7App {
     ) -> Self {
         let loaded_cjk_font = setup_candy_fonts(egui_ctx);
         let i18n = I18nDict::load(settings.general.language);
-        let history = LibraryDb::open(&data_dir.join("library.sqlite"))
-            .ok()
-            .map(HistoryRepo::new);
+        let db_path = data_dir.join("library.sqlite");
+        let history = LibraryDb::open(&db_path).ok().map(HistoryRepo::new);
         let recent_history = history
             .as_ref()
             .and_then(|r| r.list_all().ok())
             .unwrap_or_default();
 
-        let init_vol = u16::from(settings.playback.volume_percent).clamp(1, 100);
+        let init_vol = u16::from(settings.playback.volume_percent).min(100);
         let _ = engine.set_volume(init_vol);
 
         let default_palette = AudioBackdropPalette::mineral_cobalt();
@@ -69,8 +68,11 @@ impl CandyWin7App {
         let keymaps = candy_core::config::keymaps::KeymapTable::load_or_default(
             &data_dir.join("keymaps.toml"),
         );
+        let (bg_tx, bg_rx) = std::sync::mpsc::channel();
+        let db_tx = Some(crate::state::spawn_db_writer(db_path));
 
         let mut state = PlayerState {
+            egui_ctx: egui_ctx.clone(),
             engine,
             mpv_opengl,
             has_d3d11_video,
@@ -86,6 +88,12 @@ impl CandyWin7App {
             icons: IconAtlas::default(),
             cadence: CadenceAuraState::default(),
             hdr_dimmed: false,
+            bg_tx,
+            bg_rx,
+            db_tx,
+            media_loaded: false,
+            last_persisted_pos_sec: -1.0,
+            cached_fingerprint: None,
             playlist: Vec::new(),
             current_index: None,
             stage_mode: StageMode::Empty,
@@ -130,11 +138,14 @@ impl CandyWin7App {
             show_goto_time: false,
             goto_time_input: String::new(),
             pending_folder_import: None,
+            pending_folder_remaining: Vec::new(),
+            pending_folder_auto_play: true,
             mini_mode: false,
             mini_show_playlist: false,
             mini_show_clock: false,
             pin_mode: PinMode::Off,
             saved_normal_size: Vec2::new(1120.0, 680.0),
+            saved_was_maximized: false,
             is_maximized: false,
             is_fullscreen: false,
             hud_last_activity: Instant::now(),
@@ -318,6 +329,39 @@ impl CandyWin7App {
             self.state.hud_last_activity = Instant::now();
         }
 
+        // Process active Hold-Right-Arrow accelerate speed state every frame (even before key events).
+        if let Some(pressed_at) = self.state.ui.hold_right_pressed_at {
+            let target_speed = self.state.settings.playback.hold_right_speed.clamp(1.25, 4.0);
+            if !self.any_modal_open() && ctx.input(|i| i.key_down(Key::ArrowRight)) {
+                if !self.state.ui.hold_right_triggered && pressed_at.elapsed().as_millis() >= 250 {
+                    self.state.ui.hold_right_triggered = true;
+                    self.state.ui.hold_speed_active = Some(target_speed);
+                    self.state.set_speed_quiet(target_speed);
+                } else if !self.state.ui.hold_right_triggered {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+            } else {
+                self.state.ui.hold_right_pressed_at = None;
+                let pre_speed = self.state.ui.hold_right_pre_speed.take();
+                let was_triggered = std::mem::take(&mut self.state.ui.hold_right_triggered);
+                self.state.ui.hold_speed_active = None;
+                if was_triggered {
+                    if let Some(sp) = pre_speed {
+                        self.state.set_speed_quiet(sp);
+                    }
+                } else if !self.any_modal_open() {
+                    if self.state.settings.playback.pause_arrow_frame_step
+                        && self.state.active_paused()
+                    {
+                        self.state.frame_step(true);
+                    } else {
+                        let step = f64::from(self.state.settings.playback.seek_forward_secs);
+                        self.state.seek_relative(step);
+                    }
+                }
+            }
+        }
+
         // While recording a custom hotkey in Settings, let the Settings modal consume ALL keys
         // (including Escape to cancel recording) without firing global playback shortcuts.
         if self.state.ui.recording_hotkey_id.is_some() {
@@ -330,9 +374,14 @@ impl CandyWin7App {
 
         let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
         let shift = ctx.input(|i| i.modifiers.shift);
+        let alt = ctx.input(|i| i.modifiers.alt);
         let modal_open = self.any_modal_open();
 
-        if ctx.input(|i| i.key_pressed(Key::K)) && ctrl {
+        if ctx.input(|i| i.key_pressed(Key::K))
+            && ctrl
+            && !alt
+            && (!modal_open || self.state.ui.show_quick_search)
+        {
             self.state.ui.show_quick_search = !self.state.ui.show_quick_search;
             self.state.ui.quick_search_query.clear();
             self.state.ui.quick_search_selected = 0;
@@ -346,12 +395,16 @@ impl CandyWin7App {
                 self.state.ui.error_card = None;
             } else if self.state.pending_folder_import.is_some() {
                 self.state.pending_folder_import = None;
+                self.state.pending_folder_remaining.clear();
             } else if self.state.ui.show_quick_search {
                 self.state.ui.show_quick_search = false;
             } else if self.state.ui.show_contact_sheet {
                 self.state.ui.show_contact_sheet = false;
             } else if self.state.ui.show_gif_snap {
                 self.state.ui.show_gif_snap = false;
+            } else if self.state.ui.power_countdown_until.is_some() {
+                self.state.cancel_power_countdown();
+                self.state.show_toast("已取消倒计时操作");
             } else if self.state.ui.playlist_loop_menu_open
                 || self.state.ui.playlist_sort_menu_open
                 || self.state.ui.playlist_more_menu_open
@@ -381,108 +434,198 @@ impl CandyWin7App {
             return;
         }
 
-        let alt = ctx.input(|i| i.modifiers.alt);
-        if ctx.input(|i| i.key_pressed(Key::Z)) && ctrl {
-            self.state.undo_playlist_delete(ctx);
-        }
-        if ctx.input(|i| i.key_pressed(Key::Comma)) && ctrl {
-            self.state.show_settings = !self.state.show_settings;
-            return;
-        }
-        if ctx.input(|i| i.key_pressed(Key::T)) && ctrl {
-            self.state.toggle_pin(ctx);
-            return;
-        }
-        if ctx.input(|i| i.key_pressed(Key::Space)) {
-            if self.state.current_index.is_none() {
-                self.state.resume_last_or_open(ctx);
-            } else {
-                self.state.toggle_play_pause();
+        let key_events: Vec<(Key, bool, egui::Modifiers)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|ev| match ev {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                        ..
+                    } => Some((*key, *repeat, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+
+        let preset = self.state.settings.keymap_preset;
+        for (key, repeat, modifiers) in key_events {
+            let Some(chord) = egui_key_to_chord(key, modifiers, false) else {
+                continue;
+            };
+            let mut action = self.state.keymaps.lookup_action(preset, &chord);
+            if action.is_none()
+                && preset == candy_core::config::keymaps::KeymapPreset::Iina
+                && modifiers.ctrl
+                && !modifiers.mac_cmd
+                && let Some(cmd_chord) = egui_key_to_chord(key, modifiers, true)
+            {
+                action = self.state.keymaps.lookup_action(preset, &cmd_chord);
+            }
+
+            if let Some(act) = action {
+                // Intercept Right Arrow for Hold-to-accelerate speed when enabled (>1.0x) & unmodified.
+                if act == candy_core::config::keymaps::ShortcutAction::SeekForward5s
+                    && key == Key::ArrowRight
+                    && self.state.settings.playback.hold_right_speed > 1.01
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.shift
+                    && !modifiers.mac_cmd
+                    && self.state.current_index.is_some()
+                {
+                    if !repeat && self.state.ui.hold_right_pressed_at.is_none() {
+                        self.state.ui.hold_right_pressed_at = Some(Instant::now());
+                        self.state.ui.hold_right_pre_speed = Some(self.state.speed);
+                        self.state.ui.hold_right_triggered = false;
+                        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                    continue;
+                }
+                if repeat && !shortcut_allows_repeat(act) {
+                    continue;
+                }
+                self.dispatch_shortcut_action(ctx, act);
+                continue;
+            }
+
+            // Secondary app-level convenience bindings that never override custom KeymapTable bindings.
+            if repeat {
+                continue;
+            }
+            let c = modifiers.ctrl || modifiers.command;
+            let a = modifiers.alt;
+            let s = modifiers.shift;
+            match key {
+                Key::O if c && !a => {
+                    if s {
+                        self.state.open_folder_dialog(ctx);
+                    } else {
+                        self.state.open_files_dialog(ctx);
+                    }
+                }
+                Key::U if c && !a && !s => {
+                    self.state.show_open_url = true;
+                }
+                Key::G if c && !a && !s => {
+                    self.state.show_goto_time = true;
+                }
+                Key::Z if c && !a && !s => {
+                    self.state.undo_playlist_delete(ctx);
+                }
+                Key::F11 if !c && !a && !s => {
+                    self.state.toggle_fullscreen(ctx);
+                }
+                _ => {}
             }
         }
-        if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
-            let step = f64::from(self.state.settings.playback.seek_backward_secs);
-            self.state.seek_relative(-step);
-        }
-        if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
-            let step = f64::from(self.state.settings.playback.seek_forward_secs);
-            self.state.seek_relative(step);
-        }
-        if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-            self.state.set_volume(self.state.volume.saturating_add(5));
-        }
-        if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-            self.state.set_volume(self.state.volume.saturating_sub(5));
-        }
-        if ctx.input(|i| i.key_pressed(Key::PageUp)) {
-            self.state.step_playlist(ctx, -1);
-        }
-        if ctx.input(|i| i.key_pressed(Key::PageDown)) {
-            self.state.step_playlist(ctx, 1);
-        }
-        if ctx.input(|i| i.key_pressed(Key::OpenBracket))
-            || (!ctrl && !alt && ctx.input(|i| i.key_pressed(Key::X)))
-        {
-            self.state.set_speed(self.state.speed - 0.1);
-        }
-        if ctx.input(|i| i.key_pressed(Key::CloseBracket))
-            || (!ctrl && !alt && ctx.input(|i| i.key_pressed(Key::C)))
-        {
-            self.state.set_speed(self.state.speed + 0.1);
-        }
-        if ctx.input(|i| i.key_pressed(Key::Backspace))
-            || (!ctrl && !alt && ctx.input(|i| i.key_pressed(Key::Z)))
-        {
-            self.state.set_speed(1.0);
-        }
-        if ctx.input(|i| i.key_pressed(Key::O)) && ctrl {
-            if shift {
-                self.state.open_folder_dialog(ctx);
-            } else {
-                self.state.open_files_dialog(ctx);
+        let _ = shift;
+    }
+
+    fn dispatch_shortcut_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: candy_core::config::keymaps::ShortcutAction,
+    ) {
+        use candy_core::config::keymaps::ShortcutAction;
+        match action {
+            ShortcutAction::PlayPause => {
+                if self.state.current_index.is_none() {
+                    self.state.resume_last_or_open(ctx);
+                } else {
+                    self.state.toggle_play_pause();
+                }
             }
-        }
-        if ctx.input(|i| i.key_pressed(Key::U)) && ctrl {
-            self.state.show_open_url = true;
-        }
-        if ctx.input(|i| i.key_pressed(Key::G)) && ctrl {
-            self.state.show_goto_time = true;
-        }
-        if ctx.input(|i| i.key_pressed(Key::S)) && ((!ctrl && !alt) || (alt && !ctrl)) {
-            self.state.take_screenshot();
-        }
-        if ctx.input(|i| i.key_pressed(Key::M)) {
-            if ctrl {
-                self.state.toggle_mini_mode(ctx);
-            } else {
-                self.state.toggle_mute();
+            ShortcutAction::PrevItem => self.state.step_playlist(ctx, -1),
+            ShortcutAction::NextItem => self.state.step_playlist(ctx, 1),
+            ShortcutAction::SeekBack5s => {
+                if self.state.settings.playback.pause_arrow_frame_step
+                    && self.state.active_paused()
+                {
+                    self.state.frame_step(false);
+                } else {
+                    let step = f64::from(self.state.settings.playback.seek_backward_secs);
+                    self.state.seek_relative(-step);
+                }
             }
-        }
-        if ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::F11)) && !ctrl && !alt {
-            self.state.toggle_fullscreen(ctx);
-        }
-        if ((ctx.input(|i| i.key_pressed(Key::Q)) && !ctrl && !alt)
-            || (ctx.input(|i| i.key_pressed(Key::E)) && ctrl && !alt))
-            && self.state.stage_mode == StageMode::Video
-            && !self.state.audio_only_mode
-        {
-            self.state.toggle_popover(crate::state::ActivePopover::Video);
-        }
-        if ctx.input(|i| i.key_pressed(Key::A)) && alt {
-            self.state.toggle_popover(crate::state::ActivePopover::Audio);
-        }
-        if ctx.input(|i| i.key_pressed(Key::H)) && alt {
-            if self.state.is_audio_stage() {
-                self.state.toggle_popover(crate::state::ActivePopover::Lyrics);
-            } else {
-                self.state.toggle_popover(crate::state::ActivePopover::Subtitle);
+            ShortcutAction::SeekForward5s => {
+                if self.state.settings.playback.pause_arrow_frame_step
+                    && self.state.active_paused()
+                {
+                    self.state.frame_step(true);
+                } else {
+                    let step = f64::from(self.state.settings.playback.seek_forward_secs);
+                    self.state.seek_relative(step);
+                }
             }
-        }
-        if ctx.input(|i| i.key_pressed(Key::L) || i.key_pressed(Key::P)) && !ctrl && !alt {
-            self.state.show_playlist = !self.state.show_playlist;
-        }
-        if ctx.input(|i| i.key_pressed(Key::Tab)) && self.state.stage_mode != StageMode::Empty {
-            self.state.show_specs_card = !self.state.show_specs_card;
+            ShortcutAction::VolumeUp => {
+                self.state.set_volume(self.state.volume.saturating_add(5));
+            }
+            ShortcutAction::VolumeDown => {
+                self.state.set_volume(self.state.volume.saturating_sub(5));
+            }
+            ShortcutAction::ToggleMute => self.state.toggle_mute(),
+            ShortcutAction::Fullscreen | ShortcutAction::FullscreenNextMonitor => {
+                self.state.toggle_fullscreen(ctx);
+            }
+            ShortcutAction::WindowScale05x => self.state.apply_window_scale_preset(ctx, 0),
+            ShortcutAction::WindowScale10x => self.state.apply_window_scale_preset(ctx, 1),
+            ShortcutAction::WindowScale15x => self.state.apply_window_scale_preset(ctx, 2),
+            ShortcutAction::WindowScale20x => self.state.apply_window_scale_preset(ctx, 3),
+            ShortcutAction::FrameStepForward => self.state.frame_step(true),
+            ShortcutAction::FrameStepBackward => self.state.frame_step(false),
+            ShortcutAction::SpeedUp => self.state.set_speed(self.state.speed + 0.1),
+            ShortcutAction::SpeedDown => self.state.set_speed(self.state.speed - 0.1),
+            ShortcutAction::SpeedReset => self.state.set_speed(1.0),
+            ShortcutAction::AudioPanel => {
+                self.state.toggle_popover(crate::state::ActivePopover::Audio);
+            }
+            ShortcutAction::SubtitlePanel => {
+                if self.state.is_audio_stage() {
+                    self.state.toggle_popover(crate::state::ActivePopover::Lyrics);
+                } else {
+                    self.state.toggle_popover(crate::state::ActivePopover::Subtitle);
+                }
+            }
+            ShortcutAction::VideoPanel => {
+                if self.state.stage_mode == StageMode::Video && !self.state.audio_only_mode {
+                    self.state.toggle_popover(crate::state::ActivePopover::Video);
+                }
+            }
+            ShortcutAction::PlaylistToggle => {
+                if self.state.mini_mode {
+                    self.state.mini_show_playlist = !self.state.mini_show_playlist;
+                    self.state.sync_mini_window_size(ctx);
+                } else {
+                    self.state.show_playlist = !self.state.show_playlist;
+                }
+            }
+            ShortcutAction::QuickSearch => {
+                self.state.ui.show_quick_search = !self.state.ui.show_quick_search;
+                self.state.ui.quick_search_query.clear();
+                self.state.ui.quick_search_selected = 0;
+            }
+            ShortcutAction::TogglePin => self.state.toggle_pin(ctx),
+            ShortcutAction::ScreenshotWithSub => self.state.take_screenshot_with_sub(true),
+            ShortcutAction::ScreenshotNoSub => self.state.take_screenshot_with_sub(false),
+            ShortcutAction::SaveContactSheet => {
+                if self.state.stage_mode == StageMode::Video && !self.state.audio_only_mode {
+                    self.state.ui.show_contact_sheet = true;
+                }
+            }
+            ShortcutAction::MiniAudioMode => self.state.toggle_mini_mode(ctx),
+            ShortcutAction::SpecsPanel => {
+                if self.state.stage_mode != StageMode::Empty {
+                    self.state.show_specs_card = !self.state.show_specs_card;
+                }
+            }
+            ShortcutAction::ToggleHwdec => self.state.toggle_hwdec_quick(),
+            ShortcutAction::Preferences => {
+                self.state.show_settings = !self.state.show_settings;
+            }
+            ShortcutAction::BossKey => self.state.toggle_boss_key(ctx),
         }
     }
 
@@ -780,12 +923,128 @@ impl CandyWin7App {
     }
 
     pub fn on_exit(&mut self) {
-        self.state.persist_current_position();
+        self.state.persist_current_position_sync();
         self.state.save_settings();
         if let Some(mpv) = &self.state.mpv_opengl {
             mpv.destroy_opengl_render_context();
         }
     }
+}
+
+fn shortcut_allows_repeat(action: candy_core::config::keymaps::ShortcutAction) -> bool {
+    use candy_core::config::keymaps::ShortcutAction;
+    matches!(
+        action,
+        ShortcutAction::SeekBack5s
+            | ShortcutAction::SeekForward5s
+            | ShortcutAction::VolumeUp
+            | ShortcutAction::VolumeDown
+            | ShortcutAction::SpeedUp
+            | ShortcutAction::SpeedDown
+            | ShortcutAction::FrameStepForward
+            | ShortcutAction::FrameStepBackward
+    )
+}
+
+fn egui_key_to_chord(key: Key, modifiers: egui::Modifiers, ctrl_as_cmd: bool) -> Option<String> {
+    let key_name = match key {
+        Key::A => "a",
+        Key::B => "b",
+        Key::C => "c",
+        Key::D => "d",
+        Key::E => "e",
+        Key::F => "f",
+        Key::G => "g",
+        Key::H => "h",
+        Key::I => "i",
+        Key::J => "j",
+        Key::K => "k",
+        Key::L => "l",
+        Key::M => "m",
+        Key::N => "n",
+        Key::O => "o",
+        Key::P => "p",
+        Key::Q => "q",
+        Key::R => "r",
+        Key::S => "s",
+        Key::T => "t",
+        Key::U => "u",
+        Key::V => "v",
+        Key::W => "w",
+        Key::X => "x",
+        Key::Y => "y",
+        Key::Z => "z",
+        Key::Num0 => "0",
+        Key::Num1 => "1",
+        Key::Num2 => "2",
+        Key::Num3 => "3",
+        Key::Num4 => "4",
+        Key::Num5 => "5",
+        Key::Num6 => "6",
+        Key::Num7 => "7",
+        Key::Num8 => "8",
+        Key::Num9 => "9",
+        Key::F1 => "f1",
+        Key::F2 => "f2",
+        Key::F3 => "f3",
+        Key::F4 => "f4",
+        Key::F5 => "f5",
+        Key::F6 => "f6",
+        Key::F7 => "f7",
+        Key::F8 => "f8",
+        Key::F9 => "f9",
+        Key::F10 => "f10",
+        Key::F11 => "f11",
+        Key::F12 => "f12",
+        Key::Space => "space",
+        Key::Enter => "enter",
+        Key::Escape => "escape",
+        Key::Tab => "tab",
+        Key::Backspace => "backspace",
+        Key::ArrowLeft => "left",
+        Key::ArrowRight => "right",
+        Key::ArrowUp => "up",
+        Key::ArrowDown => "down",
+        Key::PageUp => "pageup",
+        Key::PageDown => "pagedown",
+        Key::Home => "home",
+        Key::End => "end",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        Key::Backslash => "\\",
+        Key::Plus => "+",
+        Key::Equals => "=",
+        Key::Minus => "-",
+        Key::Slash => "/",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        Key::Backtick => "`",
+        _ => return None,
+    };
+
+    let mut out = String::with_capacity(24);
+    if ctrl_as_cmd {
+        if modifiers.ctrl || modifiers.mac_cmd {
+            out.push_str("cmd+");
+        }
+    } else {
+        if modifiers.ctrl {
+            out.push_str("ctrl+");
+        }
+        if modifiers.mac_cmd {
+            out.push_str("cmd+");
+        }
+    }
+    if modifiers.alt {
+        out.push_str("alt+");
+    }
+    if modifiers.shift {
+        out.push_str("shift+");
+    }
+    out.push_str(key_name);
+    Some(out)
 }
 
 pub fn resolve_portable_data_dir() -> PathBuf {

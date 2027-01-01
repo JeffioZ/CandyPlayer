@@ -406,5 +406,6 @@
   "ctx_open_url_dots": "Open Network Address…",
   "ctx_goto_time_dots": "Jump to Time…",
   "ctx_contact_sheet_dots": "Export Contact Sheet…",
-  "ctx_gif_snap_dots": "Capture GIF…"
+  "ctx_gif_snap_dots": "Capture GIF…",
+  "err_file_missing_title": "Media file not found or moved"
 }

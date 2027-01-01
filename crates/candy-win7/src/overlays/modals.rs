@@ -142,67 +142,76 @@ pub fn render_folder_import_modal(
 
     let mut choice: Option<u8> = None;
 
+    let clamped_h = 284.0f32.min((stage_rect.height() - 32.0).max(180.0));
+    let body_h = (clamped_h - 48.0 - 54.0).max(60.0);
+
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
         "candy_folder_import",
         stage_rect,
         496.0,
-        284.0,
+        clamped_h,
         tokens,
         |ui| {
             if modal_header_bar(ui, &mut state.icons, &title, tokens) {
                 choice = Some(0);
             }
-            Frame::new()
-                .inner_margin(Margin::symmetric(20, 16))
+            ScrollArea::vertical()
+                .id_salt("candy_folder_import_scroll")
+                .max_height(body_h)
+                .min_scrolled_height(body_h)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.set_min_height(150.0);
                     Frame::new()
-                        .fill(tokens.pill_track)
-                        .stroke(Stroke::new(1.0, tokens.border_subtle))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(12))
+                        .inner_margin(Margin::symmetric(20, 16))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&folder_name)
-                                        .size(FONT_MD)
-                                        .strong()
-                                        .color(tokens.fg_primary),
-                                )
-                                .truncate(),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(&body_msg)
-                                    .size(FONT_SM)
-                                    .color(tokens.fg_secondary),
+                            Frame::new()
+                                .fill(tokens.pill_track)
+                                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&folder_name)
+                                                .size(FONT_MD)
+                                                .strong()
+                                                .color(tokens.fg_primary),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new(&body_msg)
+                                            .size(FONT_SM)
+                                            .color(tokens.fg_secondary),
+                                    );
+                                });
+                            ui.add_space(14.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), 38.0),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    toggle_switch(ui, &mut state.ui.folder_import_remember, tokens);
+                                    ui.add_space(12.0);
+                                    ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.label(
+                                            egui::RichText::new(&remember_lbl)
+                                                .size(FONT_SM)
+                                                .color(tokens.fg_primary),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(&remember_hint)
+                                                .size(FONT_XS)
+                                                .color(tokens.fg_muted),
+                                        );
+                                    });
+                                },
                             );
                         });
-                    ui.add_space(14.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 38.0),
-                        Layout::right_to_left(Align::Center),
-                        |ui| {
-                            toggle_switch(ui, &mut state.ui.folder_import_remember, tokens);
-                            ui.add_space(12.0);
-                            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.label(
-                                    egui::RichText::new(&remember_lbl)
-                                        .size(FONT_SM)
-                                        .color(tokens.fg_primary),
-                                );
-                                ui.label(
-                                    egui::RichText::new(&remember_hint)
-                                        .size(FONT_XS)
-                                        .color(tokens.fg_muted),
-                                );
-                            });
-                        },
-                    );
                 });
 
             modal_footer_bar(ui, tokens, |ui| {
@@ -311,10 +320,7 @@ pub fn render_open_url_modal(
                                 }
                                 if ui.input(|i| i.key_pressed(Key::Escape)) {
                                     action = Some(0);
-                                } else if te.lost_focus()
-                                    && ui.input(|i| i.key_pressed(Key::Enter))
-                                    && valid
-                                {
+                                } else if ui.input(|i| i.key_pressed(Key::Enter)) && valid {
                                     action = Some(1);
                                 }
                                 if has_text {
@@ -451,8 +457,7 @@ pub fn render_goto_time_modal(
                                 }
                                 if ui.input(|i| i.key_pressed(Key::Escape)) {
                                     close = true;
-                                } else if te.lost_focus()
-                                    && ui.input(|i| i.key_pressed(Key::Enter))
+                                } else if ui.input(|i| i.key_pressed(Key::Enter))
                                     && let Some(sec) = valid_sec
                                 {
                                     jump_target = Some(sec);
@@ -553,7 +558,10 @@ pub fn render_quick_search_modal(
     stage_rect: Rect,
     tokens: &ThemeTokens,
 ) {
-    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if ctx.input(|i| {
+        i.key_pressed(Key::Escape)
+            || (i.key_pressed(Key::K) && (i.modifiers.ctrl || i.modifiers.command))
+    }) {
         state.ui.show_quick_search = false;
         return;
     }
@@ -664,7 +672,7 @@ pub fn render_quick_search_modal(
         activate = Some((hit.playlist_idx, hit.history_path.clone()));
     }
 
-    Area::new(Id::unique("candy_qs_card"))
+    let qs_card_resp = Area::new(Id::unique("candy_qs_card"))
         .fixed_pos(Pos2::new(
             stage_rect.center().x,
             stage_rect.top() + top_off + drop_y,
@@ -895,17 +903,24 @@ pub fn render_quick_search_modal(
                             });
                         });
                     });
-            });
+                });
         });
+    ctx.move_to_top(qs_card_resp.response.layer_id);
 
     if let Some((pi, rp)) = activate {
         state.ui.show_quick_search = false;
         if let Some(idx) = pi {
             state.play_index(ctx, idx);
-        } else if let Some(p) = rp
-            && p.exists()
-        {
-            state.ingest_paths(ctx, &[p], true);
+        } else if let Some(p) = rp {
+            if p.exists() {
+                state.ingest_paths(ctx, &[p], true);
+            } else {
+                state.ui.error_card = Some((
+                    state.i18n.tr("err_file_missing_title").to_string(),
+                    p.display().to_string(),
+                    Some(p.to_string_lossy().into_owned()),
+                ));
+            }
         }
     } else if scrim_clicked || ctx.input(|i| i.key_pressed(Key::Escape)) {
         state.ui.show_quick_search = false;
@@ -1183,84 +1198,95 @@ pub fn render_gif_snap_modal(
         .i18n
         .tr_fmt("gif_save_folder_fmt", &[("start", &start_tc), ("end", &end_tc)]);
 
+    let clamped_h = 398.0f32.min((stage_rect.height() - 32.0).max(200.0));
+    let body_h = (clamped_h - 48.0 - 54.0).max(80.0);
+
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
         "candy_gif_snap",
         stage_rect,
         460.0,
-        398.0,
+        clamped_h,
         tokens,
         |ui| {
             if modal_header_bar(ui, &mut state.icons, &title, tokens) {
                 action = Some(0);
             }
-            Frame::new()
-                .inner_margin(Margin::symmetric(20, 14))
+            ScrollArea::vertical()
+                .id_salt("candy_gif_snap_scroll")
+                .max_height(body_h)
+                .min_scrolled_height(body_h)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.set_min_height(266.0);
-                    popover_divider_row(ui, &lbl_start, false, tokens, |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if secondary_button(ui, &lbl_cur, ButtonTone::Normal, false, tokens)
-                            .clicked()
-                        {
-                            state.ui.gif_start_sec =
-                                state.active_position_sec().clamp(0.0, max_start);
-                        }
-                        if secondary_button(ui, "+1s", ButtonTone::Normal, false, tokens).clicked()
-                        {
-                            state.ui.gif_start_sec =
-                                (state.ui.gif_start_sec + 1.0).clamp(0.0, max_start);
-                        }
-                        ui.label(
-                            egui::RichText::new(&start_tc)
-                                .size(FONT_SM)
-                                .monospace()
-                                .color(tokens.fg_primary),
-                        );
-                        if secondary_button(ui, "−1s", ButtonTone::Normal, false, tokens).clicked()
-                        {
-                            state.ui.gif_start_sec = (state.ui.gif_start_sec - 1.0).max(0.0);
-                        }
-                    });
-                    popover_divider_row(ui, &lbl_dur, false, tokens, |ui| {
-                        if let Some(i) = pill_group(
-                            ui,
-                            &["2s", "3s", "5s", "8s", "10s"],
-                            Some(state.ui.gif_duration_idx),
-                            tokens,
-                        ) {
-                            state.ui.gif_duration_idx = i;
-                        }
-                    });
-                    popover_divider_row(ui, &lbl_width, false, tokens, |ui| {
-                        if let Some(i) = pill_group(
-                            ui,
-                            &["480px", "640px", "720px"],
-                            Some(state.ui.gif_width_idx),
-                            tokens,
-                        ) {
-                            state.ui.gif_width_idx = i;
-                        }
-                    });
-                    popover_divider_row(ui, &lbl_fps, true, tokens, |ui| {
-                        if let Some(i) = pill_group(
-                            ui,
-                            &["10 fps", "15 fps", "24 fps"],
-                            Some(state.ui.gif_fps_idx),
-                            tokens,
-                        ) {
-                            state.ui.gif_fps_idx = i;
-                        }
-                    });
-                    if !is_local {
-                        ui.add_space(10.0);
-                        ui.label(
-                            egui::RichText::new(&lbl_local_only)
-                                .size(FONT_XS)
-                                .color(tokens.accent_hdr),
-                        );
-                    }
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(20, 14))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            popover_divider_row(ui, &lbl_start, false, tokens, |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if secondary_button(ui, &lbl_cur, ButtonTone::Normal, false, tokens)
+                                    .clicked()
+                                {
+                                    state.ui.gif_start_sec =
+                                        state.active_position_sec().clamp(0.0, max_start);
+                                }
+                                if secondary_button(ui, "+1s", ButtonTone::Normal, false, tokens)
+                                    .clicked()
+                                {
+                                    state.ui.gif_start_sec =
+                                        (state.ui.gif_start_sec + 1.0).clamp(0.0, max_start);
+                                }
+                                ui.label(
+                                    egui::RichText::new(&start_tc)
+                                        .size(FONT_SM)
+                                        .monospace()
+                                        .color(tokens.fg_primary),
+                                );
+                                if secondary_button(ui, "−1s", ButtonTone::Normal, false, tokens)
+                                    .clicked()
+                                {
+                                    state.ui.gif_start_sec = (state.ui.gif_start_sec - 1.0).max(0.0);
+                                }
+                            });
+                            popover_divider_row(ui, &lbl_dur, false, tokens, |ui| {
+                                if let Some(i) = pill_group(
+                                    ui,
+                                    &["2s", "3s", "5s", "8s", "10s"],
+                                    Some(state.ui.gif_duration_idx),
+                                    tokens,
+                                ) {
+                                    state.ui.gif_duration_idx = i;
+                                }
+                            });
+                            popover_divider_row(ui, &lbl_width, false, tokens, |ui| {
+                                if let Some(i) = pill_group(
+                                    ui,
+                                    &["480px", "640px", "720px"],
+                                    Some(state.ui.gif_width_idx),
+                                    tokens,
+                                ) {
+                                    state.ui.gif_width_idx = i;
+                                }
+                            });
+                            popover_divider_row(ui, &lbl_fps, true, tokens, |ui| {
+                                if let Some(i) = pill_group(
+                                    ui,
+                                    &["10 fps", "15 fps", "24 fps"],
+                                    Some(state.ui.gif_fps_idx),
+                                    tokens,
+                                ) {
+                                    state.ui.gif_fps_idx = i;
+                                }
+                            });
+                            if !is_local {
+                                ui.add_space(10.0);
+                                ui.label(
+                                    egui::RichText::new(&lbl_local_only)
+                                        .size(FONT_XS)
+                                        .color(tokens.accent_hdr),
+                                );
+                            }
+                        });
                 });
 
             modal_footer_bar(ui, tokens, |ui| {

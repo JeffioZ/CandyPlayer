@@ -174,7 +174,7 @@ pub fn show_modal_dialog<R>(
     let clamped_h = height.min((stage_rect.height() - 32.0).max(180.0));
     let mut inner_ret = None;
 
-    Area::new(Id::unique(format!("{id}_card")))
+    let card_resp = Area::new(Id::unique(format!("{id}_card")))
         .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, rise_y))
         .order(Order::Foreground)
         .fade_in(false)
@@ -189,6 +189,7 @@ pub fn show_modal_dialog<R>(
                 inner_ret = Some(add_contents(ui));
             });
         });
+    ctx.move_to_top(card_resp.response.layer_id);
 
     (scrim_clicked, inner_ret.expect("modal contents rendered"))
 }
@@ -1275,6 +1276,27 @@ pub fn settings_row_ex(
     }
 }
 
+const ACTIVE_DROPDOWN_KEY: &str = "candy_active_dropdown_id";
+
+/// Sum raw discrete `MouseWheel` Y deltas for the current frame (avoids `smooth_scroll_delta`
+/// multi-frame inertia causing one physical notch to fire multiple volume/seek steps).
+pub fn raw_wheel_delta_y(ctx: &egui::Context) -> f32 {
+    ctx.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                _ => None,
+            })
+            .sum()
+    })
+}
+
+/// Close any currently open `dropdown_select` menu (e.g. when the enclosing Settings modal closes).
+pub fn close_active_dropdown(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp::<Option<Id>>(Id::unique(ACTIVE_DROPDOWN_KEY), None));
+}
+
 /// Exact GPUI `dropdown_select` (`w: 156, h: 30, px: 10, r: 8` trigger + `l3_modal r=12` scrollable popup with `12px Check`).
 pub fn dropdown_select(
     ui: &mut Ui,
@@ -1287,7 +1309,8 @@ pub fn dropdown_select(
 ) -> Option<usize> {
     let mut picked = None;
     let open_id = ui.make_persistent_id(format!("dd_open_{id}"));
-    let mut is_open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let active_key = Id::unique(ACTIVE_DROPDOWN_KEY);
+    let mut is_open = ui.data(|d| d.get_temp::<Option<Id>>(active_key).flatten() == Some(open_id));
 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
     if resp.clicked() {
@@ -1348,6 +1371,10 @@ pub fn dropdown_select(
     );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if is_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        is_open = false;
     }
 
     if is_open {
@@ -1458,7 +1485,13 @@ pub fn dropdown_select(
         }
     }
 
-    ui.data_mut(|d| d.insert_temp(open_id, is_open));
+    ui.data_mut(|d| {
+        if is_open {
+            d.insert_temp::<Option<Id>>(active_key, Some(open_id));
+        } else if d.get_temp::<Option<Id>>(active_key).flatten() == Some(open_id) {
+            d.insert_temp::<Option<Id>>(active_key, None);
+        }
+    });
     picked
 }
 
@@ -1587,7 +1620,7 @@ pub fn menu_separator(ui: &mut Ui, tokens: &ThemeTokens) {
 }
 
 /// GPUI-style Mac tooltip pill (`h: 28, px: 10, r: 8, l3_modal, border_modal`, optional optical-centered `kbd_badge`).
-/// Zero 1-frame pivot jump (keyed by content hash), `6px` anchor gap, auto-flips below near top edge.
+/// Uses a `160ms` hover-intent delay, zero 1-frame pivot jump (keyed by content hash), `6px` anchor gap, auto-flips below near top edge.
 pub fn show_tooltip_pill(
     ctx: &egui::Context,
     anchor_rect: Rect,
@@ -1595,14 +1628,10 @@ pub fn show_tooltip_pill(
     shortcut: Option<&str>,
     tokens: &ThemeTokens,
 ) {
-    crate::components::motion::mark_tooltip_shown(ctx);
     let key_hash = crate::components::motion::hash_key(&(label, shortcut));
-    let t = crate::components::motion::animate_enter(
-        ctx,
-        "candy_tooltip_pill_enter",
-        key_hash,
-        115.0,
-    );
+    let Some(t) = crate::components::motion::tooltip_hover_alpha(ctx, key_hash) else {
+        return;
+    };
     let travel = crate::components::motion::travel_px(4.0) * (1.0 - t);
     let vp = ctx.input(|i| i.viewport_rect());
     let flip_below = anchor_rect.top() < vp.top() + 58.0;

@@ -303,12 +303,20 @@ fn render_drawer_search_bar(state: &mut PlayerState, ui: &mut egui::Ui, tokens: 
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                 paint_icon_in_rect(ui, &mut state.icons, IconKind::Search, ir, 12.5, tokens.fg_muted);
-                ui.add(
+                let te = ui.add(
                     egui::TextEdit::singleline(&mut state.playlist_filter)
                         .frame(Frame::NONE)
                         .hint_text(&placeholder)
                         .desired_width((inner_w - 46.0).max(40.0)),
                 );
+                if (te.has_focus() || te.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if !state.playlist_filter.is_empty() {
+                        state.playlist_filter.clear();
+                    } else {
+                        state.ui.playlist_search_open = false;
+                        te.surrender_focus();
+                    }
+                }
                 // Always visible Close button: clears query if non-empty, else collapses search bar (1:1 GPUI!)
                 if icon_button(ui, &mut state.icons, IconKind::Close, 20.0, 10.0, tokens, false, false)
                     .clicked()

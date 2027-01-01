@@ -406,5 +406,6 @@
   "ctx_open_url_dots": "ネットワークアドレスを開く…",
   "ctx_goto_time_dots": "時間指定ジャンプ…",
   "ctx_contact_sheet_dots": "サムネイル一覧を書き出し…",
-  "ctx_gif_snap_dots": "GIF を作成…"
+  "ctx_gif_snap_dots": "GIF を作成…",
+  "err_file_missing_title": "メディアファイルが見つからないか移動されました"
 }

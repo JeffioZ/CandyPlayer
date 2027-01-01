@@ -53,8 +53,8 @@ pub fn render_settings_modal(
     tokens: &ThemeTokens,
 ) {
     let mut close = false;
-    let total_w = 780.0f32.min((stage_rect.width() - 32.0).max(560.0));
-    let total_h = 540.0f32.min((stage_rect.height() - 32.0).max(380.0));
+    let total_w = 780.0f32.min((stage_rect.width() - 32.0).max(280.0));
+    let total_h = 540.0f32.min((stage_rect.height() - 32.0).max(180.0));
 
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
@@ -70,8 +70,8 @@ pub fn render_settings_modal(
                 |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                    // 1. Left `196px` vertical `pill_track` Sidebar (MUST explicitly use `Layout::top_down`!)
-                    let sidebar_w = 196.0;
+                    // 1. Left `196px` vertical `pill_track` Sidebar (shrinks cleanly on narrow windows)
+                    let sidebar_w = if total_w < 540.0 { 136.0 } else { 196.0 };
                     ui.allocate_ui_with_layout(
                         Vec2::new(sidebar_w, total_h),
                         Layout::top_down(Align::Min),

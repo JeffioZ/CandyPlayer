@@ -112,8 +112,67 @@ impl Default for VideoTuneState {
     }
 }
 
+pub enum BgTaskResult {
+    DialogCancelled,
+    OpenFiles(Vec<PathBuf>),
+    OpenFolder(PathBuf),
+    FolderScanned {
+        scan: FolderMediaScan,
+        remaining: Vec<PathBuf>,
+        auto_play: bool,
+    },
+    SiblingScanned {
+        paths: Vec<PathBuf>,
+    },
+    ExternalLyrics(PathBuf),
+    ExternalAudio(PathBuf),
+    ExternalSubtitle(PathBuf),
+    ImportM3u8(PathBuf),
+    ExportM3u8(PathBuf),
+    PickScreenshotDir(PathBuf),
+    HeadFingerprint {
+        path: PathBuf,
+        file_size: u64,
+        head_hash: u64,
+    },
+    #[allow(dead_code)]
+    ContactSheetDone(Result<PathBuf, String>),
+    #[allow(dead_code)]
+    GifExportDone(Result<PathBuf, String>),
+}
+
+pub enum DbWriteCmd {
+    UpsertHistory(HistoryEntry),
+    SaveMediaState(candy_core::state::media_state::MediaState),
+}
+
+pub fn spawn_db_writer(db_path: PathBuf) -> std::sync::mpsc::Sender<DbWriteCmd> {
+    let (tx, rx) = std::sync::mpsc::channel::<DbWriteCmd>();
+    let _ = std::thread::Builder::new()
+        .name("candy-db-writer".into())
+        .spawn(move || {
+            let repo = candy_core::storage::db::LibraryDb::open(&db_path)
+                .ok()
+                .map(HistoryRepo::new);
+            while let Ok(cmd) = rx.recv() {
+                if let Some(repo) = &repo {
+                    match cmd {
+                        DbWriteCmd::UpsertHistory(entry) => {
+                            let _ = repo.upsert_history(&entry);
+                        }
+                        DbWriteCmd::SaveMediaState(ms) => {
+                            let _ = repo.save_media_state(ms);
+                        }
+                    }
+                }
+            }
+        });
+    tx
+}
+
 pub struct PlayerState {
     // Engine & dual-backend renderer diagnostics
+    pub egui_ctx: egui::Context,
     pub engine: Arc<dyn PlaybackEngine>,
     pub mpv_opengl: Option<Arc<MpvPlaybackEngine>>,
     pub has_d3d11_video: bool,
@@ -131,6 +190,14 @@ pub struct PlayerState {
     pub icons: IconAtlas,
     pub cadence: CadenceAuraState,
     pub hdr_dimmed: bool,
+
+    // Async background I/O & off-UI-thread SQLite writer
+    pub bg_tx: std::sync::mpsc::Sender<BgTaskResult>,
+    pub bg_rx: std::sync::mpsc::Receiver<BgTaskResult>,
+    pub db_tx: Option<std::sync::mpsc::Sender<DbWriteCmd>>,
+    pub media_loaded: bool,
+    pub last_persisted_pos_sec: f64,
+    pub cached_fingerprint: Option<(PathBuf, u64, u64)>,
 
     // Playback & playlist
     pub playlist: Vec<PlaylistEntry>,
@@ -181,11 +248,14 @@ pub struct PlayerState {
     pub show_goto_time: bool,
     pub goto_time_input: String,
     pub pending_folder_import: Option<FolderMediaScan>,
+    pub pending_folder_remaining: Vec<PathBuf>,
+    pub pending_folder_auto_play: bool,
     pub mini_mode: bool,
     pub mini_show_playlist: bool,
     pub mini_show_clock: bool,
     pub pin_mode: PinMode,
     pub saved_normal_size: Vec2,
+    pub saved_was_maximized: bool,
     pub is_maximized: bool,
     pub is_fullscreen: bool,
     pub hud_last_activity: Instant,
@@ -257,6 +327,11 @@ pub struct OverlayUiState {
     pub toast_meter: Option<f32>,
     pub toast_entered_at: Option<Instant>,
     pub hold_speed_active: Option<f64>,
+    pub hold_right_pressed_at: Option<Instant>,
+    pub hold_right_pre_speed: Option<f64>,
+    pub hold_right_triggered: bool,
+    pub dialog_open: bool,
+    pub export_busy: bool,
     pub error_card: Option<(String, String, Option<String>)>,
     pub recording_hotkey_id: Option<String>,
     pub hotkey_conflict_notice: Option<String>,
@@ -328,6 +403,11 @@ impl Default for OverlayUiState {
             toast_meter: None,
             toast_entered_at: None,
             hold_speed_active: None,
+            hold_right_pressed_at: None,
+            hold_right_pre_speed: None,
+            hold_right_triggered: false,
+            dialog_open: false,
+            export_busy: false,
             error_card: None,
             recording_hotkey_id: None,
             hotkey_conflict_notice: None,
@@ -505,33 +585,46 @@ impl PlayerState {
         self.show_toast("已载入纯音频舞台 & 双语歌词演示曲目");
     }
 
+    fn spawn_bg_dialog<F>(&mut self, name: &'static str, job: F)
+    where
+        F: FnOnce() -> Option<BgTaskResult> + Send + 'static,
+    {
+        if self.ui.dialog_open {
+            return;
+        }
+        self.ui.dialog_open = true;
+        let tx = self.bg_tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let res = job().unwrap_or(BgTaskResult::DialogCancelled);
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+    }
+
     pub fn ingest_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf], auto_play: bool) {
-        use candy_core::config::settings::FolderDropBehavior;
         let mut added_entries = Vec::new();
-        let behavior = self.settings.playback.folder_drop_behavior;
-        for path in paths {
+        for (i, path) in paths.iter().enumerate() {
             if path.is_dir() {
-                let scan = scan_folder_media(path);
-                if !scan.subdir_files.is_empty() && behavior == FolderDropBehavior::Ask {
-                    if !added_entries.is_empty() {
-                        self.append_entries(ctx, added_entries, false);
-                    }
-                    // Match GPUI: ask user whether to include nested subfolders!
-                    self.pending_folder_import = Some(scan);
-                    return;
+                if !added_entries.is_empty() {
+                    self.append_entries(ctx, added_entries, auto_play);
                 }
-                for (file, group) in scan.direct_files {
-                    if let Some(entry) = entry_from_local_path(&file, Some(&group)) {
-                        added_entries.push(entry);
-                    }
-                }
-                if behavior == FolderDropBehavior::IncludeSubfolders {
-                    for (file, group) in scan.subdir_files {
-                        if let Some(entry) = entry_from_local_path(&file, Some(&group)) {
-                            added_entries.push(entry);
-                        }
-                    }
-                }
+                let dir = path.clone();
+                let remaining = paths[i + 1..].to_vec();
+                let tx = self.bg_tx.clone();
+                let ctx_clone = ctx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("candy-folder-scan".into())
+                    .spawn(move || {
+                        let scan = scan_folder_media(&dir);
+                        let _ = tx.send(BgTaskResult::FolderScanned {
+                            scan,
+                            remaining,
+                            auto_play,
+                        });
+                        ctx_clone.request_repaint();
+                    });
+                return;
             } else if let Some(entry) = entry_from_local_path(path, None) {
                 added_entries.push(entry);
             }
@@ -539,10 +632,33 @@ impl PlayerState {
         self.append_entries(ctx, added_entries, auto_play);
     }
 
-    pub fn confirm_folder_import(&mut self, ctx: &egui::Context, include_subdirs: bool) {
-        let Some(scan) = self.pending_folder_import.take() else {
+    fn handle_folder_scanned(
+        &mut self,
+        ctx: &egui::Context,
+        scan: FolderMediaScan,
+        remaining: Vec<PathBuf>,
+        auto_play: bool,
+    ) {
+        use candy_core::config::settings::FolderDropBehavior;
+        let behavior = self.settings.playback.folder_drop_behavior;
+        if !scan.subdir_files.is_empty() && behavior == FolderDropBehavior::Ask {
+            self.pending_folder_import = Some(scan);
+            self.pending_folder_remaining = remaining;
+            self.pending_folder_auto_play = auto_play;
             return;
-        };
+        }
+        let include_subdirs = behavior == FolderDropBehavior::IncludeSubfolders;
+        self.finish_folder_scan(ctx, scan, include_subdirs, remaining, auto_play);
+    }
+
+    fn finish_folder_scan(
+        &mut self,
+        ctx: &egui::Context,
+        scan: FolderMediaScan,
+        include_subdirs: bool,
+        remaining: Vec<PathBuf>,
+        auto_play: bool,
+    ) {
         let mut entries = Vec::new();
         for (file, group) in scan.direct_files {
             if let Some(entry) = entry_from_local_path(&file, Some(&group)) {
@@ -556,7 +672,21 @@ impl PlayerState {
                 }
             }
         }
-        self.append_entries(ctx, entries, true);
+        let played = !entries.is_empty() && auto_play;
+        self.append_entries(ctx, entries, auto_play);
+        if !remaining.is_empty() {
+            self.ingest_paths(ctx, &remaining, auto_play && !played);
+        }
+    }
+
+    pub fn confirm_folder_import(&mut self, ctx: &egui::Context, include_subdirs: bool) {
+        let Some(scan) = self.pending_folder_import.take() else {
+            return;
+        };
+        let remaining = std::mem::take(&mut self.pending_folder_remaining);
+        let auto_play = self.pending_folder_auto_play;
+        self.pending_folder_auto_play = true;
+        self.finish_folder_scan(ctx, scan, include_subdirs, remaining, auto_play);
     }
 
     fn append_entries(
@@ -601,11 +731,17 @@ impl PlayerState {
         self.play_index(ctx, idx);
     }
 
+    pub fn cancel_power_countdown(&mut self) {
+        self.ui.power_countdown_until = None;
+        self.ui.power_countdown_action = None;
+    }
+
     pub fn play_index(&mut self, ctx: &egui::Context, idx: usize) {
         let Some(entry) = self.playlist.get(idx).cloned() else {
             return;
         };
-        self.persist_current_position();
+        self.persist_current_position_force();
+        self.cancel_power_countdown();
         self.current_index = Some(idx);
         self.ab_loop_a = None;
         self.ab_loop_b = None;
@@ -613,6 +749,13 @@ impl PlayerState {
         self.hud_last_activity = Instant::now();
         self.active_popover = None;
         self.ui.last_lyric_active_idx = None;
+        // Reset telemetry & resume-save guards cleanly so old track EOF/duration never bleed into the new track.
+        self.telemetry = EngineTelemetry::default();
+        self.telemetry.paused = false;
+        self.media_loaded = false;
+        self.last_saved_pos_at = Instant::now();
+        self.last_persisted_pos_sec = -1.0;
+        self.cached_fingerprint = None;
 
         // Ephemeral volume boost above 100% resets on media switch (1:1 with CandyPlayer core rule).
         if self.volume > 100 {
@@ -675,6 +818,23 @@ impl PlayerState {
                 let _ = self.engine.set_muted(self.muted);
                 self.apply_video_tune();
 
+                // Compute 64KB head fingerprint once off the UI thread so periodic saves never touch disk I/O.
+                let fp_path = path.clone();
+                let tx = self.bg_tx.clone();
+                let ctx_clone = ctx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("candy-fingerprint".into())
+                    .spawn(move || {
+                        let (file_size, head_hash) =
+                            candy_core::state::media_state::compute_head_fingerprint(&fp_path);
+                        let _ = tx.send(BgTaskResult::HeadFingerprint {
+                            path: fp_path,
+                            file_size,
+                            head_hash,
+                        });
+                        ctx_clone.request_repaint();
+                    });
+
                 self.filename = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -694,15 +854,21 @@ impl PlayerState {
                     self.cover_hash = None;
                 }
 
-                if !self.settings.general.stealth_mode
-                    && let Some(repo) = &self.history
-                {
+                if !self.settings.general.stealth_mode {
                     let now_unix = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
-                    let _ = repo.upsert_history(&HistoryEntry {
-                        path: path.to_string_lossy().into_owned(),
+                    let path_str = path.to_string_lossy().into_owned();
+                    // Preserve existing duration & progress_ratio so reopening a file never zeroes out Recent UI.
+                    let (prev_dur, prev_ratio) = self
+                        .recent_history
+                        .iter()
+                        .find(|h| h.path == path_str)
+                        .map(|h| (h.duration_sec, h.progress_ratio))
+                        .unwrap_or((0.0, 0.0));
+                    let entry_rec = HistoryEntry {
+                        path: path_str.clone(),
                         title: self.track_title.clone(),
                         media_kind: if entry.is_audio {
                             MediaKind::Audio
@@ -710,15 +876,41 @@ impl PlayerState {
                             MediaKind::Video
                         },
                         origin: MediaOrigin::Local,
-                        duration_sec: 0.0,
-                        progress_ratio: 0.0,
+                        duration_sec: prev_dur,
+                        progress_ratio: prev_ratio,
                         format_tags: self.track_spec_badge.clone(),
                         artist: self.track_artist.clone(),
                         album: self.track_album.clone(),
                         last_played_at: now_unix,
-                    });
+                    };
+                    self.update_in_memory_recent_history(entry_rec.clone());
+                    self.enqueue_db_write(DbWriteCmd::UpsertHistory(entry_rec));
                 }
-                self.refresh_recent_history();
+            }
+        }
+        // Always kick the frame scheduler immediately so D3D11 playback/EOF transitions never freeze.
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
+    fn update_in_memory_recent_history(&mut self, entry: HistoryEntry) {
+        self.recent_history.retain(|h| h.path != entry.path);
+        self.recent_history.insert(0, entry);
+        if self.recent_history.len() > 200 {
+            self.recent_history.truncate(200);
+        }
+    }
+
+    fn enqueue_db_write(&self, cmd: DbWriteCmd) {
+        if let Some(tx) = &self.db_tx {
+            let _ = tx.send(cmd);
+        } else if let Some(repo) = &self.history {
+            match cmd {
+                DbWriteCmd::UpsertHistory(entry) => {
+                    let _ = repo.upsert_history(&entry);
+                }
+                DbWriteCmd::SaveMediaState(ms) => {
+                    let _ = repo.save_media_state(ms);
+                }
             }
         }
     }
@@ -740,6 +932,20 @@ impl PlayerState {
     }
 
     pub fn persist_current_position(&mut self) {
+        self.persist_current_position_inner(false, false);
+    }
+
+    pub fn persist_current_position_force(&mut self) {
+        self.persist_current_position_inner(true, false);
+    }
+
+    /// Synchronous final write used on app exit / OS sleep / shutdown so resume progress is
+    /// flushed to SQLite before the process exits.
+    pub fn persist_current_position_sync(&mut self) {
+        self.persist_current_position_inner(true, true);
+    }
+
+    fn persist_current_position_inner(&mut self, force: bool, sync_write: bool) {
         if self.settings.general.stealth_mode {
             return;
         }
@@ -756,52 +962,74 @@ impl PlayerState {
         };
         let pos = self.active_position_sec();
         let dur = self.active_duration_sec();
-        let ratio = if dur > 1.0 {
-            (pos / dur).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
+        // Never overwrite valid resume state before libmpv has reported a real duration!
+        if !self.media_loaded || dur <= 0.5 || !pos.is_finite() || !dur.is_finite() {
+            return;
+        }
+        if !force && self.active_paused() && (pos - self.last_persisted_pos_sec).abs() < 0.25 {
+            return;
+        }
+        self.last_persisted_pos_sec = pos;
+        let ratio = (pos / dur).clamp(0.0, 1.0) as f32;
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let path_str = path.to_string_lossy().into_owned();
+        let history_entry = HistoryEntry {
+            path: path_str.clone(),
+            title: self.track_title.clone(),
+            media_kind: if is_audio {
+                MediaKind::Audio
+            } else {
+                MediaKind::Video
+            },
+            origin: MediaOrigin::Local,
+            duration_sec: dur,
+            progress_ratio: ratio,
+            format_tags: self.track_spec_badge.clone(),
+            artist: self.track_artist.clone(),
+            album: self.track_album.clone(),
+            last_played_at: now_unix,
         };
-        if let Some(repo) = &self.history {
-            let now_unix = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let path_str = path.to_string_lossy().into_owned();
-            let _ = repo.upsert_history(&HistoryEntry {
-                path: path_str.clone(),
-                title: self.track_title.clone(),
-                media_kind: if is_audio {
-                    MediaKind::Audio
+        let (save_pos, completed) =
+            candy_core::state::media_state::MediaState::normalize_resume(pos, dur);
+        let (file_size, head_hash) = self
+            .cached_fingerprint
+            .as_ref()
+            .filter(|(p, _, _)| p == &path)
+            .map(|(_, sz, h)| (*sz, *h))
+            .unwrap_or_else(|| {
+                if sync_write {
+                    candy_core::state::media_state::compute_head_fingerprint(&path)
                 } else {
-                    MediaKind::Video
-                },
-                origin: MediaOrigin::Local,
-                duration_sec: dur,
-                progress_ratio: ratio,
-                format_tags: self.track_spec_badge.clone(),
-                artist: self.track_artist.clone(),
-                album: self.track_album.clone(),
-                last_played_at: now_unix,
+                    (0, 0)
+                }
             });
-            let (save_pos, completed) =
-                candy_core::state::media_state::MediaState::normalize_resume(pos, dur);
-            let (file_size, head_hash) =
-                candy_core::state::media_state::compute_head_fingerprint(&path);
-            let _ = repo.save_media_state(candy_core::state::media_state::MediaState {
-                path: path_str,
-                file_size,
-                head_hash,
-                resume_position_sec: save_pos,
-                duration_sec: dur,
-                completed,
-                audio_track_id: self.telemetry.active_audio_id,
-                primary_sub_id: self.telemetry.active_sub_id,
-                secondary_sub_id: self.telemetry.secondary_sub_id,
-                intro_skip_sec: None,
-                outro_skip_sec: None,
-                play_count: 1,
-                last_played_unix: now_unix,
-            });
+        let media_state = candy_core::state::media_state::MediaState {
+            path: path_str,
+            file_size,
+            head_hash,
+            resume_position_sec: save_pos,
+            duration_sec: dur,
+            completed,
+            audio_track_id: self.telemetry.active_audio_id,
+            primary_sub_id: self.telemetry.active_sub_id,
+            secondary_sub_id: self.telemetry.secondary_sub_id,
+            intro_skip_sec: self.ui.intro_skip_sec,
+            outro_skip_sec: self.ui.outro_skip_sec,
+            play_count: 1,
+            last_played_unix: now_unix,
+        };
+        self.update_in_memory_recent_history(history_entry.clone());
+        if sync_write {
+            if let Some(repo) = &self.history {
+                let _ = repo.upsert_history(&history_entry);
+                let _ = repo.save_media_state(media_state);
+            }
+        } else {
+            self.enqueue_db_write(DbWriteCmd::UpsertHistory(history_entry));
+            self.enqueue_db_write(DbWriteCmd::SaveMediaState(media_state));
         }
     }
 
@@ -872,24 +1100,16 @@ impl PlayerState {
     }
 
     pub fn load_external_lyrics_dialog(&mut self) {
-        if let Some(file) = rfd::FileDialog::new()
-            .set_title("加载歌词文件")
-            .add_filter(
-                "歌词文件",
-                &["lrc", "elrc", "ttml", "yrc", "qrc", "krc", "srt", "vtt", "ass", "txt"],
-            )
-            .pick_file()
-        {
-            if let Some(doc) = load_lyrics_from_file(&file)
-                && !doc.lines.is_empty()
-            {
-                self.lyrics = Some(doc);
-                self.show_lyrics_panel = true;
-                self.show_toast("已加载外部歌词");
-            } else {
-                self.show_toast("歌词文件为空或格式不支持");
-            }
-        }
+        self.spawn_bg_dialog("candy-dlg-lyrics", || {
+            rfd::FileDialog::new()
+                .set_title("加载歌词文件")
+                .add_filter(
+                    "歌词文件",
+                    &["lrc", "elrc", "ttml", "yrc", "qrc", "krc", "srt", "vtt", "ass", "txt"],
+                )
+                .pick_file()
+                .map(BgTaskResult::ExternalLyrics)
+        });
     }
 
     pub fn transition_backdrop(&mut self, ctx: &egui::Context, next_palette: AudioBackdropPalette) {
@@ -914,6 +1134,7 @@ impl PlayerState {
         if self.current_index.is_none() {
             return;
         }
+        self.cancel_power_countdown();
         if self.is_demo_active() {
             self.demo_paused = !self.demo_paused;
             if !self.demo_paused && self.demo_position_sec >= self.demo_duration_sec - 0.1 {
@@ -928,6 +1149,7 @@ impl PlayerState {
     }
 
     pub fn seek_to(&mut self, target_sec: f64) {
+        self.cancel_power_countdown();
         let dur = self.active_duration_sec().max(0.0);
         let clamped = target_sec.clamp(0.0, dur);
         if self.is_demo_active() {
@@ -968,9 +1190,12 @@ impl PlayerState {
     }
 
     pub fn stop_playback(&mut self) {
-        self.persist_current_position();
+        self.persist_current_position_force();
+        self.cancel_power_countdown();
         let _ = self.engine.stop();
         self.current_index = None;
+        self.media_loaded = false;
+        self.cached_fingerprint = None;
         self.stage_mode = StageMode::Empty;
         self.audio_only_mode = false;
         self.demo_paused = true;
@@ -1119,8 +1344,7 @@ impl PlayerState {
         action: candy_core::state::AfterPlayAction,
     ) {
         use candy_core::state::AfterPlayAction;
-        self.ui.power_countdown_until = None;
-        self.ui.power_countdown_action = None;
+        self.cancel_power_countdown();
         match action {
             AfterPlayAction::None => {}
             AfterPlayAction::QuitPlayer => {
@@ -1128,16 +1352,28 @@ impl PlayerState {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             AfterPlayAction::SystemSleep => {
+                let _ = self.engine.set_paused(true);
+                self.telemetry.paused = true;
+                self.persist_current_position_sync();
+                self.save_settings();
                 let _ = self
                     .platform
                     .execute_system_power_action(candy_platform::SystemPowerAction::Sleep);
             }
             AfterPlayAction::LockScreen => {
+                let _ = self.engine.set_paused(true);
+                self.telemetry.paused = true;
+                self.persist_current_position_sync();
+                self.save_settings();
                 let _ = self
                     .platform
                     .execute_system_power_action(candy_platform::SystemPowerAction::LockScreen);
             }
             AfterPlayAction::Shutdown => {
+                let _ = self.engine.set_paused(true);
+                self.telemetry.paused = true;
+                self.persist_current_position_sync();
+                self.save_settings();
                 let _ = self
                     .platform
                     .execute_system_power_action(candy_platform::SystemPowerAction::Shutdown);
@@ -1145,15 +1381,18 @@ impl PlayerState {
         }
     }
 
-    pub fn import_m3u8_dialog(&mut self, ctx: &egui::Context) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("导入播放列表 (.m3u / .m3u8) — CandyPlayer")
-            .add_filter("播放列表", &["m3u8", "m3u"])
-            .pick_file()
-        else {
-            return;
-        };
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+    pub fn import_m3u8_dialog(&mut self, _ctx: &egui::Context) {
+        self.spawn_bg_dialog("candy-dlg-import-m3u8", || {
+            rfd::FileDialog::new()
+                .set_title("导入播放列表 (.m3u / .m3u8) — CandyPlayer")
+                .add_filter("播放列表", &["m3u8", "m3u"])
+                .pick_file()
+                .map(BgTaskResult::ImportM3u8)
+        });
+    }
+
+    fn apply_imported_m3u8(&mut self, ctx: &egui::Context, path: &Path) {
+        let Ok(raw) = std::fs::read_to_string(path) else {
             self.show_toast("读取播放列表失败");
             return;
         };
@@ -1191,14 +1430,17 @@ impl PlayerState {
             self.show_toast("播放列表为空");
             return;
         }
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("导出播放列表 (.m3u8) — CandyPlayer")
-            .set_file_name("CandyPlayer.m3u8")
-            .add_filter("M3U8 播放列表", &["m3u8"])
-            .save_file()
-        else {
-            return;
-        };
+        self.spawn_bg_dialog("candy-dlg-export-m3u8", || {
+            rfd::FileDialog::new()
+                .set_title("导出播放列表 (.m3u8) — CandyPlayer")
+                .set_file_name("CandyPlayer.m3u8")
+                .add_filter("M3U8 播放列表", &["m3u8"])
+                .save_file()
+                .map(BgTaskResult::ExportM3u8)
+        });
+    }
+
+    fn write_exported_m3u8(&mut self, path: &Path) {
         let mut out = String::from("#EXTM3U\n");
         for item in &self.playlist {
             match &item.source {
@@ -1211,13 +1453,20 @@ impl PlayerState {
                 PlaylistSource::Demo(_) => {}
             }
         }
-        if std::fs::write(&path, out).is_ok() {
-            self.show_toast("已导出播放列表");
+        match std::fs::write(path, out) {
+            Ok(()) => self.show_toast("已导出播放列表"),
+            Err(err) => self.show_toast_kind(format!("导出播放列表失败: {err}"), ToastKind::Warning, None),
         }
     }
 
     pub fn prune_missing_playlist_items(&mut self) {
         let before = self.playlist.len();
+        let active_is_missing = self.current_index.and_then(|i| self.playlist.get(i)).is_some_and(
+            |e| matches!(&e.source, PlaylistSource::LocalFile(p) if !p.exists()),
+        );
+        if active_is_missing {
+            self.stop_playback();
+        }
         let active_src = self
             .current_index
             .and_then(|i| self.playlist.get(i))
@@ -1274,41 +1523,42 @@ impl PlayerState {
         }) else {
             return;
         };
-        let Some(parent) = path.parent() else {
+        let Some(parent) = path.parent().map(Path::to_path_buf) else {
             return;
         };
-        let scan = scan_folder_media(parent);
-        if !scan.direct_files.is_empty() {
-            let paths: Vec<PathBuf> = scan.direct_files.into_iter().map(|(p, _)| p).collect();
-            self.ingest_paths(ctx, &paths, false);
-            self.show_toast("已加入同目录剧集");
-        }
+        let tx = self.bg_tx.clone();
+        let ctx_clone = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("candy-sibling-scan".into())
+            .spawn(move || {
+                let scan = scan_folder_media(&parent);
+                let paths: Vec<PathBuf> = scan.direct_files.into_iter().map(|(p, _)| p).collect();
+                let _ = tx.send(BgTaskResult::SiblingScanned { paths });
+                ctx_clone.request_repaint();
+            });
     }
 
     pub fn open_external_audio_dialog(&mut self, _ctx: &egui::Context) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("加载外挂音轨 — CandyPlayer")
-            .add_filter("音频文件", &["mka", "flac", "mp3", "aac", "ogg", "opus", "wav", "ac3", "dts"])
-            .pick_file()
-        {
-            match self.engine.add_external_audio(&path) {
-                Ok(()) => self.show_toast(format!("已加载外挂音轨: {}", display_stem(&path))),
-                Err(e) => self.show_toast(format!("加载音轨失败: {e}")),
-            }
-        }
+        self.spawn_bg_dialog("candy-dlg-ext-audio", || {
+            rfd::FileDialog::new()
+                .set_title("加载外挂音轨 — CandyPlayer")
+                .add_filter(
+                    "音频文件",
+                    &["mka", "flac", "mp3", "aac", "ogg", "opus", "wav", "ac3", "dts"],
+                )
+                .pick_file()
+                .map(BgTaskResult::ExternalAudio)
+        });
     }
 
     pub fn open_external_subtitle_dialog(&mut self, _ctx: &egui::Context) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("加载外挂字幕 — CandyPlayer")
-            .add_filter("字幕文件", &["srt", "ass", "ssa", "vtt", "sup", "sub"])
-            .pick_file()
-        {
-            match self.engine.add_external_subtitle(&path) {
-                Ok(()) => self.show_toast(format!("已加载外挂字幕: {}", display_stem(&path))),
-                Err(e) => self.show_toast(format!("加载字幕失败: {e}")),
-            }
-        }
+        self.spawn_bg_dialog("candy-dlg-ext-sub", || {
+            rfd::FileDialog::new()
+                .set_title("加载外挂字幕 — CandyPlayer")
+                .add_filter("字幕文件", &["srt", "ass", "ssa", "vtt", "sup", "sub"])
+                .pick_file()
+                .map(BgTaskResult::ExternalSubtitle)
+        });
     }
 
     pub fn remove_playlist_index(&mut self, idx: usize) {
@@ -1321,13 +1571,16 @@ impl PlayerState {
             self.stage_mode,
             Instant::now(),
         ));
+        let orig_cur = self.current_index;
+        // Stop & persist resume position BEFORE mutating `self.playlist` when removing the active track!
+        if orig_cur == Some(idx) {
+            self.stop_playback();
+        }
         self.playlist.remove(idx);
-        if let Some(cur) = self.current_index {
-            if cur == idx {
-                self.stop_playback();
-            } else if cur > idx {
-                self.current_index = Some(cur - 1);
-            }
+        if let Some(cur) = orig_cur
+            && cur > idx
+        {
+            self.current_index = Some(cur - 1);
         }
     }
 
@@ -1343,15 +1596,15 @@ impl PlayerState {
         ));
         let sel = std::mem::take(&mut self.ui.playlist_selected);
         let orig_cur = self.current_index;
-        let mut active_removed = false;
+        let active_removed = orig_cur.is_some_and(|c| sel.contains(&c));
+        // Persist & stop BEFORE draining `self.playlist` so the active track's progress is never lost!
+        if active_removed {
+            self.stop_playback();
+        }
         let mut new_cur = None;
         let mut kept = Vec::with_capacity(self.playlist.len());
         for (i, item) in self.playlist.drain(..).enumerate() {
-            if sel.contains(&i) {
-                if orig_cur == Some(i) {
-                    active_removed = true;
-                }
-            } else {
+            if !sel.contains(&i) {
                 if orig_cur == Some(i) {
                     new_cur = Some(kept.len());
                 }
@@ -1360,7 +1613,9 @@ impl PlayerState {
         }
         self.playlist = kept;
         if active_removed || self.playlist.is_empty() {
-            self.stop_playback();
+            if !active_removed {
+                self.stop_playback();
+            }
         } else {
             self.current_index = new_cur;
         }
@@ -1377,8 +1632,9 @@ impl PlayerState {
             self.stage_mode,
             Instant::now(),
         ));
-        self.playlist.clear();
+        // Persist & stop BEFORE clearing `self.playlist` so the active track's progress is saved!
         self.stop_playback();
+        self.playlist.clear();
     }
 
     pub fn undo_playlist_delete(&mut self, ctx: &egui::Context) {
@@ -1499,20 +1755,68 @@ impl PlayerState {
     }
 
     pub fn take_screenshot(&mut self) {
-        let ts = std::time::SystemTime::now()
+        self.take_screenshot_with_sub(self.settings.playback.screenshot_include_subtitles);
+    }
+
+    pub fn take_screenshot_with_sub(&mut self, include_sub: bool) {
+        let ts_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis())
             .unwrap_or(0);
         let dir = self.resolved_screenshot_dir();
         let ext = match self.settings.playback.screenshot_format {
             candy_core::config::settings::ScreenshotFormat::PngLossless => "png",
             candy_core::config::settings::ScreenshotFormat::Jpeg => "jpg",
         };
-        let out = dir.join(format!("candy_shot_{ts}.{ext}"));
-        match self.engine.take_screenshot(&out, self.settings.playback.screenshot_include_subtitles) {
+        let out = dir.join(format!("candy_shot_{ts_ms}.{ext}"));
+        match self.engine.take_screenshot(&out, include_sub) {
             Ok(()) => self.show_toast(format!("截图已保存: {}", out.display())),
             Err(e) => self.show_toast_kind(format!("截图失败: {e}"), ToastKind::Warning, None),
         }
+    }
+
+    pub fn frame_step(&mut self, forward: bool) {
+        if self.current_index.is_none() || self.is_demo_active() {
+            return;
+        }
+        if let Err(err) = self.engine.frame_step(forward) {
+            self.show_toast_kind(format!("逐帧失败: {err}"), ToastKind::Warning, None);
+            return;
+        }
+        self.telemetry.paused = true;
+        self.show_toast(if forward { "下一帧" } else { "上一帧" });
+    }
+
+    pub fn toggle_hwdec_quick(&mut self) {
+        use candy_core::config::settings::DecodeStrategy;
+        let next = match self.settings.advanced.decode_strategy {
+            DecodeStrategy::ForceSoftware => DecodeStrategy::AutoHardwareZeroCopy,
+            _ => DecodeStrategy::ForceSoftware,
+        };
+        self.settings.advanced.decode_strategy = next;
+        let hwdec_val = match next {
+            DecodeStrategy::ForceSoftware => "no",
+            _ => "auto-safe",
+        };
+        let _ = self.engine.set_property_str("hwdec", hwdec_val);
+        self.save_settings();
+        self.show_toast(match next {
+            DecodeStrategy::ForceSoftware => "已切换为软件解码",
+            _ => "已切换为硬件解码（自动安全）",
+        });
+    }
+
+    pub fn toggle_boss_key(&mut self, ctx: &egui::Context) {
+        if !self.settings.general.boss_key_enabled {
+            return;
+        }
+        if self.is_demo_active() {
+            self.demo_paused = true;
+        } else {
+            let _ = self.engine.set_paused(true);
+            self.telemetry.paused = true;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 
     pub fn toggle_pin(&mut self, ctx: &egui::Context) {
@@ -1546,7 +1850,11 @@ impl PlayerState {
         self.active_popover = None;
         self.ui.mini_loop_menu_open = false;
         if self.mini_mode {
-            if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
+            self.saved_was_maximized = self.is_maximized;
+            if !self.is_maximized
+                && !self.is_fullscreen
+                && let Some(rect) = ctx.input(|i| i.viewport().inner_rect)
+            {
                 self.saved_normal_size = rect.size();
             }
             self.is_maximized = false;
@@ -1563,32 +1871,38 @@ impl PlayerState {
             };
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.saved_normal_size));
+            if self.saved_was_maximized {
+                self.saved_was_maximized = false;
+                self.is_maximized = true;
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+            }
         }
     }
 
-    pub fn open_files_dialog(&mut self, ctx: &egui::Context) {
-        let files = rfd::FileDialog::new()
-            .set_title("选择视频或音频文件 — CandyPlayer")
-            .add_filter(
-                "媒体文件",
-                &[
-                    "mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m2ts", "wmv", "rmvb", "flac",
-                    "mp3", "wav", "m4a", "aac", "ogg", "opus", "ape", "alac", "wv", "dsf",
-                ],
-            )
-            .pick_files();
-        if let Some(paths) = files {
-            self.ingest_paths(ctx, &paths, true);
-        }
+    pub fn open_files_dialog(&mut self, _ctx: &egui::Context) {
+        self.spawn_bg_dialog("candy-dlg-open-files", || {
+            rfd::FileDialog::new()
+                .set_title("选择视频或音频文件 — CandyPlayer")
+                .add_filter(
+                    "媒体文件",
+                    &[
+                        "mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m2ts", "wmv", "rmvb",
+                        "flac", "mp3", "wav", "m4a", "aac", "ogg", "opus", "ape", "alac", "wv",
+                        "dsf",
+                    ],
+                )
+                .pick_files()
+                .map(BgTaskResult::OpenFiles)
+        });
     }
 
-    pub fn open_folder_dialog(&mut self, ctx: &egui::Context) {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_title("选择媒体文件夹 — CandyPlayer")
-            .pick_folder()
-        {
-            self.ingest_paths(ctx, &[folder], true);
-        }
+    pub fn open_folder_dialog(&mut self, _ctx: &egui::Context) {
+        self.spawn_bg_dialog("candy-dlg-open-folder", || {
+            rfd::FileDialog::new()
+                .set_title("选择媒体文件夹 — CandyPlayer")
+                .pick_folder()
+                .map(BgTaskResult::OpenFolder)
+        });
     }
 
     pub fn resume_last_or_open(&mut self, ctx: &egui::Context) {
@@ -1618,13 +1932,148 @@ impl PlayerState {
     }
 
     pub fn pick_screenshot_dir(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_title("选择截图与 GIF 保存目录 — CandyPlayer")
-            .pick_folder()
-        {
-            self.settings.playback.screenshot_dir = Some(folder);
-            self.save_settings();
-            self.show_toast("已更新截图保存目录");
+        self.spawn_bg_dialog("candy-dlg-shot-dir", || {
+            rfd::FileDialog::new()
+                .set_title("选择截图与 GIF 保存目录 — CandyPlayer")
+                .pick_folder()
+                .map(BgTaskResult::PickScreenshotDir)
+        });
+    }
+
+    pub fn poll_bg_tasks(&mut self, ctx: &egui::Context) {
+        let mut results = Vec::new();
+        while let Ok(res) = self.bg_rx.try_recv() {
+            results.push(res);
+        }
+        for res in results {
+            match res {
+                BgTaskResult::DialogCancelled => {
+                    self.ui.dialog_open = false;
+                }
+                BgTaskResult::OpenFiles(paths) => {
+                    self.ui.dialog_open = false;
+                    self.ingest_paths(ctx, &paths, true);
+                }
+                BgTaskResult::OpenFolder(folder) => {
+                    self.ui.dialog_open = false;
+                    self.ingest_paths(ctx, &[folder], true);
+                }
+                BgTaskResult::FolderScanned {
+                    scan,
+                    remaining,
+                    auto_play,
+                } => {
+                    self.handle_folder_scanned(ctx, scan, remaining, auto_play);
+                }
+                BgTaskResult::SiblingScanned { paths } => {
+                    let mut existing: std::collections::HashSet<PathBuf> = self
+                        .playlist
+                        .iter()
+                        .filter_map(|e| match &e.source {
+                            PlaylistSource::LocalFile(p) => Some(p.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    let mut new_paths = Vec::new();
+                    for p in paths {
+                        if existing.insert(p.clone()) {
+                            new_paths.push(p);
+                        }
+                    }
+                    if new_paths.is_empty() {
+                        self.show_toast("同目录没有新增剧集");
+                    } else {
+                        let count = new_paths.len();
+                        self.ingest_paths(ctx, &new_paths, false);
+                        self.show_toast(format!("已追加 {count} 个同目录文件"));
+                    }
+                }
+                BgTaskResult::ExternalLyrics(path) => {
+                    self.ui.dialog_open = false;
+                    if let Some(doc) = load_lyrics_from_file(&path) {
+                        self.lyrics = Some(doc);
+                        self.show_lyrics_panel = true;
+                        self.show_toast("已加载外挂歌词");
+                    } else {
+                        self.show_toast_kind("歌词文件解析失败", ToastKind::Warning, None);
+                    }
+                }
+                BgTaskResult::ExternalAudio(path) => {
+                    self.ui.dialog_open = false;
+                    match self.engine.add_external_audio(&path) {
+                        Ok(()) => self.show_toast("已加载外挂音轨"),
+                        Err(e) => {
+                            self.show_toast_kind(format!("加载音轨失败: {e}"), ToastKind::Warning, None)
+                        }
+                    }
+                }
+                BgTaskResult::ExternalSubtitle(path) => {
+                    self.ui.dialog_open = false;
+                    match self.engine.add_external_subtitle(&path) {
+                        Ok(()) => self.show_toast("已加载外挂字幕"),
+                        Err(e) => {
+                            self.show_toast_kind(format!("加载字幕失败: {e}"), ToastKind::Warning, None)
+                        }
+                    }
+                }
+                BgTaskResult::ImportM3u8(path) => {
+                    self.ui.dialog_open = false;
+                    self.apply_imported_m3u8(ctx, &path);
+                }
+                BgTaskResult::ExportM3u8(path) => {
+                    self.ui.dialog_open = false;
+                    self.write_exported_m3u8(&path);
+                }
+                BgTaskResult::PickScreenshotDir(folder) => {
+                    self.ui.dialog_open = false;
+                    self.settings.playback.screenshot_dir = Some(folder);
+                    self.save_settings();
+                    self.show_toast("已更新截图保存目录");
+                }
+                BgTaskResult::HeadFingerprint {
+                    path,
+                    file_size,
+                    head_hash,
+                } => {
+                    let is_current = self
+                        .current_index
+                        .and_then(|i| self.playlist.get(i))
+                        .is_some_and(|e| matches!(&e.source, PlaylistSource::LocalFile(p) if *p == path));
+                    if is_current {
+                        self.cached_fingerprint = Some((path, file_size, head_hash));
+                    }
+                }
+                BgTaskResult::ContactSheetDone(result) => {
+                    self.ui.export_busy = false;
+                    match result {
+                        Ok(out) => self.show_toast_kind(
+                            format!("缩略图已保存: {}", out.display()),
+                            ToastKind::Success,
+                            None,
+                        ),
+                        Err(err) => self.show_toast_kind(
+                            format!("缩略图生成失败: {err}"),
+                            ToastKind::Warning,
+                            None,
+                        ),
+                    }
+                }
+                BgTaskResult::GifExportDone(result) => {
+                    self.ui.export_busy = false;
+                    match result {
+                        Ok(out) => self.show_toast_kind(
+                            format!("GIF 已导出: {}", out.display()),
+                            ToastKind::Success,
+                            None,
+                        ),
+                        Err(err) => self.show_toast_kind(
+                            format!("GIF 导出失败: {err}"),
+                            ToastKind::Warning,
+                            None,
+                        ),
+                    }
+                }
+            }
         }
     }
 
@@ -1696,6 +2145,7 @@ impl PlayerState {
     }
 
     pub fn tick_playback(&mut self, ctx: &egui::Context, d3d11_hud_hidden: bool) {
+        self.poll_bg_tasks(ctx);
         self.poll_update_check();
         let now = Instant::now();
         let dt = (now - self.last_frame_instant).as_secs_f64().min(0.25);
@@ -1719,6 +2169,9 @@ impl PlayerState {
         } else if self.current_index.is_some() {
             let prev_eof = self.telemetry.eof_reached;
             self.telemetry = self.engine.poll_telemetry();
+            if self.telemetry.duration_sec > 0.5 {
+                self.media_loaded = true;
+            }
             if let (Some(a), Some(b)) = (self.ab_loop_a, self.ab_loop_b)
                 && self.telemetry.position_sec >= b
             {
@@ -1755,7 +2208,8 @@ impl PlayerState {
         }
 
         if self.is_fullscreen
-            && (self.ui.cached_clock_hhmm.is_empty() || self.ui.last_clock_poll.elapsed().as_secs() >= 10)
+            && (self.ui.cached_clock_hhmm.is_empty()
+                || self.ui.last_clock_poll.elapsed().as_secs() >= 10)
         {
             self.ui.cached_clock_hhmm = self.platform.local_clock_hhmm();
             self.ui.cached_battery = self.platform.read_battery_status();
@@ -1816,6 +2270,8 @@ impl PlayerState {
     }
 
     fn handle_eof(&mut self, ctx: &egui::Context) {
+        // Persist completed progress BEFORE switching or pausing on EOF!
+        self.persist_current_position_force();
         let mut queue_finished = false;
         match self.loop_mode {
             LoopMode::LoopSingle => {
@@ -1824,6 +2280,9 @@ impl PlayerState {
                     self.demo_paused = false;
                 } else {
                     let _ = self.engine.set_paused(false);
+                    self.telemetry.paused = false;
+                    self.telemetry.eof_reached = false;
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 }
             }
             LoopMode::PauseAfterCurrent => {
@@ -1833,6 +2292,7 @@ impl PlayerState {
                     self.demo_paused = true;
                 } else {
                     let _ = self.engine.set_paused(true);
+                    self.telemetry.paused = true;
                 }
             }
             LoopMode::Sequential => {
@@ -1846,6 +2306,7 @@ impl PlayerState {
                         self.demo_paused = true;
                     } else {
                         let _ = self.engine.set_paused(true);
+                        self.telemetry.paused = true;
                     }
                 }
             }
@@ -1858,6 +2319,9 @@ impl PlayerState {
         if queue_finished
             && self.ui.after_play_action != candy_core::state::AfterPlayAction::None
         {
+            if self.mini_mode {
+                self.toggle_mini_mode(ctx);
+            }
             self.ui.power_countdown_action = Some(self.ui.after_play_action);
             self.ui.power_countdown_until =
                 Some(Instant::now() + std::time::Duration::from_secs(15));

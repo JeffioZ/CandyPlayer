@@ -131,11 +131,12 @@ pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect:
         render_split_drop_zones(state, ctx, stage_rect, &tokens);
     }
 
-    // 8. L4 Scrim + L3 Centered Modals (reset enter animation cleanly on close)
+    // 8. L4 Scrim + L3 Centered Modals (reset enter animation & autofocus flags cleanly on close)
     if state.show_settings {
         settings_modal::render_settings_modal(state, ctx, stage_rect, &tokens);
     } else {
         crate::components::motion::reset_enter(ctx, "candy_settings_modal_enter");
+        crate::components::widgets::close_active_dropdown(ctx);
     }
     if state.pending_folder_import.is_some() {
         modals::render_folder_import_modal(state, ctx, stage_rect, &tokens);
@@ -146,11 +147,13 @@ pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect:
         modals::render_open_url_modal(state, ctx, stage_rect, &tokens);
     } else {
         crate::components::motion::reset_enter(ctx, "candy_open_url_enter");
+        ctx.data_mut(|d| d.insert_temp(Id::unique("candy_open_url_autofocused"), false));
     }
     if state.show_goto_time {
         modals::render_goto_time_modal(state, ctx, stage_rect, &tokens);
     } else {
         crate::components::motion::reset_enter(ctx, "candy_goto_time_enter");
+        ctx.data_mut(|d| d.insert_temp(Id::unique("candy_goto_time_autofocused"), false));
     }
     if state.ui.show_quick_search {
         modals::render_quick_search_modal(state, ctx, stage_rect, &tokens);

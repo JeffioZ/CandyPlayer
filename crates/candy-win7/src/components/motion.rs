@@ -189,6 +189,51 @@ pub fn animate_popover_glide_x(
 }
 
 const TOOLTIP_ACTIVE_FLAG_ID: &str = "candy_tooltip_shown_this_frame";
+const TOOLTIP_INTENT_ID: &str = "candy_tooltip_hover_intent";
+
+#[derive(Clone, Copy)]
+struct TooltipIntentTrack {
+    key: u64,
+    hovered_since: Instant,
+}
+
+/// Returns `Some(alpha)` once the pointer has hovered a tooltip target for `160ms` (or immediately
+/// if another tooltip was already visible recently), keeping 0-FPS idle once faded in.
+pub fn tooltip_hover_alpha(ctx: &egui::Context, key_hash: u64) -> Option<f32> {
+    mark_tooltip_shown(ctx);
+    let now = Instant::now();
+    let delay_ms = if is_reduced_motion() { 60.0 } else { 160.0 };
+    let started = ctx.data_mut(|d| {
+        let slot = d.get_temp_mut_or_insert_with(Id::unique(TOOLTIP_INTENT_ID), || {
+            Some(TooltipIntentTrack {
+                key: key_hash,
+                hovered_since: now,
+            })
+        });
+        match slot {
+            Some(track) if track.key == key_hash => track.hovered_since,
+            _ => {
+                *slot = Some(TooltipIntentTrack {
+                    key: key_hash,
+                    hovered_since: now,
+                });
+                now
+            }
+        }
+    });
+    let elapsed_ms = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
+    if elapsed_ms < delay_ms {
+        let rem = ((delay_ms - elapsed_ms).max(8.0)) as u64;
+        ctx.request_repaint_after(Duration::from_millis(rem));
+        return None;
+    }
+    let fade_ms = motion_secs(115.0) * 1000.0;
+    let raw = ((elapsed_ms - delay_ms) / fade_ms).clamp(0.0, 1.0);
+    if raw < 1.0 {
+        ctx.request_repaint_after(Duration::from_millis(12));
+    }
+    Some(ease_out_quint(raw))
+}
 
 /// Mark that a hover tooltip pill was rendered on this frame.
 pub fn mark_tooltip_shown(ctx: &egui::Context) {
@@ -205,6 +250,9 @@ pub fn reset_tooltip_if_unused(ctx: &egui::Context) {
     });
     if !was_shown {
         reset_enter(ctx, "candy_tooltip_pill_enter");
+        ctx.data_mut(|d| {
+            d.insert_temp::<Option<TooltipIntentTrack>>(Id::unique(TOOLTIP_INTENT_ID), None);
+        });
     }
 }
 

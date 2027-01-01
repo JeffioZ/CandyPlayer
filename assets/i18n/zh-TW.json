@@ -406,5 +406,6 @@
   "ctx_open_url_dots": "開啟網路位址…",
   "ctx_goto_time_dots": "跳轉時間…",
   "ctx_contact_sheet_dots": "匯出預覽牆…",
-  "ctx_gif_snap_dots": "擷取 GIF…"
+  "ctx_gif_snap_dots": "擷取 GIF…",
+  "err_file_missing_title": "媒體檔案不存在或已移動"
 }

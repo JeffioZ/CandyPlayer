@@ -589,8 +589,12 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
             });
     }
 
-    // Suppress mute tooltip while the vertical volume popover is visible
-    if let Some((anchor, label, shortcut)) = hover_tip {
+    // Suppress tooltips while any popover, volume popover, or context menu is open
+    if state.active_popover.is_none()
+        && state.ui.context_menu.is_none()
+        && !vol_pop_open
+        && let Some((anchor, label, shortcut)) = hover_tip
+    {
         show_tooltip_pill(ctx, anchor, &label, shortcut, &tokens);
     }
 }
@@ -643,7 +647,7 @@ fn render_vertical_volume_popover(
     let pop_w = 44.0;
     let pop_h = 148.0;
     let pop_pos = Pos2::new(anchor_btn.center().x, anchor_btn.top() - 8.0);
-    let max_vol = if state.volume > 100 { 200.0f32 } else { 100.0f32 };
+    let mut rail_dragging = false;
 
     let resp = Area::new(Id::unique("candy_vertical_volume_popover"))
         .fixed_pos(pop_pos)
@@ -680,14 +684,16 @@ fn render_vertical_volume_popover(
                                 .color(vol_col),
                         );
                         ui.add_space(8.0);
-                        // Vertical `6×96px` drag/click rail
+                        // GPUI parity: vertical `6×96px` rail uses fixed 0-100% drag scale;
+                        // boost >100% pins fill at 100% in amber (adjustable up to 500% via wheel/keys).
                         let (hit_rect, rail_resp) =
                             ui.allocate_exact_size(Vec2::new(24.0, 96.0), Sense::click_and_drag());
+                        rail_dragging = rail_resp.dragged();
                         let track = Rect::from_center_size(hit_rect.center(), Vec2::new(6.0, 96.0));
                         let ratio = if state.muted {
                             0.0
                         } else {
-                            (f32::from(state.volume) / max_vol).clamp(0.0, 1.0)
+                            (f32::from(state.volume.min(100)) / 100.0).clamp(0.0, 1.0)
                         };
                         let fill_col = if state.volume > 100 && !state.muted {
                             tokens.accent_hdr
@@ -724,7 +730,7 @@ fn render_vertical_volume_popover(
                             && let Some(p) = rail_resp.interact_pointer_pos()
                         {
                             let r = ((track.bottom() - p.y) / track.height()).clamp(0.0, 1.0);
-                            let new_vol = (r * max_vol).round() as u16;
+                            let new_vol = (r * 100.0).round() as u16;
                             if new_vol != state.volume || state.muted {
                                 state.set_volume(new_vol);
                             }
@@ -737,14 +743,15 @@ fn render_vertical_volume_popover(
     let pointer_inside = ctx
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|p| pop_rect.contains(p));
-    let dragging = ctx.input(|i| i.pointer.primary_down()) && pointer_inside;
-    if pointer_inside || dragging {
+    if pointer_inside || rail_dragging {
         state.ui.volume_popover_hover_until = Some(Instant::now() + Duration::from_millis(140));
-        let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
-        if scroll_y.abs() > 1.0 {
-            let delta = if scroll_y > 0.0 { 5i32 } else { -5i32 };
-            let next = (i32::from(state.volume) + delta).clamp(0, 500) as u16;
-            state.set_volume(next);
+        if pointer_inside {
+            let scroll_y = crate::components::widgets::raw_wheel_delta_y(ctx);
+            if scroll_y.abs() > 0.01 {
+                let delta = if scroll_y > 0.0 { 5i32 } else { -5i32 };
+                let next = (i32::from(state.volume) + delta).clamp(0, 500) as u16;
+                state.set_volume(next);
+            }
         }
     }
 }
