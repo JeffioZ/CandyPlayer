@@ -5,7 +5,7 @@
 #[cfg(target_family = "windows")]
 mod combase_compat;
 
-#[cfg(target_family = "windows")]
+#[cfg(all(target_family = "windows", target_vendor = "win7"))]
 use oldwin_targets as _;
 
 fn main() {

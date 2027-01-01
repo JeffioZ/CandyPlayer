@@ -29,13 +29,17 @@ fn main() {
     #[cfg(target_family = "windows")]
     {
         // Configure Windows 7-compatible PE subsystem (/SUBSYSTEM:WINDOWS,6.0 + /ENTRY:mainCRTStartup)
-        // in release builds only (keep console subsystem for debug/test runs), and link YY-Thunks
-        // (Win7 API polyfills) + VC-LTL5 (system msvcrt.dll CRT redirection).
+        // and YY-Thunks/VC-LTL5 redirection when targeting `x86_64-win7-windows-msvc`.
         let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
-        if is_release {
-            oldwin::overwrite_subsystem(oldwin::Subsystem::Windows);
+        let is_win7_target = std::env::var("TARGET")
+            .as_deref()
+            .is_ok_and(|t| t.contains("-win7-"));
+        if is_win7_target {
+            if is_release {
+                oldwin::overwrite_subsystem(oldwin::Subsystem::Windows);
+            }
+            oldwin::inject();
         }
-        oldwin::inject();
 
         // Delay-load combase.dll so combase_compat.rs transparently redirects it to ole32.dll on Win7 SP1.
         println!("cargo:rustc-link-lib=delayimp");
