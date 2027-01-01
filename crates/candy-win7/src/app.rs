@@ -36,7 +36,7 @@ impl CandyWin7App {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         egui_ctx: &egui::Context,
-        data_dir: PathBuf,
+        data_paths: candy_core::config::DataPaths,
         settings: Settings,
         engine: Arc<dyn PlaybackEngine>,
         mpv_opengl: Option<Arc<MpvPlaybackEngine>>,
@@ -47,7 +47,7 @@ impl CandyWin7App {
     ) -> Self {
         let loaded_cjk_font = setup_candy_fonts(egui_ctx);
         let i18n = I18nDict::load(settings.general.language);
-        let db_path = data_dir.join("library.sqlite");
+        let db_path = resolve_migrated_db_path(&data_paths);
         let history = LibraryDb::open(&db_path).ok().map(HistoryRepo::new);
         let recent_history = history
             .as_ref()
@@ -66,10 +66,19 @@ impl CandyWin7App {
 
         let platform = candy_platform::create_platform_services();
         let keymaps = candy_core::config::keymaps::KeymapTable::load_or_default(
-            &data_dir.join("keymaps.toml"),
+            &data_paths.keymaps_toml,
         );
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         let db_tx = Some(crate::state::spawn_db_writer(db_path));
+
+        let init_pin = settings.general.pin_mode;
+        let init_stealth_armed = settings.general.stealth_mode;
+        let init_on_top = init_pin == PinMode::Always;
+        if init_on_top {
+            egui_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(
+                egui::WindowLevel::AlwaysOnTop,
+            ));
+        }
 
         let mut state = PlayerState {
             egui_ctx: egui_ctx.clone(),
@@ -80,7 +89,11 @@ impl CandyWin7App {
             renderer_diag,
             loaded_cjk_font,
             close_requested: false,
-            data_dir,
+            data_dir: data_paths.root,
+            is_portable: data_paths.is_portable,
+            config_path: data_paths.config_toml,
+            keymaps_path: data_paths.keymaps_toml,
+            cache_dir: data_paths.cache_dir,
             settings,
             i18n,
             history,
@@ -88,6 +101,9 @@ impl CandyWin7App {
             icons: IconAtlas::default(),
             cadence: CadenceAuraState::default(),
             hdr_dimmed: false,
+            display_hdr_enabled: false,
+            force_sdr_map_override: false,
+            cached_gpus: None,
             bg_tx,
             bg_rx,
             db_tx,
@@ -108,6 +124,10 @@ impl CandyWin7App {
             loop_mode: LoopMode::LoopPlaylist,
             ab_loop_a: None,
             ab_loop_b: None,
+            intro_skipped_for_track: false,
+            outro_triggered_for_track: false,
+            last_seek_instant: None,
+            hardware_fallback_shown: false,
             video_tune: VideoTuneState::default(),
             sub_delay_sec: 0.0,
             sub_scale: 1.0,
@@ -143,7 +163,10 @@ impl CandyWin7App {
             mini_mode: false,
             mini_show_playlist: false,
             mini_show_clock: false,
-            pin_mode: PinMode::Off,
+            pin_mode: init_pin,
+            last_applied_on_top: init_on_top,
+            stealth_armed: init_stealth_armed,
+            stealth_hidden: false,
             saved_normal_size: Vec2::new(1120.0, 680.0),
             saved_was_maximized: false,
             is_maximized: false,
@@ -156,6 +179,7 @@ impl CandyWin7App {
             ui: crate::state::OverlayUiState::default(),
         };
 
+        state.apply_engine_smart_policy();
         apply_candy_visuals(egui_ctx, &state.tokens());
 
         if !initial_files.is_empty() {
@@ -172,6 +196,34 @@ impl CandyWin7App {
 
     pub fn sync_window_maximized(&mut self, maximized: bool) {
         self.state.is_maximized = maximized;
+    }
+
+    pub fn on_window_minimized(&mut self) {
+        if self.state.settings.playback.pause_on_minimize_or_lock && self.state.is_playing() {
+            self.state.toggle_play_pause();
+        }
+    }
+
+    pub fn on_cursor_entered(&mut self) {
+        self.state.stealth_hidden = false;
+        if self.state.settings.general.stealth_mode {
+            self.state.stealth_armed = true;
+        }
+    }
+
+    pub fn on_cursor_left(&mut self) {
+        if self.state.settings.general.stealth_mode
+            && self.state.stealth_armed
+            && self.state.active_popover.is_none()
+            && !self.any_modal_open()
+        {
+            self.state.stealth_hidden = true;
+        }
+    }
+
+    #[cfg(target_family = "windows")]
+    pub fn is_stealth_cloaked(&self) -> bool {
+        self.state.stealth_hidden
     }
 
     pub fn settings(&self) -> &Settings {
@@ -225,6 +277,7 @@ impl CandyWin7App {
             && self.state.stage_mode == StageMode::Video
             && !self.state.audio_only_mode
             && !self.state.mini_mode
+            && !self.state.stealth_hidden
             && !self.state.is_demo_active()
     }
 
@@ -281,7 +334,9 @@ impl CandyWin7App {
         self.state.tick_playback(ctx, true);
     }
 
-    /// Rebuild cached GPU textures after a D3D11 `DXGI_ERROR_DEVICE_REMOVED` recovery.
+    /// Refresh derived textures after a D3D11 `DXGI_ERROR_DEVICE_REMOVED` recovery.
+    /// `D3d11DcompRenderer::texture_shadows` already re-uploads active egui textures (including
+    /// `cover_tex`), so we preserve `cover_tex` and only rebuild rasterized icons & backdrop!
     pub fn invalidate_gpu_textures(&mut self, ctx: &egui::Context) {
         self.state.icons.clear();
         self.state.cadence.invalidate_texture();
@@ -292,8 +347,6 @@ impl CandyWin7App {
         );
         self.state.backdrop_tex = Some(backdrop);
         self.state.prev_backdrop_tex = None;
-        self.state.cover_tex = None;
-        self.state.cover_hash = None;
     }
 
     fn any_modal_open(&self) -> bool {
@@ -382,6 +435,9 @@ impl CandyWin7App {
             && !alt
             && (!modal_open || self.state.ui.show_quick_search)
         {
+            if self.state.mini_mode {
+                self.state.toggle_mini_mode(ctx);
+            }
             self.state.ui.show_quick_search = !self.state.ui.show_quick_search;
             self.state.ui.quick_search_query.clear();
             self.state.ui.quick_search_selected = 0;
@@ -507,9 +563,15 @@ impl CandyWin7App {
                     }
                 }
                 Key::U if c && !a && !s => {
+                    if self.state.mini_mode {
+                        self.state.toggle_mini_mode(ctx);
+                    }
                     self.state.show_open_url = true;
                 }
                 Key::G if c && !a && !s => {
+                    if self.state.mini_mode {
+                        self.state.toggle_mini_mode(ctx);
+                    }
                     self.state.show_goto_time = true;
                 }
                 Key::Z if c && !a && !s => {
@@ -603,6 +665,9 @@ impl CandyWin7App {
                 }
             }
             ShortcutAction::QuickSearch => {
+                if self.state.mini_mode {
+                    self.state.toggle_mini_mode(ctx);
+                }
                 self.state.ui.show_quick_search = !self.state.ui.show_quick_search;
                 self.state.ui.quick_search_query.clear();
                 self.state.ui.quick_search_selected = 0;
@@ -612,17 +677,26 @@ impl CandyWin7App {
             ShortcutAction::ScreenshotNoSub => self.state.take_screenshot_with_sub(false),
             ShortcutAction::SaveContactSheet => {
                 if self.state.stage_mode == StageMode::Video && !self.state.audio_only_mode {
+                    if self.state.mini_mode {
+                        self.state.toggle_mini_mode(ctx);
+                    }
                     self.state.ui.show_contact_sheet = true;
                 }
             }
             ShortcutAction::MiniAudioMode => self.state.toggle_mini_mode(ctx),
             ShortcutAction::SpecsPanel => {
                 if self.state.stage_mode != StageMode::Empty {
+                    if self.state.mini_mode {
+                        self.state.toggle_mini_mode(ctx);
+                    }
                     self.state.show_specs_card = !self.state.show_specs_card;
                 }
             }
             ShortcutAction::ToggleHwdec => self.state.toggle_hwdec_quick(),
             ShortcutAction::Preferences => {
+                if self.state.mini_mode {
+                    self.state.toggle_mini_mode(ctx);
+                }
                 self.state.show_settings = !self.state.show_settings;
             }
             ShortcutAction::BossKey => self.state.toggle_boss_key(ctx),
@@ -630,7 +704,7 @@ impl CandyWin7App {
     }
 
     fn draw_window_resize_borders(&self, ctx: &egui::Context, rect: Rect) {
-        if self.state.is_maximized || self.state.is_fullscreen {
+        if self.state.mini_mode || self.state.is_maximized || self.state.is_fullscreen {
             return;
         }
         let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
@@ -668,6 +742,65 @@ impl CandyWin7App {
             ctx.set_cursor_icon(icon);
             if ctx.input(|i| i.pointer.primary_pressed()) {
                 ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            }
+        }
+    }
+
+    fn handle_media_stage_pointer(&mut self, ctx: &egui::Context, sense: &egui::Response) {
+        let left_act = if self.state.settings.playback.click_canvas_to_pause {
+            candy_core::config::settings::MouseClickAction::TogglePlayPause
+        } else {
+            self.state.settings.playback.mouse_left_click
+        };
+        if sense.secondary_clicked()
+            && let Some(pos) = sense.interact_pointer_pos()
+        {
+            self.state.ui.context_menu = Some(crate::state::ContextMenuKind::Canvas { pos });
+        } else if sense.middle_clicked() {
+            let act = self.state.settings.playback.mouse_middle_click;
+            self.execute_mouse_action(act, ctx);
+        } else if sense.double_clicked() {
+            let act = self.state.settings.playback.mouse_left_double_click;
+            self.execute_mouse_action(act, ctx);
+        } else if left_act == candy_core::config::settings::MouseClickAction::DragWindow
+            && crate::components::widgets::should_start_window_drag(
+                ctx,
+                sense,
+                self.state.is_fullscreen,
+            )
+        {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        } else if sense.clicked() {
+            if self.state.active_popover.is_some() || self.state.ui.context_menu.is_some() {
+                self.state.active_popover = None;
+                self.state.ui.context_menu = None;
+            } else if left_act != candy_core::config::settings::MouseClickAction::DragWindow {
+                self.execute_mouse_action(left_act, ctx);
+            }
+        }
+        if sense.hovered()
+            && self.state.active_popover.is_none()
+            && self.state.ui.context_menu.is_none()
+            && !self.any_modal_open()
+        {
+            let sy = crate::components::widgets::raw_wheel_delta_y(ctx);
+            if sy.abs() > 0.01 {
+                match self.state.settings.playback.mouse_wheel {
+                    candy_core::config::settings::MouseWheelAction::Volume => {
+                        let delta = if sy > 0.0 { 5i32 } else { -5i32 };
+                        let next = (i32::from(self.state.volume) + delta).clamp(0, 500) as u16;
+                        self.state.set_volume(next);
+                    }
+                    candy_core::config::settings::MouseWheelAction::Seek => {
+                        let step = if sy > 0.0 {
+                            f64::from(self.state.settings.playback.seek_forward_secs)
+                        } else {
+                            -f64::from(self.state.settings.playback.seek_backward_secs)
+                        };
+                        self.state.seek_relative(step);
+                    }
+                    candy_core::config::settings::MouseWheelAction::None => {}
+                }
             }
         }
     }
@@ -720,62 +853,7 @@ impl CandyWin7App {
             Id::unique("candy_video_canvas_click"),
             Sense::click_and_drag(),
         );
-        let left_act = if self.state.settings.playback.click_canvas_to_pause {
-            candy_core::config::settings::MouseClickAction::TogglePlayPause
-        } else {
-            self.state.settings.playback.mouse_left_click
-        };
-        if sense.secondary_clicked()
-            && let Some(pos) = sense.interact_pointer_pos()
-        {
-            self.state.ui.context_menu = Some(crate::state::ContextMenuKind::Canvas { pos });
-        } else if sense.middle_clicked() {
-            let act = self.state.settings.playback.mouse_middle_click;
-            self.execute_mouse_action(act, ui.ctx());
-        } else if sense.double_clicked() {
-            let act = self.state.settings.playback.mouse_left_double_click;
-            self.execute_mouse_action(act, ui.ctx());
-        } else if left_act == candy_core::config::settings::MouseClickAction::DragWindow
-            && crate::components::widgets::should_start_window_drag(
-                ui.ctx(),
-                &sense,
-                self.state.is_fullscreen,
-            )
-        {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        } else if sense.clicked() {
-            if self.state.active_popover.is_some() || self.state.ui.context_menu.is_some() {
-                self.state.active_popover = None;
-                self.state.ui.context_menu = None;
-            } else if left_act != candy_core::config::settings::MouseClickAction::DragWindow {
-                self.execute_mouse_action(left_act, ui.ctx());
-            }
-        }
-        if sense.hovered()
-            && self.state.active_popover.is_none()
-            && self.state.ui.context_menu.is_none()
-            && !self.any_modal_open()
-        {
-            let sy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
-            if sy.abs() > 1.0 {
-                match self.state.settings.playback.mouse_wheel {
-                    candy_core::config::settings::MouseWheelAction::Volume => {
-                        let delta = if sy > 0.0 { 5i32 } else { -5i32 };
-                        let next = (i32::from(self.state.volume) + delta).clamp(0, 500) as u16;
-                        self.state.set_volume(next);
-                    }
-                    candy_core::config::settings::MouseWheelAction::Seek => {
-                        let step = if sy > 0.0 {
-                            f64::from(self.state.settings.playback.seek_forward_secs)
-                        } else {
-                            -f64::from(self.state.settings.playback.seek_backward_secs)
-                        };
-                        self.state.seek_relative(step);
-                    }
-                    candy_core::config::settings::MouseWheelAction::None => {}
-                }
-            }
-        }
+        self.handle_media_stage_pointer(ui.ctx(), &sense);
     }
 
     fn execute_mouse_action(
@@ -809,6 +887,11 @@ impl CandyWin7App {
             .frame(Frame::NONE.fill(stage_bg))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
+                if self.state.stealth_hidden {
+                    ui.painter()
+                        .rect_filled(rect, 0.0, self.state.tokens().l0_stage);
+                    return;
+                }
                 self.draw_window_resize_borders(&ctx, rect);
 
                 if self.state.mini_mode {
@@ -847,26 +930,7 @@ impl CandyWin7App {
                         Id::unique("candy_audio_stage_ctx"),
                         Sense::click_and_drag(),
                     );
-                    if bg_sense.secondary_clicked()
-                        && let Some(pos) = bg_sense.interact_pointer_pos()
-                    {
-                        self.state.ui.context_menu =
-                            Some(crate::state::ContextMenuKind::Canvas { pos });
-                    } else if bg_sense.double_clicked() {
-                        self.state.toggle_fullscreen(&ctx);
-                    } else if crate::components::widgets::should_start_window_drag(
-                        &ctx,
-                        &bg_sense,
-                        self.state.is_fullscreen,
-                    ) {
-                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    } else if bg_sense.clicked()
-                        && (self.state.active_popover.is_some()
-                            || self.state.ui.context_menu.is_some())
-                    {
-                        self.state.active_popover = None;
-                        self.state.ui.context_menu = None;
-                    }
+                    self.handle_media_stage_pointer(&ctx, &bg_sense);
                     render_audio_stage(&mut self.state, ui, rect);
                 } else {
                     self.render_video_stage(ui, rect);
@@ -923,7 +987,11 @@ impl CandyWin7App {
     }
 
     pub fn on_exit(&mut self) {
-        self.state.persist_current_position_sync();
+        if self.state.settings.general.clear_history_on_exit {
+            self.state.clear_history_on_exit_if_configured();
+        } else {
+            self.state.persist_current_position_sync();
+        }
         self.state.save_settings();
         if let Some(mpv) = &self.state.mpv_opengl {
             mpv.destroy_opengl_render_context();
@@ -1047,11 +1115,27 @@ fn egui_key_to_chord(key: Key, modifiers: egui::Modifiers, ctrl_as_cmd: bool) ->
     Some(out)
 }
 
-pub fn resolve_portable_data_dir() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        return dir.join("data");
+/// Load `config.toml` from `DataPaths`, migrating legacy `settings.toml` cleanly on first run.
+pub fn load_settings_with_migration(paths: &candy_core::config::DataPaths) -> Settings {
+    if paths.config_toml.is_file() {
+        return Settings::load_or_default(&paths.config_toml);
     }
-    PathBuf::from("data")
+    let legacy = paths.root.join("settings.toml");
+    if legacy.is_file() {
+        let s = Settings::load_or_default(&legacy);
+        let _ = s.save_atomic(&paths.config_toml);
+        return s;
+    }
+    Settings::load_or_default(&paths.config_toml)
+}
+
+/// Use canonical `library.db` from `DataPaths`, copying legacy `library.sqlite` if needed.
+fn resolve_migrated_db_path(paths: &candy_core::config::DataPaths) -> PathBuf {
+    if !paths.library_db.is_file() {
+        let legacy = paths.root.join("library.sqlite");
+        if legacy.is_file() {
+            let _ = std::fs::copy(&legacy, &paths.library_db);
+        }
+    }
+    paths.library_db.clone()
 }

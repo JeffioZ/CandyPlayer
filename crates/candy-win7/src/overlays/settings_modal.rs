@@ -255,7 +255,11 @@ pub fn render_settings_modal(
                                     let mode_tag = format!(
                                         "v{} · {}",
                                         env!("CARGO_PKG_VERSION"),
-                                        state.i18n.tr("portable_badge")
+                                        state.i18n.tr(if state.is_portable {
+                                            "portable_badge"
+                                        } else {
+                                            "standard_badge"
+                                        })
                                     );
                                     let foot_cy = foot_r.top() + 18.0;
                                     ui.painter().text(
@@ -436,6 +440,17 @@ fn render_tab_general(
     let lbl_chrome = state.i18n.tr("set_chrome_lock").to_string();
     let hint_chrome = state.i18n.tr("set_chrome_lock_hint").to_string();
 
+    let o_fit_win = state.i18n.tr("opt_win_fit_window").to_string();
+    let o_fit_med = state.i18n.tr("opt_win_fit_media").to_string();
+    let o_fit_fix = state.i18n.tr("opt_win_fixed_width").to_string();
+    let lbl_rem_geom = state.i18n.tr("set_remember_geom").to_string();
+    let hint_rem_geom = state.i18n.tr("set_remember_geom_hint").to_string();
+    let o_pin_off = state.i18n.tr("opt_pin_off").to_string();
+    let o_pin_play = state.i18n.tr("opt_pin_playing").to_string();
+    let o_pin_always = state.i18n.tr("opt_pin_always").to_string();
+    let lbl_multi = state.i18n.tr("set_multi_instance").to_string();
+    let hint_multi = state.i18n.tr("set_multi_instance_hint").to_string();
+
     settings_group(ui, &grp_win, tokens, |ui| {
         let (beh_idx, open_win_hint) = match state.settings.general.open_window_behavior {
             OpenWindowBehavior::KeepWindow => (
@@ -452,9 +467,12 @@ fn render_tab_general(
             ),
         };
         settings_row(ui, &lbl_open_win, Some(open_win_hint), false, tokens, |ui| {
-            if let Some(i) =
-                pill_group(ui, &["适应窗口", "适应画面", "定宽去黑边"], Some(beh_idx), tokens)
-            {
+            if let Some(i) = pill_group(
+                ui,
+                &[o_fit_win.as_str(), o_fit_med.as_str(), o_fit_fix.as_str()],
+                Some(beh_idx),
+                tokens,
+            ) {
                 state.settings.general.open_window_behavior = match i {
                     0 => OpenWindowBehavior::KeepWindow,
                     1 => OpenWindowBehavior::FitVideo,
@@ -465,8 +483,8 @@ fn render_tab_general(
         });
         settings_row(
             ui,
-            "记住窗口位置与尺寸",
-            Some("重启后恢复上次窗口位置和大小；原显示器断开时自动居中回落主屏"),
+            &lbl_rem_geom,
+            Some(&hint_rem_geom),
             false,
             tokens,
             |ui| {
@@ -483,7 +501,12 @@ fn render_tab_general(
             PinMode::Always => 2,
         };
         settings_row(ui, &lbl_pin, None, false, tokens, |ui| {
-            if let Some(i) = pill_group(ui, &["普通", "播放时", "始终"], Some(pin_idx), tokens) {
+            if let Some(i) = pill_group(
+                ui,
+                &[o_pin_off.as_str(), o_pin_play.as_str(), o_pin_always.as_str()],
+                Some(pin_idx),
+                tokens,
+            ) {
                 state.settings.general.pin_mode = match i {
                     0 => PinMode::Off,
                     1 => PinMode::WhilePlaying,
@@ -492,6 +515,7 @@ fn render_tab_general(
                 state.pin_mode = state.settings.general.pin_mode;
                 let on_top = matches!(state.pin_mode, PinMode::Always)
                     || (matches!(state.pin_mode, PinMode::WhilePlaying) && state.is_playing());
+                state.last_applied_on_top = on_top;
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if on_top {
                     egui::WindowLevel::AlwaysOnTop
                 } else {
@@ -515,8 +539,8 @@ fn render_tab_general(
         });
         settings_row(
             ui,
-            "允许多开程序",
-            Some("开启后可同时运行多个播放窗口；关闭时重复启动会唤起已有窗口"),
+            &lbl_multi,
+            Some(&hint_multi),
             true,
             tokens,
             |ui| {
@@ -540,6 +564,12 @@ fn render_tab_general(
     settings_group(ui, &grp_privacy, tokens, |ui| {
         settings_row(ui, &lbl_stealth, Some(&hint_stealth), false, tokens, |ui| {
             if toggle_switch(ui, &mut state.settings.general.stealth_mode, tokens).clicked() {
+                if state.settings.general.stealth_mode {
+                    state.stealth_armed = true;
+                } else {
+                    state.stealth_armed = false;
+                    state.stealth_hidden = false;
+                }
                 state.save_settings();
             }
         });
@@ -654,16 +684,24 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             FolderDropBehavior::IncludeSubfolders => 1,
             FolderDropBehavior::CurrentOnly => 2,
         };
+        let lbl_folder_drop = state.i18n.tr("set_folder_drop").to_string();
+        let hint_folder_drop = state.i18n.tr("set_folder_drop_hint").to_string();
+        let o_f_ask = state.i18n.tr("opt_folder_ask").to_string();
+        let o_f_sub = state.i18n.tr("opt_folder_sub").to_string();
+        let o_f_dir = state.i18n.tr("opt_folder_direct").to_string();
         settings_row(
             ui,
-            "导入文件夹子目录",
-            Some("拖拽或打开含子目录的文件夹时的默认处理方式"),
+            &lbl_folder_drop,
+            Some(&hint_folder_drop),
             false,
             tokens,
             |ui| {
-                if let Some(i) =
-                    pill_group(ui, &["每次询问", "自动包含", "仅当前目录"], Some(f_idx), tokens)
-                {
+                if let Some(i) = pill_group(
+                    ui,
+                    &[o_f_ask.as_str(), o_f_sub.as_str(), o_f_dir.as_str()],
+                    Some(f_idx),
+                    tokens,
+                ) {
                     state.settings.playback.folder_drop_behavior = match i {
                         0 => FolderDropBehavior::Ask,
                         1 => FolderDropBehavior::IncludeSubfolders,
@@ -698,6 +736,11 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             AfterPlayAction::LockScreen => 3,
             AfterPlayAction::Shutdown => 4,
         };
+        let a_none = state.i18n.tr("opt_none").to_string();
+        let a_quit = state.i18n.tr("after_play_quit").to_string();
+        let a_sleep = state.i18n.tr("after_play_sleep").to_string();
+        let a_lock = state.i18n.tr("after_play_lock").to_string();
+        let a_shut = state.i18n.tr("after_play_shutdown").to_string();
         settings_row(
             ui,
             &lbl_after_play,
@@ -707,7 +750,13 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             |ui| {
                 if let Some(i) = pill_group(
                     ui,
-                    &["无动作", "退出", "睡眠", "锁屏", "关机"],
+                    &[
+                        a_none.as_str(),
+                        a_quit.as_str(),
+                        a_sleep.as_str(),
+                        a_lock.as_str(),
+                        a_shut.as_str(),
+                    ],
                     Some(after_idx),
                     tokens,
                 ) {
@@ -724,20 +773,29 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
     });
 
     let grp_ctrl = state.i18n.tr("set_grp_control").to_string();
+    let lbl_seek_fwd = state.i18n.tr("set_seek_fwd").to_string();
+    let lbl_seek_back = state.i18n.tr("set_seek_back").to_string();
     let lbl_pause_frame = state.i18n.tr("set_pause_frame").to_string();
     let hint_pause_frame = state.i18n.tr("set_pause_frame_hint").to_string();
+    let lbl_scrub = state.i18n.tr("set_scrub_preview").to_string();
+    let hint_scrub = state.i18n.tr("set_scrub_preview_hint").to_string();
     let lbl_osd = state.i18n.tr("set_osd_style").to_string();
+    let o_osd_rich = state.i18n.tr("opt_osd_rich").to_string();
+    let o_osd_text = state.i18n.tr("opt_osd_text").to_string();
+    let o_osd_off = state.i18n.tr("opt_osd_off").to_string();
     let lbl_click_pause = state.i18n.tr("set_click_pause").to_string();
     let hint_click_pause = state.i18n.tr("set_click_pause_hint").to_string();
     let lbl_unplug = state.i18n.tr("set_unplug_pause").to_string();
     let hint_unplug = state.i18n.tr("set_unplug_pause_hint").to_string();
+    let lbl_pause_min = state.i18n.tr("set_pause_minimize").to_string();
+    let hint_pause_min = state.i18n.tr("set_pause_minimize_hint").to_string();
 
     settings_group(ui, &grp_ctrl, tokens, |ui| {
         let fwd_idx = SEEK_STEPS
             .iter()
             .position(|&s| s == state.settings.playback.seek_forward_secs)
             .unwrap_or(1);
-        settings_row(ui, "快进步长", None, false, tokens, |ui| {
+        settings_row(ui, &lbl_seek_fwd, None, false, tokens, |ui| {
             if let Some(i) = pill_group(ui, SEEK_STEP_LABELS, Some(fwd_idx), tokens) {
                 state.settings.playback.seek_forward_secs = SEEK_STEPS[i];
                 state.save_settings();
@@ -747,7 +805,7 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             .iter()
             .position(|&s| s == state.settings.playback.seek_backward_secs)
             .unwrap_or(1);
-        settings_row(ui, "快退步长", None, false, tokens, |ui| {
+        settings_row(ui, &lbl_seek_back, None, false, tokens, |ui| {
             if let Some(i) = pill_group(ui, SEEK_STEP_LABELS, Some(bwd_idx), tokens) {
                 state.settings.playback.seek_backward_secs = SEEK_STEPS[i];
                 state.save_settings();
@@ -773,8 +831,8 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
         );
         settings_row(
             ui,
-            "进度条悬停画面预览",
-            Some("鼠标停在进度条上时异步预览对应时间点的视频帧"),
+            &lbl_scrub,
+            Some(&hint_scrub),
             false,
             tokens,
             |ui| {
@@ -790,7 +848,12 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             OsdStyle::Off => 2,
         };
         settings_row(ui, &lbl_osd, None, false, tokens, |ui| {
-            if let Some(i) = pill_group(ui, &["图文", "纯文字", "关闭"], Some(osd_idx), tokens) {
+            if let Some(i) = pill_group(
+                ui,
+                &[o_osd_rich.as_str(), o_osd_text.as_str(), o_osd_off.as_str()],
+                Some(osd_idx),
+                tokens,
+            ) {
                 state.settings.playback.osd_style = match i {
                     0 => OsdStyle::CompactGraphic,
                     1 => OsdStyle::MinimalText,
@@ -832,8 +895,8 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
         });
         settings_row(
             ui,
-            "最小化或锁屏时自动暂停",
-            Some("窗口最小化或系统锁屏时自动暂停播放"),
+            &lbl_pause_min,
+            Some(&hint_pause_min),
             true,
             tokens,
             |ui| {
@@ -853,6 +916,10 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
     let grp_shot = state.i18n.tr("set_grp_shot").to_string();
     let lbl_shot_sub = state.i18n.tr("set_shot_sub").to_string();
     let lbl_shot_fmt = state.i18n.tr("set_shot_fmt").to_string();
+    let lbl_shot_dir = state.i18n.tr("set_shot_dir").to_string();
+    let lbl_def = state.i18n.tr("opt_default").to_string();
+    let lbl_open = state.i18n.tr("action_open").to_string();
+    let lbl_chg_dir = state.i18n.tr("action_change_dir").to_string();
     let shot_dir_display = middle_elide_path(&state.screenshot_dir_path().to_string_lossy(), 42);
     let has_custom_shot_dir = state.settings.playback.screenshot_dir.is_some();
 
@@ -871,7 +938,7 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
         let fmt_idx =
             usize::from(state.settings.playback.screenshot_format == ScreenshotFormat::Jpeg);
         settings_row(ui, &lbl_shot_fmt, None, false, tokens, |ui| {
-            if let Some(i) = pill_group(ui, &["PNG 无损", "JPEG"], Some(fmt_idx), tokens) {
+            if let Some(i) = pill_group(ui, &["PNG", "JPEG"], Some(fmt_idx), tokens) {
                 state.settings.playback.screenshot_format = if i == 0 {
                     ScreenshotFormat::PngLossless
                 } else {
@@ -882,25 +949,25 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
         });
         settings_row(
             ui,
-            "截图与 GIF 保存目录",
+            &lbl_shot_dir,
             Some(&shot_dir_display),
             true,
             tokens,
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                // Right-to-left emit order so visually L->R: [更改目录] [打开] [默认]
+                // Right-to-left emit order so visually L->R: [Change] [Open] [Default]
                 if has_custom_shot_dir
-                    && secondary_button(ui, "默认", ButtonTone::Normal, false, tokens).clicked()
+                    && secondary_button(ui, &lbl_def, ButtonTone::Normal, false, tokens).clicked()
                 {
                     state.settings.playback.screenshot_dir = None;
                     state.save_settings();
                     state.show_toast("已恢复默认截图目录");
                 }
-                if secondary_button(ui, "打开", ButtonTone::Normal, false, tokens).clicked() {
+                if secondary_button(ui, &lbl_open, ButtonTone::Normal, false, tokens).clicked() {
                     let dir = state.resolved_screenshot_dir();
                     let _ = state.platform.open_directory(&dir);
                 }
-                if secondary_button(ui, "更改目录", ButtonTone::Normal, false, tokens).clicked() {
+                if secondary_button(ui, &lbl_chg_dir, ButtonTone::Normal, false, tokens).clicked() {
                     state.pick_screenshot_dir();
                 }
             },
@@ -929,19 +996,27 @@ fn render_tab_av(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeToken
         )
     };
 
+    let opt_hdr_dim = state.i18n.tr("opt_hdr_dim").to_string();
+    let opt_hdr_std = state.i18n.tr("opt_hdr_std").to_string();
     settings_group(ui, &grp_hdr, tokens, |ui| {
         let dim_idx = usize::from(!state.settings.av.hdr_ui_dim_120nit);
         let dim_is_last = !cfg!(any(target_os = "windows", target_os = "macos"));
         settings_row(ui, &lbl_hdr_dim, None, dim_is_last, tokens, |ui| {
-            if let Some(i) = pill_group(ui, &["柔和压暗", "标准亮度"], Some(dim_idx), tokens) {
+            if let Some(i) = pill_group(
+                ui,
+                &[opt_hdr_dim.as_str(), opt_hdr_std.as_str()],
+                Some(dim_idx),
+                tokens,
+            ) {
                 state.settings.av.hdr_ui_dim_120nit = i == 0;
-                state.hdr_dimmed = i == 0;
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
         #[cfg(target_os = "windows")]
         settings_row(ui, &lbl_sdr_fix, Some(&hint_sdr_fix), false, tokens, |ui| {
             if toggle_switch(ui, &mut state.settings.av.sdr_gamma_fix_on_hdr, tokens).clicked() {
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
@@ -976,16 +1051,19 @@ fn render_tab_av(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeToken
         settings_row(ui, &lbl_audio_dev, None, false, tokens, |ui| {
             if let Some(i) = pill_group(ui, &dev_labels, Some(dev_idx), tokens) {
                 state.settings.av.audio_device = AUDIO_DEVICES[i].0.to_string();
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
         settings_row(ui, &lbl_hdmi, Some(&hint_hdmi), false, tokens, |ui| {
             if toggle_switch(ui, &mut state.settings.av.hdmi_passthrough, tokens).clicked() {
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
         settings_row(ui, &lbl_bp, Some(&hint_bp), false, tokens, |ui| {
             if toggle_switch(ui, &mut state.settings.av.exclusive_bit_perfect, tokens).clicked() {
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
@@ -1002,6 +1080,7 @@ fn render_tab_av(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeToken
                 let mut vis_checked = state.settings.av.replay_gain && !exclusive;
                 if toggle_switch_ex(ui, &mut vis_checked, exclusive, tokens).clicked() {
                     state.settings.av.replay_gain = vis_checked;
+                    state.apply_engine_smart_policy();
                     state.save_settings();
                 }
             },
@@ -1033,6 +1112,7 @@ fn render_tab_av(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeToken
         settings_row(ui, &lbl_sub_font, None, false, tokens, |ui| {
             if let Some(i) = pill_group(ui, &font_labels, Some(font_idx), tokens) {
                 state.settings.av.subtitle_font_preset = SUB_FONT_PRESETS[i].0.to_string();
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
@@ -1042,14 +1122,23 @@ fn render_tab_av(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeToken
             }
         });
         let ass_idx = usize::from(state.settings.av.ass_override_default);
+        let opt_ass_keep = state.i18n.tr("opt_ass_keep").to_string();
+        let opt_ass_override = state.i18n.tr("opt_ass_override").to_string();
         settings_row(ui, &lbl_ass, None, false, tokens, |ui| {
-            if let Some(i) = pill_group(ui, &["保留特效", "统一字体"], Some(ass_idx), tokens) {
+            if let Some(i) = pill_group(
+                ui,
+                &[opt_ass_keep.as_str(), opt_ass_override.as_str()],
+                Some(ass_idx),
+                tokens,
+            ) {
                 state.settings.av.ass_override_default = i == 1;
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
         settings_row(ui, &lbl_smart, Some(&hint_smart), false, tokens, |ui| {
             if toggle_switch(ui, &mut state.settings.av.smart_auto_adapt, tokens).clicked() {
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
@@ -1105,6 +1194,13 @@ fn render_tab_hotkeys(
     let lbl_dbl = state.i18n.tr("set_mouse_dbl").to_string();
     let lbl_mid = state.i18n.tr("set_mouse_mid").to_string();
     let lbl_wheel = state.i18n.tr("set_mouse_wheel").to_string();
+    let opt_drag = state.i18n.tr("opt_drag_window").to_string();
+    let opt_play_pause = state.i18n.tr("opt_play_pause").to_string();
+    let opt_none = state.i18n.tr("opt_none").to_string();
+    let opt_fullscreen = state.i18n.tr("opt_fullscreen").to_string();
+    let opt_mute = state.i18n.tr("opt_mute").to_string();
+    let opt_volume = state.i18n.tr("opt_volume").to_string();
+    let opt_seek = state.i18n.tr("opt_seek").to_string();
 
     settings_group(ui, &grp_mouse, tokens, |ui| {
         let effective_left = if state.settings.playback.click_canvas_to_pause {
@@ -1118,9 +1214,16 @@ fn render_tab_hotkeys(
             _ => 2,
         };
         settings_row(ui, &lbl_left, None, false, tokens, |ui| {
-            if let Some(i) =
-                pill_group(ui, &["拖动窗口", "暂停/播放", "无动作"], Some(click_idx), tokens)
-            {
+            if let Some(i) = pill_group(
+                ui,
+                &[
+                    opt_drag.as_str(),
+                    opt_play_pause.as_str(),
+                    opt_none.as_str(),
+                ],
+                Some(click_idx),
+                tokens,
+            ) {
                 let act = match i {
                     0 => MouseClickAction::DragWindow,
                     1 => MouseClickAction::TogglePlayPause,
@@ -1138,9 +1241,16 @@ fn render_tab_hotkeys(
             _ => 2,
         };
         settings_row(ui, &lbl_dbl, None, false, tokens, |ui| {
-            if let Some(i) =
-                pill_group(ui, &["全屏切换", "暂停/播放", "无动作"], Some(dbl_idx), tokens)
-            {
+            if let Some(i) = pill_group(
+                ui,
+                &[
+                    opt_fullscreen.as_str(),
+                    opt_play_pause.as_str(),
+                    opt_none.as_str(),
+                ],
+                Some(dbl_idx),
+                tokens,
+            ) {
                 state.settings.playback.mouse_left_double_click = match i {
                     0 => MouseClickAction::ToggleFullscreen,
                     1 => MouseClickAction::TogglePlayPause,
@@ -1158,7 +1268,12 @@ fn render_tab_hotkeys(
         settings_row(ui, &lbl_mid, None, false, tokens, |ui| {
             if let Some(i) = pill_group(
                 ui,
-                &["暂停/播放", "全屏切换", "静音", "无动作"],
+                &[
+                    opt_play_pause.as_str(),
+                    opt_fullscreen.as_str(),
+                    opt_mute.as_str(),
+                    opt_none.as_str(),
+                ],
                 Some(mid_idx),
                 tokens,
             ) {
@@ -1177,9 +1292,12 @@ fn render_tab_hotkeys(
             MouseWheelAction::None => 2,
         };
         settings_row(ui, &lbl_wheel, None, true, tokens, |ui| {
-            if let Some(i) =
-                pill_group(ui, &["调节音量", "快进/快退", "无动作"], Some(wheel_idx), tokens)
-            {
+            if let Some(i) = pill_group(
+                ui,
+                &[opt_volume.as_str(), opt_seek.as_str(), opt_none.as_str()],
+                Some(wheel_idx),
+                tokens,
+            ) {
                 state.settings.playback.mouse_wheel = match i {
                     0 => MouseWheelAction::Volume,
                     1 => MouseWheelAction::Seek,
@@ -1193,6 +1311,9 @@ fn render_tab_hotkeys(
     let grp_keymap = state.i18n.tr("set_grp_keymap").to_string();
     let lbl_base = state.i18n.tr("set_keymap_base").to_string();
     let btn_reset = state.i18n.tr("set_keymap_reset").to_string();
+    let hint_record = state.i18n.tr("hk_record_hint").to_string();
+    let lbl_press_key = state.i18n.tr("hk_press_key").to_string();
+    let lbl_unbound = state.i18n.tr("hk_unbound").to_string();
 
     settings_group(ui, &grp_keymap, tokens, |ui| {
         let cur = match state.settings.keymap_preset {
@@ -1203,7 +1324,7 @@ fn render_tab_hotkeys(
         settings_row(
             ui,
             &lbl_base,
-            Some("点击下方任意键位即可重新录制，按退格键清空单项绑定"),
+            Some(&hint_record),
             true,
             tokens,
             |ui| {
@@ -1263,9 +1384,9 @@ fn render_tab_hotkeys(
                 tokens,
                 |ui| {
                     let text = if recording {
-                        "请按键… (退格清空 / Esc 取消)".to_string()
+                        lbl_press_key.clone()
                     } else if bound.is_empty() {
-                        "未绑定".to_string()
+                        lbl_unbound.clone()
                     } else {
                         bound.clone()
                     };
@@ -1716,16 +1837,29 @@ fn render_tab_advanced(
     let lbl_log = state.i18n.tr("set_debug_log").to_string();
     let hint_log = state.i18n.tr("set_debug_log_hint").to_string();
 
+    let opt_hwdec_auto = state.i18n.tr("opt_hwdec_auto").to_string();
+    let opt_hwdec_sw = state.i18n.tr("opt_hwdec_sw").to_string();
+    let opt_auto = state.i18n.tr("opt_auto").to_string();
+    let opt_gpu_igpu = state.i18n.tr("opt_gpu_igpu").to_string();
+    let opt_gpu_dgpu = state.i18n.tr("opt_gpu_dgpu").to_string();
+    let lbl_open_dir = state.i18n.tr("action_open_dir").to_string();
+
     settings_group(ui, &grp_hw, tokens, |ui| {
         let dec_idx =
             usize::from(state.settings.advanced.decode_strategy == DecodeStrategy::ForceSoftware);
         settings_row(ui, &lbl_hwdec, None, false, tokens, |ui| {
-            if let Some(i) = pill_group(ui, &["自动硬解", "强制软解"], Some(dec_idx), tokens) {
+            if let Some(i) = pill_group(
+                ui,
+                &[opt_hwdec_auto.as_str(), opt_hwdec_sw.as_str()],
+                Some(dec_idx),
+                tokens,
+            ) {
                 state.settings.advanced.decode_strategy = if i == 0 {
                     DecodeStrategy::AutoHardwareZeroCopy
                 } else {
                     DecodeStrategy::ForceSoftware
                 };
+                state.apply_engine_smart_policy();
                 state.save_settings();
             }
         });
@@ -1736,14 +1870,22 @@ fn render_tab_advanced(
                 GpuPreference::Discrete => 2,
             };
             settings_row(ui, &lbl_gpu, None, false, tokens, |ui| {
-                if let Some(i) =
-                    pill_group(ui, &["自动", "集显省电", "独显性能"], Some(gpu_idx), tokens)
-                {
+                if let Some(i) = pill_group(
+                    ui,
+                    &[
+                        opt_auto.as_str(),
+                        opt_gpu_igpu.as_str(),
+                        opt_gpu_dgpu.as_str(),
+                    ],
+                    Some(gpu_idx),
+                    tokens,
+                ) {
                     state.settings.advanced.gpu_preference = match i {
                         0 => GpuPreference::Auto,
                         1 => GpuPreference::Integrated,
                         _ => GpuPreference::Discrete,
                     };
+                    state.apply_engine_smart_policy();
                     state.save_settings();
                 }
             });
@@ -1756,7 +1898,7 @@ fn render_tab_advanced(
                 state.save_settings();
             }
             if log_on
-                && secondary_button(ui, "打开目录", ButtonTone::Normal, false, tokens).clicked()
+                && secondary_button(ui, &lbl_open_dir, ButtonTone::Normal, false, tokens).clicked()
             {
                 let log_dir = state.data_dir.join("logs");
                 let _ = std::fs::create_dir_all(&log_dir);
@@ -1810,6 +1952,9 @@ fn render_tab_advanced(
                     state.ui.recording_hotkey_id = None;
                     state.ui.hotkey_conflict_notice = None;
                     state.pin_mode = state.settings.general.pin_mode;
+                    state.stealth_armed = false;
+                    state.stealth_hidden = false;
+                    state.apply_engine_smart_policy();
                     ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                         egui::WindowLevel::Normal,
                     ));

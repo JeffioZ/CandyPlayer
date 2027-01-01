@@ -67,6 +67,24 @@ fn read_clipboard_text() -> Option<String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        #[cfg(target_os = "macos")]
+        let candidates: &[(&str, &[&str])] = &[("pbpaste", &[])];
+        #[cfg(not(target_os = "macos"))]
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-paste", &["--no-newline"]),
+            ("xclip", &["-o", "-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--output"]),
+        ];
+        for &(cmd, args) in candidates {
+            if let Ok(out) = std::process::Command::new(cmd).args(args).output()
+                && out.status.success()
+            {
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                if !text.trim().is_empty() {
+                    return Some(text);
+                }
+            }
+        }
         None
     }
 }
@@ -1125,11 +1143,22 @@ pub fn render_contact_sheet_modal(
             modal_footer_bar(ui, tokens, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if primary_button(ui, &save_lbl, false, tokens).clicked() {
+                    let busy_lbl = if state.ui.export_busy {
+                        state.i18n.tr("action_generating").to_string()
+                    } else {
+                        save_lbl.clone()
+                    };
+                    if primary_button(ui, &busy_lbl, state.ui.export_busy, tokens).clicked() {
                         action = Some(1);
                     }
-                    if secondary_button(ui, &cancel_lbl, ButtonTone::Normal, false, tokens)
-                        .clicked()
+                    if secondary_button(
+                        ui,
+                        &cancel_lbl,
+                        ButtonTone::Normal,
+                        state.ui.export_busy,
+                        tokens,
+                    )
+                    .clicked()
                     {
                         action = Some(0);
                     }
@@ -1148,10 +1177,10 @@ pub fn render_contact_sheet_modal(
         },
     );
 
-    if scrim_clicked || action == Some(0) {
+    if (scrim_clicked || action == Some(0)) && !state.ui.export_busy {
         state.ui.show_contact_sheet = false;
     } else if action == Some(1) {
-        state.take_screenshot();
+        state.export_contact_sheet_async();
         state.ui.show_contact_sheet = false;
     }
 }
@@ -1190,7 +1219,11 @@ pub fn render_gif_snap_modal(
     let lbl_width = state.i18n.tr("gif_width").to_string();
     let lbl_fps = state.i18n.tr("gif_fps").to_string();
     let lbl_local_only = state.i18n.tr("gif_local_only").to_string();
-    let lbl_export = state.i18n.tr("action_export_gif").to_string();
+    let lbl_export = if state.ui.export_busy {
+        state.i18n.tr("action_exporting").to_string()
+    } else {
+        state.i18n.tr("action_export_gif").to_string()
+    };
     let lbl_cancel = state.i18n.tr("action_cancel").to_string();
     let start_tc = format_timecode(state.ui.gif_start_sec);
     let end_tc = format_timecode(end_sec);
@@ -1292,11 +1325,24 @@ pub fn render_gif_snap_modal(
             modal_footer_bar(ui, tokens, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if primary_button(ui, &lbl_export, !is_local, tokens).clicked() {
+                    if primary_button(
+                        ui,
+                        &lbl_export,
+                        !is_local || state.ui.export_busy,
+                        tokens,
+                    )
+                    .clicked()
+                    {
                         action = Some(1);
                     }
-                    if secondary_button(ui, &lbl_cancel, ButtonTone::Normal, false, tokens)
-                        .clicked()
+                    if secondary_button(
+                        ui,
+                        &lbl_cancel,
+                        ButtonTone::Normal,
+                        state.ui.export_busy,
+                        tokens,
+                    )
+                    .clicked()
                     {
                         action = Some(0);
                     }
@@ -1316,10 +1362,10 @@ pub fn render_gif_snap_modal(
         },
     );
 
-    if scrim_clicked || action == Some(0) {
+    if (scrim_clicked || action == Some(0)) && !state.ui.export_busy {
         state.ui.show_gif_snap = false;
     } else if action == Some(1) {
-        state.show_toast(format!("{lbl_export} ({start_tc} → {end_tc})"));
+        state.export_gif_clip_async();
         state.ui.show_gif_snap = false;
     }
 }

@@ -958,7 +958,11 @@ fn render_timeline_row(
             );
             if !is_empty && right_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                *hover_tip = Some((rr, "点击切换总时长 / 剩余时长".to_string(), None));
+                *hover_tip = Some((
+                    rr,
+                    state.i18n.tr("tip_toggle_total_remaining").to_string(),
+                    None,
+                ));
             }
             if !is_empty && right_resp.clicked() {
                 state.show_remaining_time = !state.show_remaining_time;

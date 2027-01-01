@@ -281,24 +281,25 @@ pub fn setup_candy_fonts(ctx: &egui::Context) -> Option<String> {
     }
 
     let candidates = candidate_cjk_font_paths();
-    let font_path = find_system_cjk_font(&candidates)?;
-    let bytes = std::fs::read(&font_path).ok()?;
-    let font_name = font_path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "system-cjk".to_string());
-
-    fonts
-        .font_data
-        .insert("candy_cjk".to_owned(), Arc::new(FontData::from_owned(bytes)));
-    if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
-        prop.push("candy_cjk".to_owned());
-    }
-    if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
-        mono.push("candy_cjk".to_owned());
-    }
+    let loaded_cjk = find_system_cjk_font(&candidates).and_then(|font_path| {
+        let bytes = std::fs::read(&font_path).ok()?;
+        let font_name = font_path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "system-cjk".to_string());
+        fonts
+            .font_data
+            .insert("candy_cjk".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
+            prop.push("candy_cjk".to_owned());
+        }
+        if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
+            mono.push("candy_cjk".to_owned());
+        }
+        Some(font_name)
+    });
     ctx.set_fonts(fonts);
-    Some(font_name)
+    loaded_cjk
 }
 
 pub fn apply_candy_visuals(ctx: &egui::Context, tokens: &ThemeTokens) {

@@ -6,7 +6,7 @@
 //! - Native window geometry persistence with multi-monitor work-area clamp (unplugged monitor safe)
 //! - Zero-CPU-idle `ControlFlow::WaitUntil` scheduling and Windows 7+ `ITaskbarList3` progress sync.
 
-use crate::app::{CandyWin7App, resolve_portable_data_dir};
+use crate::app::{CandyWin7App, load_settings_with_migration};
 use crate::components::icons::build_winit_window_icon;
 #[cfg(target_family = "windows")]
 use crate::renderer::d3d11_dcomp::D3d11DcompRenderer;
@@ -17,6 +17,7 @@ use crate::renderer::{
     RendererKind, RendererPreference, UiRenderer, clear_d3d11_probe, should_try_d3d11_dcomp,
 };
 use anyhow::{Result, anyhow};
+use candy_core::config::DataPaths;
 use candy_core::config::settings::Settings;
 use candy_engine::backend::{MockPlaybackEngine, PlaybackEngine};
 use candy_engine::mpv::client::MpvPlaybackEngine;
@@ -89,6 +90,7 @@ struct ActiveRuntime {
     viewport_info: ViewportInfo,
     data_dir: PathBuf,
     first_present_done: bool,
+    was_minimized: bool,
     #[cfg(target_family = "windows")]
     hwnd_raw: isize,
     #[cfg(target_family = "windows")]
@@ -116,9 +118,10 @@ struct InitialGeometry {
 
 impl CandyShellRunner {
     fn bootstrap(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
-        let data_dir = resolve_portable_data_dir();
+        let data_paths = DataPaths::resolve();
+        let data_dir = data_paths.root.clone();
         let _ = std::fs::create_dir_all(&data_dir);
-        let settings = Settings::load_or_default(&data_dir.join("settings.toml"));
+        let settings = load_settings_with_migration(&data_paths);
 
         let geom = compute_safe_initial_geometry(&settings, event_loop);
         let mut base_attrs = WindowAttributes::default()
@@ -315,7 +318,7 @@ impl CandyShellRunner {
         let files = std::mem::take(&mut self.initial_files);
         let mut app = CandyWin7App::new(
             &egui_ctx,
-            data_dir.clone(),
+            data_paths,
             settings,
             engine,
             mpv_opengl,
@@ -350,6 +353,7 @@ impl CandyShellRunner {
             viewport_info: ViewportInfo::default(),
             data_dir,
             first_present_done: false,
+            was_minimized: false,
             #[cfg(target_family = "windows")]
             hwnd_raw,
             #[cfg(target_family = "windows")]
@@ -424,13 +428,26 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
             }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
+                    rt.was_minimized = false;
                     rt.renderer.resize(size.width, size.height);
                     sync_maximized_state(rt);
                 } else {
+                    if !rt.was_minimized {
+                        rt.was_minimized = true;
+                        rt.app.on_window_minimized();
+                    }
                     // Window just minimized — schedule background tick timer so audio playback,
                     // EOF advance, sleep timer, and taskbar controls keep running while iconic.
                     rt.next_repaint_at = Some(Instant::now() + Duration::from_millis(200));
                 }
+            }
+            WindowEvent::CursorEntered { .. } => {
+                rt.app.on_cursor_entered();
+                rt.window.request_redraw();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                rt.app.on_cursor_left();
+                rt.window.request_redraw();
             }
             WindowEvent::Moved(_) => {
                 sync_maximized_state(rt);
@@ -463,6 +480,12 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
         };
         let inner = rt.window.inner_size();
         let is_iconic = rt.window.is_minimized().unwrap_or(false) || inner.width == 0 || inner.height == 0;
+        if is_iconic && !rt.was_minimized {
+            rt.was_minimized = true;
+            rt.app.on_window_minimized();
+        } else if !is_iconic {
+            rt.was_minimized = false;
+        }
         if let Some(at) = rt.next_repaint_at {
             let now = Instant::now();
             if now >= at {
@@ -542,6 +565,7 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
         let video_active = rt.app.is_active_d3d11_video();
         host.set_video_layer_active(video_active);
         host.set_fullscreen_chrome(rt.app.is_fullscreen());
+        host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
     }
 
     let raw_input = rt.egui_state.take_egui_input(&rt.window);

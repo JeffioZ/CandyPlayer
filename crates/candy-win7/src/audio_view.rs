@@ -323,12 +323,13 @@ fn draw_track_meta(
 fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &ThemeTokens) {
     let Some(doc) = state.lyrics.clone() else {
         state.ui.last_lyric_active_idx = None;
+        let empty_lbl = state.i18n.tr("lyrics_empty_title").to_string();
         let load_lbl = state.i18n.tr("lyrics_add_ext").to_string();
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("暂无歌词")
+                        RichText::new(&empty_lbl)
                             .size(FONT_MD)
                             .color(tokens.fg_secondary),
                     );
@@ -524,10 +525,29 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                         StrokeKind::Inside,
                     );
 
+                    // Compute compact clock text & exact measured width so `-01:23:45` never clips!
+                    let pos = state.active_position_sec();
+                    let dur = state.active_duration_sec();
+                    let clock_text = if state.mini_show_clock && dur > 0.1 {
+                        format_timecode((dur - pos).max(0.0), true)
+                    } else {
+                        format_timecode(pos, false)
+                    };
+                    let clock_w = ui
+                        .painter()
+                        .layout_no_wrap(
+                            clock_text.clone(),
+                            FontId::monospace(10.5),
+                            tokens.fg_muted,
+                        )
+                        .size()
+                        .x
+                        .ceil()
+                        .max(32.0);
                     // Right-side controls reserved width:
-                    // clock (~38) + 24 + 28 + 24 + div(5) + 24 + 24 + 24 + gaps(~30) ≈ 218px
-                    let right_cluster_w = 216.0;
-                    let title_w = (inner.width() - 20.0 - 34.0 - 6.0 - right_cluster_w).max(52.0);
+                    // clock_w + 24 + 28 + 24 + div(5) + 24 + 24 + 24 + gaps(24)
+                    let right_cluster_w = clock_w + 177.0;
+                    let title_w = (inner.width() - 20.0 - 34.0 - 6.0 - right_cluster_w).max(40.0);
                     let title = if !state.track_title.is_empty() {
                         state.track_title.as_str()
                     } else if !state.filename.is_empty() {
@@ -712,13 +732,6 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                         }
 
                         // Compact clickable mono clock (`MM:SS` or `-MM:SS`)
-                        let pos = state.active_position_sec();
-                        let dur = state.active_duration_sec();
-                        let clock_text = if state.mini_show_clock && dur > 0.1 {
-                            format_timecode((dur - pos).max(0.0), true)
-                        } else {
-                            format_timecode(pos, false)
-                        };
                         let clk = ui.add(
                             egui::Label::new(
                                 RichText::new(clock_text)
@@ -729,7 +742,11 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                         );
                         if clk.hovered() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                            hover_tip = Some((clk.rect, "点击切换剩余时间".to_string(), None));
+                            hover_tip = Some((
+                                clk.rect,
+                                state.i18n.tr("tip_toggle_remaining").to_string(),
+                                None,
+                            ));
                         }
                         if clk.clicked() {
                             state.mini_show_clock = !state.mini_show_clock;
@@ -781,13 +798,13 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
             state.seek_to(f64::from(r) * dur);
         }
 
-        // Mouse wheel over Main Capsule adjusts volume ±5%
+        // Mouse wheel over Main Capsule adjusts volume ±5% (discrete raw notches)
         if ctx
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| capsule_rect.contains(p))
         {
-            let sy = ctx.input(|i| i.smooth_scroll_delta.y);
-            if sy.abs() > 1.0 {
+            let sy = crate::components::widgets::raw_wheel_delta_y(ctx);
+            if sy.abs() > 0.01 {
                 let delta = if sy > 0.0 { 5i32 } else { -5i32 };
                 let next = (i32::from(state.volume) + delta).clamp(0, 500) as u16;
                 state.set_volume(next);
@@ -834,6 +851,8 @@ fn render_mini_lyrics_dock(
     tokens: &ThemeTokens,
 ) {
     let mut load_clicked = false;
+    let show_bilingual = state.settings.av.show_bilingual_lyric_translation;
+    let empty_lrc_lbl = state.i18n.tr("lyrics_empty_load").to_string();
     Frame::new()
         .fill(tokens.l2_popover)
         .stroke(Stroke::new(1.0, tokens.border_glass))
@@ -854,12 +873,15 @@ fn render_mini_lyrics_dock(
                     0
                 };
                 let cur_line = doc.lines.get(idx).map(|l| l.text.as_str()).unwrap_or("");
-                let sub_line = doc
-                    .lines
-                    .get(idx)
-                    .and_then(|l| l.translation.as_deref())
-                    .or_else(|| doc.lines.get(idx + 1).map(|l| l.text.as_str()))
-                    .unwrap_or("");
+                let sub_line = if show_bilingual {
+                    doc.lines
+                        .get(idx)
+                        .and_then(|l| l.translation.as_deref())
+                        .or_else(|| doc.lines.get(idx + 1).map(|l| l.text.as_str()))
+                        .unwrap_or("")
+                } else {
+                    doc.lines.get(idx + 1).map(|l| l.text.as_str()).unwrap_or("")
+                };
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.add(
@@ -888,7 +910,7 @@ fn render_mini_lyrics_dock(
                 ui.painter().text(
                     r.center(),
                     Align2::CENTER_CENTER,
-                    "暂无歌词 · 点击加载歌词",
+                    &empty_lrc_lbl,
                     FontId::proportional(FONT_XS),
                     if resp.hovered() {
                         tokens.fg_primary
@@ -917,14 +939,17 @@ fn render_mini_playlist_dock(
     tokens: &ThemeTokens,
     hover_tip: &mut Option<(Rect, String, Option<&'static str>)>,
 ) -> Rect {
-    let audio_items: Vec<(usize, String)> = state
+    let audio_indices: Vec<usize> = state
         .playlist
         .iter()
         .enumerate()
         .filter(|(_, e)| e.is_audio)
-        .map(|(i, e)| (i, e.title.clone()))
+        .map(|(i, _)| i)
         .collect();
     let pl_title = state.i18n.tr("playlist").to_string();
+    let empty_audio_lbl = state.i18n.tr("pl_filter_empty").to_string();
+    let count_s = audio_indices.len().to_string();
+    let count_lbl = state.i18n.tr_fmt("qs_count_fmt", &[("n", &count_s)]);
     let loop_icon = match state.loop_mode {
         LoopMode::Sequential => IconKind::ListOrdered,
         LoopMode::LoopPlaylist => IconKind::Repeat,
@@ -954,7 +979,7 @@ fn render_mini_playlist_dock(
             ui.set_min_size(Vec2::new(inner_w, 156.0));
             ui.set_max_size(Vec2::new(inner_w, 156.0));
 
-            // `26px` header: `"播放列表 · N 项"` + Loop Mode button
+            // `26px` header: `"播放列表 · 共 N 项"` + Loop Mode button
             ui.allocate_ui_with_layout(
                 Vec2::new(inner_w, 24.0),
                 Layout::right_to_left(Align::Center),
@@ -978,7 +1003,7 @@ fn render_mini_playlist_dock(
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("{pl_title} · {} 项", audio_items.len()))
+                            RichText::new(format!("{pl_title} · {count_lbl}"))
                                 .size(FONT_XS)
                                 .strong()
                                 .color(tokens.fg_secondary),
@@ -988,11 +1013,11 @@ fn render_mini_playlist_dock(
             );
             ui.add_space(4.0);
 
-            if audio_items.is_empty() {
+            if audio_indices.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(42.0);
                     ui.label(
-                        RichText::new("暂无音频曲目")
+                        RichText::new(&empty_audio_lbl)
                             .size(FONT_SM)
                             .color(tokens.fg_muted),
                     );
@@ -1004,11 +1029,12 @@ fn render_mini_playlist_dock(
                         .id_salt("candy_mini_virtual_playlist")
                         .max_height(124.0)
                         .auto_shrink([false, false])
-                        .show_rows(ui, 28.0, audio_items.len(), |ui, range| {
+                        .show_rows(ui, 28.0, audio_indices.len(), |ui, range| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             for row_i in range {
-                                let (orig_idx, title) = &audio_items[row_i];
-                                let selected = state.current_index == Some(*orig_idx);
+                                let orig_idx = audio_indices[row_i];
+                                let title = &state.playlist[orig_idx].title;
+                                let selected = state.current_index == Some(orig_idx);
                                 let (r, resp) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), 28.0),
                                     Sense::click(),
@@ -1061,7 +1087,7 @@ fn render_mini_playlist_dock(
                                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 if resp.clicked() {
-                                    clicked_idx = Some(*orig_idx);
+                                    clicked_idx = Some(orig_idx);
                                 }
                             }
                         });
@@ -1109,9 +1135,12 @@ fn render_mini_loop_popover(
         ),
     ];
     let mut close = false;
+    let vp = ctx.input(|i| i.viewport_rect());
+    // Anchor UPWARD inside the Mini Mode window so the 5-item menu never clips below the bottom edge!
     let resp = Area::new(Id::unique("candy_mini_loop_menu"))
-        .fixed_pos(Pos2::new(trigger_rect.right(), trigger_rect.bottom() + 4.0))
-        .pivot(Align2::RIGHT_TOP)
+        .fixed_pos(Pos2::new(trigger_rect.right(), trigger_rect.top() - 4.0))
+        .pivot(Align2::RIGHT_BOTTOM)
+        .constrain_to(vp.shrink(4.0))
         .order(Order::Tooltip)
         .fade_in(false)
         .interactable(true)
@@ -1178,11 +1207,12 @@ fn render_mini_loop_popover(
                     }
                 });
         });
+    ctx.move_to_top(resp.response.layer_id);
     let outside_click = ctx.input(|i| i.pointer.any_pressed())
         && ctx
             .input(|i| i.pointer.interact_pos())
             .is_some_and(|p| !resp.response.rect.contains(p) && !trigger_rect.contains(p));
-    if close || outside_click {
+    if close || outside_click || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.ui.mini_loop_menu_open = false;
     }
 }

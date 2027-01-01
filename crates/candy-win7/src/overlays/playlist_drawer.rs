@@ -342,20 +342,27 @@ fn render_drawer_toolbar(
         // Exact GPUI Batch Multi-Select Bar (`全选/取消全选 | ↑ ↓ ... 移除(n) | 完成`)
         let sel_count = state.ui.playlist_selected.len();
         let all_sel = !state.playlist.is_empty() && sel_count == state.playlist.len();
+        let sel_lbl = state
+            .i18n
+            .tr(if all_sel {
+                "pl_deselect_all"
+            } else {
+                "pl_select_all"
+            })
+            .to_string();
+        let done_lbl = state.i18n.tr("pl_done").to_string();
+        let rm_lbl = if sel_count == 0 {
+            state.i18n.tr("pl_remove_btn").to_string()
+        } else {
+            let n_s = sel_count.to_string();
+            state.i18n.tr_fmt("pl_remove_n_fmt", &[("n", &n_s)])
+        };
         ui.allocate_ui_with_layout(
             Vec2::new(w, 28.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if secondary_button(
-                    ui,
-                    if all_sel { "取消全选" } else { "全选" },
-                    ButtonTone::Normal,
-                    false,
-                    tokens,
-                )
-                .clicked()
-                {
+                if secondary_button(ui, &sel_lbl, ButtonTone::Normal, false, tokens).clicked() {
                     if all_sel {
                         state.ui.playlist_selected.clear();
                     } else {
@@ -392,15 +399,10 @@ fn render_drawer_toolbar(
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if secondary_button(ui, "完成", ButtonTone::Normal, false, tokens).clicked() {
+                    if secondary_button(ui, &done_lbl, ButtonTone::Normal, false, tokens).clicked() {
                         state.ui.playlist_select_mode = false;
                         state.ui.playlist_selected.clear();
                     }
-                    let rm_lbl = if sel_count == 0 {
-                        "移除".to_string()
-                    } else {
-                        format!("移除 ({sel_count})")
-                    };
                     if secondary_button(
                         ui,
                         &rm_lbl,
@@ -424,13 +426,23 @@ fn render_drawer_toolbar(
 
     let mut sort_btn_rect = Rect::NOTHING;
     let mut more_btn_rect = Rect::NOTHING;
+    let f_all = state.i18n.tr("pl_filter_all").to_string();
+    let f_vid = state.i18n.tr("pl_filter_video").to_string();
+    let f_aud = state.i18n.tr("pl_filter_audio").to_string();
+    let n_s = state.playlist.len().to_string();
+    let count_lbl = state.i18n.tr_fmt("pl_items_count_fmt", &[("n", &n_s)]);
 
-    // Standard GPUI `28px` Toolbar: Left `[全部 | 视频 | 音频]` + Right count & 3 `26×26` icons
+    // Standard GPUI `28px` Toolbar: Left `[All | Video | Audio]` + Right count & 3 `26×26` icons
     ui.allocate_ui_with_layout(
         Vec2::new(w, 28.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            if let Some(idx) = pill_group(ui, &["全部", "视频", "音频"], Some(state.ui.playlist_media_filter), tokens) {
+            if let Some(idx) = pill_group(
+                ui,
+                &[f_all.as_str(), f_vid.as_str(), f_aud.as_str()],
+                Some(state.ui.playlist_media_filter),
+                tokens,
+            ) {
                 state.ui.playlist_media_filter = idx;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -484,7 +496,7 @@ fn render_drawer_toolbar(
                 }
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(format!("{} 项", state.playlist.len()))
+                    egui::RichText::new(&count_lbl)
                         .size(FONT_XS)
                         .color(tokens.fg_muted),
                 );
@@ -1113,16 +1125,18 @@ fn render_recent_tab(
     tokens: &ThemeTokens,
 ) {
     if state.recent_history.is_empty() {
+        let empty_t = state.i18n.tr("recent_empty_title").to_string();
+        let empty_h = state.i18n.tr("recent_empty_hint").to_string();
         ui.vertical_centered(|ui| {
             ui.add_space(64.0);
             ui.label(
-                egui::RichText::new("暂无最近播放记录")
+                egui::RichText::new(&empty_t)
                     .size(FONT_MD)
                     .color(tokens.fg_secondary),
             );
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("播放过的文件会自动按日期归档")
+                egui::RichText::new(&empty_h)
                     .size(FONT_SM)
                     .color(tokens.fg_muted),
             );
@@ -1135,6 +1149,10 @@ fn render_recent_tab(
         .unwrap_or_default()
         .as_secs() as i64;
     let items = state.recent_history.clone();
+    let d_today = state.i18n.tr("date_today").to_string();
+    let d_yest = state.i18n.tr("date_yesterday").to_string();
+    let d_week = state.i18n.tr("date_this_week").to_string();
+    let d_early = state.i18n.tr("date_earlier").to_string();
     let mut open_path: Option<PathBuf> = None;
 
     ScrollArea::vertical()
@@ -1142,23 +1160,23 @@ fn render_recent_tab(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let mut last_bucket: Option<&'static str> = None;
+            let mut last_bucket: Option<u8> = None;
             for item in &items {
                 let age = (now_sec - item.last_played_at).max(0);
-                let bucket = if age < 86_400 {
-                    "今天"
+                let (bucket_id, bucket_lbl) = if age < 86_400 {
+                    (0u8, d_today.as_str())
                 } else if age < 86_400 * 2 {
-                    "昨天"
+                    (1u8, d_yest.as_str())
                 } else if age < 86_400 * 7 {
-                    "本周"
+                    (2u8, d_week.as_str())
                 } else {
-                    "更早"
+                    (3u8, d_early.as_str())
                 };
-                if last_bucket != Some(bucket) {
-                    last_bucket = Some(bucket);
+                if last_bucket != Some(bucket_id) {
+                    last_bucket = Some(bucket_id);
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new(format!("  {bucket}"))
+                        egui::RichText::new(format!("  {bucket_lbl}"))
                             .size(FONT_XS)
                             .strong()
                             .color(tokens.fg_muted),
@@ -1212,8 +1230,8 @@ fn render_recent_tab(
             state.ingest_paths(ctx, &[p], true);
         } else {
             state.ui.error_card = Some((
-                "文件不存在或已移动".into(),
-                "该历史记录指向的媒体文件在磁盘上已找不到，您可以重新定位或移除记录。".into(),
+                state.i18n.tr("err_file_missing_title").to_string(),
+                state.i18n.tr("err_file_missing_body").to_string(),
                 Some(p.to_string_lossy().into_owned()),
             ));
         }

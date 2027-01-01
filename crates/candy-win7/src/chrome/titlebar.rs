@@ -120,7 +120,7 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                             if close_r.hovered() {
                                 hover_tip = Some((
                                     close_r.rect,
-                                    "关闭".to_string(),
+                                    state.i18n.tr("tip_close").to_string(),
                                     Some("Alt+F4"),
                                 ));
                             }
@@ -143,12 +143,14 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                             if max_r.hovered() {
                                 hover_tip = Some((
                                     max_r.rect,
-                                    if state.is_maximized {
-                                        "还原窗口"
-                                    } else {
-                                        "最大化"
-                                    }
-                                    .to_string(),
+                                    state
+                                        .i18n
+                                        .tr(if state.is_maximized {
+                                            "tip_restore"
+                                        } else {
+                                            "tip_maximize"
+                                        })
+                                        .to_string(),
                                     None,
                                 ));
                             }
@@ -171,7 +173,11 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 &tokens,
                             );
                             if min_r.hovered() {
-                                hover_tip = Some((min_r.rect, "最小化".to_string(), None));
+                                hover_tip = Some((
+                                    min_r.rect,
+                                    state.i18n.tr("tip_minimize").to_string(),
+                                    None,
+                                ));
                             }
                             if min_r.clicked() {
                                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));

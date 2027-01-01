@@ -344,6 +344,7 @@ fn render_video_popover(
                         tokens,
                     ) {
                         state.ui.video_scene_mode = idx;
+                        state.apply_engine_smart_policy();
                         state.show_toast(format!(
                             "{lbl_scene} · {}",
                             [&sc_orig, &sc_cin, &sc_ani][idx]
@@ -621,6 +622,7 @@ fn render_video_popover(
         let _ = state.engine.set_property_str("panscan", "0");
         let _ = state.engine.set_property_str("keepaspect", "yes");
         state.apply_video_tune();
+        state.apply_engine_smart_policy();
         let msg = state.i18n.tr("hud_video_reset").to_string();
         state.show_toast(msg);
     }
@@ -726,6 +728,7 @@ fn render_audio_popover(
                         tokens,
                     ) {
                         state.settings.av.audio_device = AUDIO_DEV_KEYS[i].to_string();
+                        state.apply_engine_smart_policy();
                         state.save_settings();
                     }
                 });
@@ -742,12 +745,7 @@ fn render_audio_popover(
                         tokens,
                     ) {
                         state.ui.audio_scene_mode = i;
-                        let af = match i {
-                            1 => "lavfi=[equalizer=f=3000:t=q:w=1.2:g=4]",
-                            2 => "lavfi=[dynaudnorm=f=150:g=15]",
-                            _ => "",
-                        };
-                        let _ = state.engine.set_property_str("af", af);
+                        state.apply_engine_smart_policy();
                     }
                 });
 
@@ -816,8 +814,7 @@ fn render_audio_popover(
                         tokens,
                     ) {
                         state.ui.audio_channel_mode = i;
-                        let val = ["auto-safe", "stereo", "mono"][i];
-                        let _ = state.engine.set_property_str("audio-channels", val);
+                        state.apply_engine_smart_policy();
                     }
                 });
 
@@ -852,9 +849,8 @@ fn render_audio_popover(
             if state.audio_only_mode {
                 state.set_audio_only_mode(false);
             }
-            let _ = state.engine.set_property_str("af", "");
             let _ = state.engine.set_property_str("audio-delay", "0");
-            let _ = state.engine.set_property_str("audio-channels", "auto-safe");
+            state.apply_engine_smart_policy();
             let msg = state.i18n.tr("hud_audio_reset").to_string();
             state.show_toast(msg);
         }
@@ -1026,6 +1022,7 @@ fn render_subtitle_popover(
                         tokens,
                     ) {
                         state.settings.av.subtitle_font_preset = SUB_FONT_KEYS[i].to_string();
+                        state.apply_engine_smart_policy();
                         state.save_settings();
                     }
                 });
@@ -1062,6 +1059,7 @@ fn render_subtitle_popover(
                             .engine
                             .set_property_str("sub-font-size", &format!("{mpv_sz:.0}"));
                         state.settings.av.subtitle_font_size_px = sz.round() as u8;
+                        state.save_settings();
                     }
                 });
 
@@ -1098,7 +1096,7 @@ fn render_subtitle_popover(
                         }
                         if can_style && resp.clicked() {
                             state.settings.av.subtitle_color_hex = hex.to_string();
-                            let _ = state.engine.set_property_str("sub-color", hex);
+                            state.apply_engine_smart_policy();
                             state.save_settings();
                         }
                     }
@@ -1114,10 +1112,7 @@ fn render_subtitle_popover(
                     )
                     .clicked()
                     {
-                        let _ = state.engine.set_property_str(
-                            "sub-border-size",
-                            if state.settings.av.subtitle_stroke { "2.2" } else { "0" },
-                        );
+                        state.apply_engine_smart_policy();
                         state.save_settings();
                     }
                 });
@@ -1133,14 +1128,7 @@ fn render_subtitle_popover(
                     )
                     .clicked()
                     {
-                        let _ = state.engine.set_property_str(
-                            "sub-ass-override",
-                            if state.settings.av.ass_override_default {
-                                "force"
-                            } else {
-                                "yes"
-                            },
-                        );
+                        state.apply_engine_smart_policy();
                         state.save_settings();
                     }
                 });
@@ -1241,12 +1229,9 @@ fn render_subtitle_popover(
             state.settings.av.subtitle_color_hex = "#FFFFFF".into();
             state.settings.av.subtitle_stroke = true;
             state.settings.av.ass_override_default = false;
-            let _ = state.engine.set_property_str("sub-font-size", "38");
             let _ = state.engine.set_property_str("sub-delay", "0");
             let _ = state.engine.set_property_str("sub-pos", "100");
-            let _ = state.engine.set_property_str("sub-color", "#FFFFFF");
-            let _ = state.engine.set_property_str("sub-border-size", "2.2");
-            let _ = state.engine.set_property_str("sub-ass-override", "yes");
+            state.apply_engine_smart_policy();
             state.save_settings();
             let msg = state.i18n.tr("hud_sub_reset").to_string();
             state.show_toast(msg);
@@ -2002,10 +1987,7 @@ pub fn render_specs_card(
                                     } else {
                                         DecodeStrategy::AutoHardwareZeroCopy
                                     };
-                                    let _ = state.engine.set_property_str(
-                                        "hwdec",
-                                        if hw_pref { "no" } else { "auto-safe" },
-                                    );
+                                    state.apply_engine_smart_policy();
                                     state.save_settings();
                                     let msg = state
                                         .i18n
@@ -2026,6 +2008,7 @@ pub fn render_specs_card(
                                 {
                                     state.settings.av.sdr_gamma_fix_on_hdr =
                                         !state.settings.av.sdr_gamma_fix_on_hdr;
+                                    state.apply_engine_smart_policy();
                                     state.save_settings();
                                     let msg = state
                                         .i18n
