@@ -1,13 +1,13 @@
-//! CandyTick §5.3.6 `CadenceAuraController` (1:1 port of `proto/app.js` `drawCadenceCanvas`):
-//! - 100% complete static V3-B Brand Mark on Frame 1 (`0ms` block, never hollow)
-//! - `180ms` settle delay -> `840ms` Cadence Aura intro (radial outer glow, 2 staggered squircle-to-circle waves + `1:30` spark, `1.05x` Z-lift, `-12°` C-frame recoil, `1.09x` ice-glass core breath, `+1.9` beat-dot kick & glint, diagonal glaze sheen sweep) -> `0fps` crisp static rest!
+//! 1:1 port of CandyPlayer's V3-B `CadenceAuraState` logo animation engine (`candy-ui/src/chrome/cadence_aura.rs`):
+//! - 100% complete static V3-B Brand Mark on Frame 1 (`0ms` block)
+//! - `180ms` settle delay -> `840ms` Cadence Aura intro (radial outer glow, 2 staggered squircle waves, 1:30 spark, `1.05x` Z-lift, `-12°` C-frame recoil, `1.09x` core breath, beat-dot glint & diagonal glaze sheen) -> `0fps` static rest!
 //! - Interactive `0.93x` press compress (`80ms`) & Tap-to-Tick (`90ms` debounce, up to 5 stacked waves + spark).
 
-use crate::components::svg_icon::rasterize_color_svg;
-use gpui::RenderImage;
+use crate::components::icons::rasterize_svg_color_image;
+use egui::{ColorImage, TextureHandle, TextureOptions};
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
 use std::fmt::Write as _;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 const CANVAS_CSS_PX: f32 = 168.0;
@@ -15,9 +15,9 @@ const CANVAS_RASTER_PX: u32 = 336;
 const INTRO_DUR_SEC: f32 = 0.84;
 const TAP_DUR_SEC: f32 = 0.50;
 
-static STATIC_REST_FRAME: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
+static STATIC_REST_IMAGE: LazyLock<ColorImage> = LazyLock::new(|| {
     let svg = build_cadence_svg(&CadenceSample::rest());
-    rasterize_color_svg(svg.as_bytes(), CANVAS_RASTER_PX, CANVAS_RASTER_PX)
+    rasterize_svg_color_image(svg.as_bytes(), CANVAS_RASTER_PX, CANVAS_RASTER_PX)
 });
 
 #[derive(Debug, Clone, Copy)]
@@ -78,11 +78,9 @@ impl CadenceSample {
     }
 }
 
-#[derive(Debug, Clone)]
 pub struct CadenceAuraState {
     entered_at: Instant,
     intro_played: bool,
-    intro_timer_scheduled: bool,
     intro_started_at: Option<Instant>,
     last_tap_at: Option<Instant>,
     ripples: [Option<RippleSlot>; 5],
@@ -90,6 +88,8 @@ pub struct CadenceAuraState {
     pressed: bool,
     press_scale: f32,
     press_anim: Option<(Instant, f32, f32)>,
+    texture: Option<TextureHandle>,
+    showing_rest: bool,
 }
 
 impl Default for CadenceAuraState {
@@ -97,7 +97,6 @@ impl Default for CadenceAuraState {
         Self {
             entered_at: Instant::now(),
             intro_played: false,
-            intro_timer_scheduled: false,
             intro_started_at: None,
             last_tap_at: None,
             ripples: [None; 5],
@@ -105,26 +104,16 @@ impl Default for CadenceAuraState {
             pressed: false,
             press_scale: 1.0,
             press_anim: None,
+            texture: None,
+            showing_rest: false,
         }
     }
 }
 
 impl CadenceAuraState {
-    /// Pre-warm the static 336x336 @2x V3-B frame on a background thread during process startup so Frame 1 draws in 0.00ms.
-    pub fn prewarm_static_frame() {
-        let _ = &*STATIC_REST_FRAME;
-    }
-
-    /// Reset the 180ms settle timer to the exact instant the window becomes visible on screen.
-    pub fn reset_entrance_clock(&mut self) {
-        self.entered_at = Instant::now();
-        self.intro_played = false;
-        self.intro_timer_scheduled = false;
-        self.intro_started_at = None;
-    }
-
-    pub fn is_pressed(&self) -> bool {
-        self.pressed
+    pub fn invalidate_texture(&mut self) {
+        self.texture = None;
+        self.showing_rest = false;
     }
 
     pub fn set_pressed(&mut self, next_pressed: bool) {
@@ -172,34 +161,23 @@ impl CadenceAuraState {
         self.press_scale
     }
 
-    /// Remaining wait before the 180ms settle intro begins.
-    /// Returns `(remaining, should_spawn_timer)` so callers spawn strictly one timer even across mouse-move repaints.
-    pub fn pending_intro_delay(&mut self) -> Option<(Duration, bool)> {
-        if self.intro_played || crate::components::motion::is_reduced_motion() {
-            return None;
-        }
-        let elapsed = self.entered_at.elapsed();
-        let wait = Duration::from_millis(180).checked_sub(elapsed)?;
-        let should_spawn = !self.intro_timer_scheduled;
-        self.intro_timer_scheduled = true;
-        Some((wait, should_spawn))
-    }
-
-    /// Sample the current vector frame (`168x168` logical @ `2x` HiDPI) and report whether future VSync frames are needed.
-    pub fn render_frame(&mut self) -> (Arc<RenderImage>, bool) {
-        if crate::components::motion::is_reduced_motion() {
-            self.intro_played = true;
-            return (Arc::clone(&STATIC_REST_FRAME), false);
-        }
+    /// Update the reusable GPU texture only while active, returning the texture ID and scheduling
+    /// the next repaint ONLY while animation is live (`0fps` standby at rest!).
+    pub fn update_and_texture(&mut self, ctx: &egui::Context) -> egui::TextureId {
         let now = Instant::now();
-        if !self.intro_played && now.duration_since(self.entered_at) >= Duration::from_millis(180) {
-            self.intro_played = true;
-            self.intro_started_at = Some(now);
-            self.spawn_ripple(now + Duration::from_millis(16), true, true);
-            self.spawn_ripple(now + Duration::from_millis(160), false, false);
+        if !self.intro_played {
+            let elapsed = now.duration_since(self.entered_at);
+            if elapsed >= Duration::from_millis(180) {
+                self.intro_played = true;
+                self.intro_started_at = Some(now);
+                self.spawn_ripple(now + Duration::from_millis(16), true, true);
+                self.spawn_ripple(now + Duration::from_millis(160), false, false);
+            } else if let Some(wait) = Duration::from_millis(180).checked_sub(elapsed) {
+                ctx.request_repaint_after(wait + Duration::from_millis(4));
+            }
         }
 
-        let mut active = !self.intro_played;
+        let mut active = false;
         let p_scale = self.eval_press_scale(now);
         if self.press_anim.is_some() {
             active = true;
@@ -291,12 +269,32 @@ impl CadenceAuraState {
             }
         }
 
-        if s.is_pure_rest() {
-            return (Arc::clone(&STATIC_REST_FRAME), active);
+        if active {
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let svg = build_cadence_svg(&s);
-        let img = rasterize_color_svg(svg.as_bytes(), CANVAS_RASTER_PX, CANVAS_RASTER_PX);
-        (img, active)
+
+        let tex = self.texture.get_or_insert_with(|| {
+            self.showing_rest = true;
+            ctx.load_texture(
+                "candy_cadence_aura_v3b",
+                STATIC_REST_IMAGE.clone(),
+                TextureOptions::LINEAR,
+            )
+        });
+
+        if s.is_pure_rest() {
+            if !self.showing_rest {
+                tex.set(STATIC_REST_IMAGE.clone(), TextureOptions::LINEAR);
+                self.showing_rest = true;
+            }
+        } else {
+            let svg = build_cadence_svg(&s);
+            let frame = rasterize_svg_color_image(svg.as_bytes(), CANVAS_RASTER_PX, CANVAS_RASTER_PX);
+            tex.set(frame, TextureOptions::LINEAR);
+            self.showing_rest = false;
+        }
+
+        tex.id()
     }
 }
 
@@ -361,13 +359,14 @@ fn build_cadence_svg(s: &CadenceSample) -> String {
     }
     out.push_str("</defs>");
 
-    // 1. Unclipped Outer Radial Aura
     if s.aura_energy > 0.005 {
         let gr = (44.0 + s.aura_energy * 12.0) * dp_scale;
-        let _ = write!(out, r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{gr:.2}" fill="url(#aura)"/>"#);
+        let _ = write!(
+            out,
+            r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{gr:.2}" fill="url(#aura)"/>"#
+        );
     }
 
-    // 2. Unclipped Squircle-to-Circle Ripples + 1:30 Spark
     for w in &s.waves {
         let half = 40.0 + w.ease * if w.strong { 22.0 } else { 18.0 } * dp_scale;
         let rr = (20.4 + w.ease * if w.strong { 18.0 } else { 15.0 } * dp_scale).min(half);
@@ -393,12 +392,10 @@ fn build_cadence_svg(s: &CadenceSample) -> String {
         }
     }
 
-    // 3. Icon Body Transform (Z-lift * Press scale around center 84,84)
     let _ = write!(
         out,
         r##"<g transform="translate({cx:.1},{cy:.1}) scale({tile_scale:.4}) translate(-54,-54)">"##
     );
-    // Subtle tile drop shadow
     out.push_str(
         r##"<rect x="3" y="6.5" width="102" height="102" rx="26" fill="#000000" fill-opacity="0.34"/>"##,
     );
@@ -412,7 +409,6 @@ fn build_cadence_svg(s: &CadenceSample) -> String {
     let rot = s.ring_rot_deg;
     let cs = s.core_scale;
 
-    // 3-layer downward depth shadows
     for (dy, sw, dr, al) in [
         (2.8f32, 10.0f32, 6.1f32, 0.14f32),
         (1.9, 9.0, 5.7, 0.18),
@@ -425,19 +421,16 @@ fn build_cadence_svg(s: &CadenceSample) -> String {
         );
     }
 
-    // Frosted Notched Frame + Top-left porcelain rim highlight
     let _ = write!(
         out,
         r##"<g transform="rotate({rot:.2} 54 54)"><path d="{c_path}" stroke="url(#fg)" stroke-width="8.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M 29 52 L 29 41 A 12 12 0 0 1 41 29 L 56 29" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.35" stroke-linecap="round"/></g>"##
     );
 
-    // Optically Centered Ice-Glass Play Core + -30deg Specular Glint
     let _ = write!(
         out,
         r##"<g transform="translate(54,54) scale({cs:.4}) translate(-54,-54)"><path d="{p_path}" fill="url(#core)"/><ellipse cx="49.2" cy="47.8" rx="2.3" ry="1.35" transform="rotate(-30 49.2 47.8)" fill="#FFFFFF" fill-opacity="0.76"/></g>"##
     );
 
-    // 1:30 Ice-Blue Beat Dot + Specular Glint
     let glint_a = 0.46 + s.dot_glint * 0.50;
     let glint_x = dot_x - 1.4 * s.dot_scale;
     let glint_y = dot_y - 1.4 * s.dot_scale;
@@ -451,8 +444,6 @@ fn build_cadence_svg(s: &CadenceSample) -> String {
         out.push_str(r#"<rect x="3" y="3" width="102" height="102" fill="url(#sheen)"/>"#);
     }
     out.push_str("</g>");
-
-    // 1px Hairline Squircle Rim
     out.push_str(
         r##"<rect x="3.5" y="3.5" width="101" height="101" rx="25.5" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="1.1"/></g></svg>"##,
     );

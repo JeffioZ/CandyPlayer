@@ -1,20 +1,1697 @@
-pub mod anchor;
-pub mod audio_popover;
-pub mod canvas_loader;
-pub mod contact_sheet;
-pub mod context_menu;
-pub mod drop_zones;
-pub mod error_card;
-pub mod folder_import_modal;
-pub mod format_osd;
-pub mod gif_snap_modal;
-pub mod goto_time_modal;
-pub mod open_url_modal;
-pub mod quick_search;
-pub mod speed_popover;
-pub mod sub_popover;
-pub mod sub_tune_pane;
-pub mod tab_specs;
-pub mod toast_hud;
-pub mod tools_popover;
-pub mod video_popover;
+//! Overlays Orchestrator:
+//! - Floating Bottom Control Popovers (`Speed 312`, `Video 376`, `Audio 376`, `Subtitle 376`, `Lyrics 312`, `Tools 312`)
+//! - Top-Left Media Specs Card (`400px`, `[概览 | 详情]`)
+//! - Right Floating Playlist Drawer (`340px`, `right: 16, top: 48, bottom: 90, r: 16`)
+//! - L4 Scrim + L3 Modals (`OpenUrl 520×236`, `GotoTime 420×244`, `FolderImport 496×284`, `QuickSearch 540×344`, `ContactSheet 620×524`, `GifSnap 460×398`, `Settings 780×540`)
+//! - Top-Left Status HUD (`h: 30, r: 9`, semantic icon + 3px meter, true MinimalText mode), Hold-Speed Pill,
+//!   15s After-Play Power Countdown Banner, Centered Loading Pill, Top-Right Format Certification OSD (`48px`),
+//!   Split Drag-Drop Zones, Scrollable Right-Click Context Menus, Bottom-Left Undo Toast (`Ctrl+Z`), and Error Recovery Card.
+
+pub mod modals;
+pub mod playlist_drawer;
+pub mod popovers;
+pub mod settings_modal;
+
+use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect};
+use crate::components::widgets::{
+    ButtonTone, menu_item_row, menu_item_row_ex, menu_separator, modal_footer_bar, primary_button,
+    secondary_button, show_modal_dialog,
+};
+use crate::state::{
+    ActivePopover, ContextMenuKind, PlayerState, PlaylistSource, StageMode, ToastKind,
+};
+use crate::theme::tokens::{
+    FONT_LG, FONT_MD, FONT_SM, FONT_XS, RADIUS_PILL, ThemeTokens, format_timecode,
+};
+use candy_core::state::{AfterPlayAction, OsdStyle};
+use egui::{
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
+    Rect, ScrollArea, Sense, Shadow, Stroke, StrokeKind, Vec2,
+};
+use std::time::{Duration, Instant};
+
+/// Shared split X coordinate between Left (Play Now ~70%) and Right (Add to Queue ~30%) drop zones.
+/// Used by both `render_split_drop_zones` and `app.rs` file drop ingestion so hit-testing matches visuals 1:1.
+pub fn drop_split_x(stage_rect: Rect) -> f32 {
+    let inner = stage_rect.shrink(16.0);
+    inner.left() + (inner.width() * 0.70).min(inner.width() - 176.0).max(160.0)
+}
+
+pub fn render_overlays(state: &mut PlayerState, ctx: &egui::Context, stage_rect: Rect) {
+    let tokens = state.tokens();
+
+    // 1. Right floating Playlist Drawer (`340px`, `210ms` slide-in / `145ms` slide-out)
+    let drawer_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_playlist_drawer_presence",
+        state.show_playlist && !state.mini_mode,
+        210.0,
+        145.0,
+    );
+    if drawer_t > 0.005 {
+        playlist_drawer::render_playlist_drawer(state, ctx, stage_rect, &tokens, drawer_t);
+    }
+
+    // 2. Bottom Control Bar Popovers — single-popover mutual exclusion
+    let active_bottom_pop = state
+        .active_popover
+        .filter(|p| *p != ActivePopover::OpenSplitMenu && !state.mini_mode);
+    let pop_is_open = active_bottom_pop.is_some();
+    let pop_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_bottom_popover_presence",
+        pop_is_open,
+        175.0,
+        125.0,
+    );
+    let last_pop_id = Id::unique("candy_last_bottom_popover_kind");
+    let prev_pop: Option<ActivePopover> = ctx
+        .data(|d| d.get_temp::<Option<ActivePopover>>(last_pop_id))
+        .flatten();
+    let fresh_open = prev_pop.is_none() && active_bottom_pop.is_some();
+    let switched =
+        matches!((prev_pop, active_bottom_pop), (Some(prev), Some(curr)) if prev != curr);
+    let display_pop = active_bottom_pop.or(prev_pop);
+    if let Some(curr) = active_bottom_pop {
+        ctx.data_mut(|d| d.insert_temp(last_pop_id, Some(curr)));
+    } else if pop_t <= 0.005 {
+        ctx.data_mut(|d| d.insert_temp(last_pop_id, None::<ActivePopover>));
+        crate::components::motion::reset_enter(ctx, "candy_popover_sibling_fade");
+    }
+    if pop_t > 0.005
+        && let Some(pop) = display_pop
+    {
+        popovers::render_control_popover(
+            state,
+            ctx,
+            stage_rect,
+            pop,
+            &tokens,
+            popovers::PopoverMotion {
+                t: pop_t,
+                fresh_open,
+                switched,
+                is_open: pop_is_open,
+            },
+        );
+    }
+
+    // 3. Top-Left Specs & Diagnostics Card (`left: 18, top: 56, w: 400`, `180ms` drop-in / `130ms` out)
+    let specs_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_specs_card_presence",
+        state.show_specs_card && !state.mini_mode,
+        180.0,
+        130.0,
+    );
+    if specs_t > 0.005 {
+        popovers::render_specs_card(state, ctx, stage_rect, &tokens, specs_t);
+    }
+
+    // 4. Right-Click Context Menu (Canvas / Playlist Row / Timeline)
+    if let Some(cm) = state.ui.context_menu.clone() {
+        render_context_menu(state, ctx, stage_rect, cm, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_context_menu_enter");
+    }
+
+    // 5. Centered Loading Spinner Pill (when media is opening/buffering)
+    if state.ui.loading_since.is_some() && !state.mini_mode {
+        render_loading_overlay(state, ctx, stage_rect, &tokens);
+    }
+
+    // 6. Top-Right Format Certification OSD (`48px`, Dolby / HDR10 / DTS / Hi-Res)
+    if !state.mini_mode && state.stage_mode != StageMode::Empty {
+        render_format_certification_osd(state, ctx, stage_rect, &tokens);
+    }
+
+    // 7. Split Drag-and-Drop Overlay (`70% 立即播放` / `30% 加入播放列表`)
+    let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
+    if hovering_files && !state.mini_mode {
+        render_split_drop_zones(state, ctx, stage_rect, &tokens);
+    }
+
+    // 8. L4 Scrim + L3 Centered Modals (reset enter animation & autofocus flags cleanly on close)
+    if state.show_settings {
+        settings_modal::render_settings_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_settings_modal_enter");
+        crate::components::widgets::close_active_dropdown(ctx);
+    }
+    if state.pending_folder_import.is_some() {
+        modals::render_folder_import_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_folder_import_enter");
+    }
+    if state.show_open_url {
+        modals::render_open_url_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_open_url_enter");
+        ctx.data_mut(|d| d.insert_temp(Id::unique("candy_open_url_autofocused"), false));
+    }
+    if state.show_goto_time {
+        modals::render_goto_time_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_goto_time_enter");
+        ctx.data_mut(|d| d.insert_temp(Id::unique("candy_goto_time_autofocused"), false));
+    }
+    if state.ui.show_quick_search {
+        modals::render_quick_search_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_qs_enter");
+    }
+    if state.ui.show_contact_sheet {
+        modals::render_contact_sheet_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_contact_sheet_enter");
+    }
+    if state.ui.show_gif_snap {
+        modals::render_gif_snap_modal(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_gif_snap_enter");
+    }
+    if state.ui.error_card.is_some() {
+        render_error_recovery_card(state, ctx, stage_rect, &tokens);
+    } else {
+        crate::components::motion::reset_enter(ctx, "candy_error_recovery_enter");
+    }
+
+    // 9. 15-Second After-Play Power Countdown Banner (suppresses Hold-Speed pill while active)
+    if state.ui.power_countdown_until.is_some() && !state.mini_mode {
+        render_power_countdown_banner(state, ctx, stage_rect, &tokens);
+    } else if let Some(rate) = state.ui.hold_speed_active {
+        // 10. Hold-Speed Top-Center Pill (`2.0x 倍速播放中`)
+        render_hold_speed_pill(state, ctx, stage_rect, rate, &tokens);
+    }
+
+    // 11. Top-Left Status Toast HUD (`left: 20, top: 48/18, h: 30, r: 9`, semantic icon + 3px meter)
+    if let Some((msg, ts)) = state.toast_message.clone() {
+        render_status_toast_hud(state, ctx, stage_rect, &msg, ts, &tokens);
+    }
+
+    // 12. Bottom-Left Playlist Undo Toast (`Ctrl+Z`, 4.5s with smooth entrance & fade-out)
+    if let Some((_, _, _, ts)) = state.ui.undo_deleted_playlist {
+        let elapsed = ts.elapsed().as_secs_f32();
+        if elapsed < 4.5 {
+            render_undo_toast(state, ctx, stage_rect, elapsed, &tokens);
+            let next_ms = if elapsed < 0.2 || elapsed > 4.2 { 16 } else { 150 };
+            ctx.request_repaint_after(Duration::from_millis(next_ms));
+        } else {
+            state.ui.undo_deleted_playlist = None;
+        }
+    }
+}
+
+/// Centered Loading Pill (`h: 34, px: 14, r: 999, l_osd_badge, border_subtle`, animated arc spinner).
+fn render_loading_overlay(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    tokens: &ThemeTokens,
+) {
+    let label = state.i18n.tr("loading_default").to_string();
+    let t = ctx.input(|i| i.time) as f32;
+    ctx.request_repaint_after(Duration::from_millis(16));
+
+    Area::new(Id::unique("candy_loading_overlay"))
+        .fixed_pos(stage_rect.center())
+        .pivot(Align2::CENTER_CENTER)
+        .order(Order::Middle)
+        .fade_in(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l_osd_badge)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(RADIUS_PILL))
+                .inner_margin(Margin::symmetric(14, 7))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(130),
+                })
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (sr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        let center = sr.center();
+                        let rad = 6.0;
+                        ui.painter()
+                            .circle_stroke(center, rad, Stroke::new(1.75, tokens.slider_track));
+                        let start = t * 5.2;
+                        let segs = 12;
+                        let arc_len = std::f32::consts::PI * 0.85;
+                        let pts: Vec<Pos2> = (0..=segs)
+                            .map(|k| {
+                                let a = start + arc_len * (k as f32 / segs as f32);
+                                Pos2::new(center.x + rad * a.cos(), center.y + rad * a.sin())
+                            })
+                            .collect();
+                        ui.painter().add(egui::Shape::line(
+                            pts,
+                            Stroke::new(1.9, tokens.accent_primary),
+                        ));
+                        ui.label(
+                            egui::RichText::new(&label)
+                                .size(FONT_SM)
+                                .color(tokens.fg_primary),
+                        );
+                    });
+                });
+        });
+}
+
+/// 15-second After-Play Power Countdown Banner (`top-center`, amber accent + `立即执行` / `取消`).
+fn render_power_countdown_banner(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    tokens: &ThemeTokens,
+) {
+    let Some(until) = state.ui.power_countdown_until else {
+        return;
+    };
+    let Some(action) = state.ui.power_countdown_action else {
+        state.ui.power_countdown_until = None;
+        return;
+    };
+    let rem_secs = until.saturating_duration_since(Instant::now()).as_secs().max(1);
+    ctx.request_repaint_after(Duration::from_millis(250));
+
+    let action_key = match action {
+        AfterPlayAction::QuitPlayer => "after_play_quit",
+        AfterPlayAction::SystemSleep => "after_play_sleep",
+        AfterPlayAction::LockScreen => "after_play_lock",
+        AfterPlayAction::Shutdown => "after_play_shutdown",
+        AfterPlayAction::None => return,
+    };
+    let action_txt = state.i18n.tr(action_key).to_string();
+    let sec_s = rem_secs.to_string();
+    let msg = state
+        .i18n
+        .tr_fmt("power_countdown_fmt", &[("sec", &sec_s), ("action", &action_txt)]);
+    let run_now_lbl = state.i18n.tr("action_run_now").to_string();
+    let cancel_lbl = state.i18n.tr("action_cancel").to_string();
+
+    let top_y = stage_rect.top() + if state.chrome_visible() { 52.0 } else { 18.0 };
+    let mut act: Option<u8> = None;
+
+    Area::new(Id::unique("candy_power_countdown"))
+        .fixed_pos(Pos2::new(stage_rect.center().x, top_y))
+        .pivot(Align2::CENTER_TOP)
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l2_popover)
+                .stroke(Stroke::new(1.0, tokens.accent_hdr))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(14, 7))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 22,
+                    spread: 0,
+                    color: Color32::from_black_alpha(150),
+                })
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon_in_rect(
+                            ui,
+                            &mut state.icons,
+                            IconKind::WarningTriangle,
+                            ir,
+                            15.0,
+                            tokens.accent_hdr,
+                        );
+                        ui.label(
+                            egui::RichText::new(&msg)
+                                .size(FONT_SM)
+                                .strong()
+                                .color(tokens.fg_primary),
+                        );
+                        if secondary_button(ui, &run_now_lbl, ButtonTone::Amber, false, tokens)
+                            .clicked()
+                        {
+                            act = Some(1);
+                        }
+                        if secondary_button(ui, &cancel_lbl, ButtonTone::Normal, false, tokens)
+                            .clicked()
+                        {
+                            act = Some(2);
+                        }
+                    });
+                });
+        });
+
+    if act == Some(1) {
+        state.ui.power_countdown_until = None;
+        state.ui.power_countdown_action = None;
+        state.execute_after_play_action(ctx, action);
+    } else if act == Some(2) {
+        state.ui.power_countdown_until = None;
+        state.ui.power_countdown_action = None;
+    }
+}
+
+/// Top-Left Status Toast HUD (`left: 20, top: 48/18, h: 30, max_w: 360, px: 12, r: 9`)
+/// with true borderless/backgroundless `OsdStyle::MinimalText`, 3px meter, and smooth fade.
+fn render_status_toast_hud(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    msg: &str,
+    updated_at: Instant,
+    tokens: &ThemeTokens,
+) {
+    let osd_style = state.settings.playback.osd_style;
+    if osd_style == OsdStyle::Off {
+        return;
+    }
+
+    let entered_at = state.ui.toast_entered_at.unwrap_or(updated_at);
+    let in_elapsed = entered_at.elapsed().as_secs_f32();
+    let out_elapsed = updated_at.elapsed().as_secs_f32();
+    let in_dur = crate::components::motion::motion_secs(140.0);
+    let out_dur = crate::components::motion::motion_secs(240.0);
+    let total = 2.6f32;
+    let t_in = crate::components::motion::ease_out_quint((in_elapsed / in_dur).clamp(0.0, 1.0));
+    let t_out = if out_elapsed > total - out_dur {
+        1.0 - crate::components::motion::ease_out_quint(
+            ((out_elapsed - (total - out_dur)) / out_dur).clamp(0.0, 1.0),
+        )
+    } else {
+        1.0
+    };
+    let alpha = (t_in * t_out).clamp(0.0, 1.0);
+    if in_elapsed < in_dur || out_elapsed >= total - out_dur - 0.02 {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    } else {
+        let wait_ms = ((total - out_dur - out_elapsed).max(0.05) * 1000.0) as u64;
+        ctx.request_repaint_after(Duration::from_millis(wait_ms.min(250)));
+    }
+    let drop_y = -crate::components::motion::travel_px(5.0) * (1.0 - t_in);
+
+    let base_top = if state.chrome_visible() { 48.0 } else { 18.0 };
+    let top_y = stage_rect.top() + base_top + drop_y;
+    let (pos, pivot) = if state.show_specs_card {
+        (Pos2::new(stage_rect.right() - 20.0, top_y), Align2::RIGHT_TOP)
+    } else {
+        (Pos2::new(stage_rect.left() + 20.0, top_y), Align2::LEFT_TOP)
+    };
+    let (icon_kind, icon_color, text_color) = match state.ui.toast_kind {
+        ToastKind::Success => (IconKind::Check, tokens.accent_ok, tokens.fg_primary),
+        ToastKind::Warning => (
+            IconKind::WarningTriangle,
+            tokens.accent_hdr,
+            tokens.accent_hdr,
+        ),
+        ToastKind::Volume => (
+            if state.muted || state.volume == 0 {
+                IconKind::VolumeMute
+            } else {
+                IconKind::VolumeOn
+            },
+            if state.volume > 100 {
+                tokens.accent_hdr
+            } else {
+                tokens.accent_primary
+            },
+            tokens.fg_primary,
+        ),
+        ToastKind::Info => (IconKind::Play, tokens.accent_primary, tokens.fg_primary),
+    };
+    let meter = state.ui.toast_meter;
+    let minimal = osd_style == OsdStyle::MinimalText;
+
+    Area::new(Id::unique("candy_status_toast_hud"))
+        .fixed_pos(pos)
+        .pivot(pivot)
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
+            if minimal {
+                // `MinimalText`: pure text with subtle readability shadow, zero pill chrome!
+                ui.set_max_width(360.0);
+                let g = ui.painter().layout(
+                    msg.to_owned(),
+                    FontId::proportional(13.0),
+                    text_color,
+                    360.0,
+                );
+                let (tr, _) = ui.allocate_exact_size(g.size() + Vec2::new(4.0, 2.0), Sense::hover());
+                let shadow_g = ui.painter().layout(
+                    msg.to_owned(),
+                    FontId::proportional(13.0),
+                    Color32::from_black_alpha(190),
+                    360.0,
+                );
+                ui.painter()
+                    .galley(tr.min + Vec2::new(1.0, 1.5), shadow_g, Color32::BLACK);
+                ui.painter().galley(tr.min, g, text_color);
+                return;
+            }
+            Frame::new()
+                .fill(tokens.l_osd_badge)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(12, 5))
+                .shadow(Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                })
+                .show(ui, |ui| {
+                    ui.set_max_width(360.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon_in_rect(ui, &mut state.icons, icon_kind, ir, 14.0, icon_color);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(msg)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(text_color),
+                            )
+                            .truncate(),
+                        );
+                        if let Some(frac) = meter {
+                            let (mr, _) =
+                                ui.allocate_exact_size(Vec2::new(54.0, 3.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                mr,
+                                CornerRadius::same(RADIUS_PILL),
+                                tokens.slider_track,
+                            );
+                            let fill = Rect::from_min_size(
+                                mr.min,
+                                Vec2::new(mr.width() * frac.clamp(0.0, 1.0), mr.height()),
+                            );
+                            ui.painter().rect_filled(
+                                fill,
+                                CornerRadius::same(RADIUS_PILL),
+                                icon_color,
+                            );
+                        }
+                    });
+                });
+        });
+}
+
+/// Top-Center Hold-Speed Pill (`h: 30, px: 14, r: 999, l2_popover, border_glass`).
+fn render_hold_speed_pill(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    rate: f64,
+    tokens: &ThemeTokens,
+) {
+    let suffix = state.i18n.tr("hold_speed_suffix").to_string();
+    let top_y = stage_rect.top() + if state.chrome_visible() { 54.0 } else { 18.0 };
+
+    Area::new(Id::unique("candy_hold_speed_pill"))
+        .fixed_pos(Pos2::new(stage_rect.center().x, top_y))
+        .pivot(Align2::CENTER_TOP)
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l2_popover)
+                .stroke(Stroke::new(1.0, tokens.border_glass))
+                .corner_radius(CornerRadius::same(RADIUS_PILL))
+                .inner_margin(Margin::symmetric(14, 5))
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                        paint_icon_in_rect(
+                            ui,
+                            &mut state.icons,
+                            IconKind::FastForward,
+                            ir,
+                            13.0,
+                            tokens.accent_hdr,
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("{rate:.1}x {suffix}"))
+                                .size(FONT_SM)
+                                .strong()
+                                .color(tokens.fg_primary),
+                        );
+                    });
+                });
+        });
+}
+
+/// Top-Right Format Certification OSD (`h: 48, px: 14, r: 12, l_osd_badge, border_osd`).
+fn render_format_certification_osd(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    tokens: &ThemeTokens,
+) {
+    if state.settings.playback.osd_style == OsdStyle::Off || state.show_playlist {
+        return;
+    }
+    let badge_upper = state.track_spec_badge.to_ascii_uppercase();
+    let is_hires = badge_upper.contains("HI-RES")
+        || badge_upper.contains("FLAC")
+        || badge_upper.contains("DSD")
+        || badge_upper.contains("24-BIT");
+    let is_hdr = badge_upper.contains("HDR") || badge_upper.contains("DV");
+    let is_dolby = badge_upper.contains("DOLBY") || badge_upper.contains("ATMOS");
+    let is_dts = badge_upper.contains("DTS");
+    let idle_sec = state.hud_last_activity.elapsed().as_secs_f32();
+
+    let (kind, title, sub): (IconKind, &str, String) = if is_dolby {
+        (
+            IconKind::DolbyDoubleD,
+            "Dolby Vision / Atmos",
+            state.i18n.tr("osd_bitstream").to_string(),
+        )
+    } else if is_hdr {
+        (
+            IconKind::Hdr10Badge,
+            "HDR10",
+            state.i18n.tr("specs_hdr_passthrough").to_string(),
+        )
+    } else if is_dts {
+        (
+            IconKind::DtsBadge,
+            "DTS-HD MA",
+            state.i18n.tr("osd_bitstream").to_string(),
+        )
+    } else if is_hires && state.stage_mode == StageMode::Audio && idle_sec < 3.5 {
+        let rem = (3.5 - idle_sec).max(0.05);
+        ctx.request_repaint_after(Duration::from_secs_f32(rem));
+        (
+            IconKind::HiResWave,
+            "Hi-Res Audio",
+            state.i18n.tr("osd_lossless").to_string(),
+        )
+    } else {
+        return;
+    };
+
+    let top_y = stage_rect.top() + if state.chrome_visible() { 54.0 } else { 18.0 };
+    let icon_w = (22.0 * kind.aspect_ratio()).ceil().max(24.0);
+    Area::new(Id::unique("candy_format_cert_osd"))
+        .fixed_pos(Pos2::new(stage_rect.right() - 22.0, top_y))
+        .pivot(Align2::RIGHT_TOP)
+        .order(Order::Middle)
+        .fade_in(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.l_osd_badge)
+                .stroke(Stroke::new(1.0, tokens.border_osd))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(14, 7))
+                .show(ui, |ui| {
+                    ui.set_min_height(34.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (ir, _) =
+                            ui.allocate_exact_size(Vec2::new(icon_w, 24.0), Sense::hover());
+                        // certification logo uses `fg_primary`, sub-caption uses `accent_hdr`
+                        paint_icon_in_rect(
+                            ui,
+                            &mut state.icons,
+                            kind,
+                            ir,
+                            22.0,
+                            tokens.fg_primary,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(title)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(tokens.fg_primary),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&sub)
+                                        .size(FONT_XS)
+                                        .color(tokens.accent_hdr),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                        });
+                    });
+                });
+        });
+}
+
+/// Split Drag-and-Drop Overlay (`inset: 16, gap: 12`, horizontal `[15px icon][8px][label]`).
+fn render_split_drop_zones(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    tokens: &ThemeTokens,
+) {
+    let inner = stage_rect.shrink(16.0);
+    let split_x = drop_split_x(stage_rect);
+    let left_rect = Rect::from_min_max(inner.min, Pos2::new(split_x - 6.0, inner.max.y));
+    let right_rect = Rect::from_min_max(Pos2::new(split_x + 6.0, inner.min.y), inner.max);
+    let pointer = ctx.input(|i| i.pointer.hover_pos());
+    let right_hot = pointer.is_some_and(|p| p.x >= split_x);
+
+    let play_lbl = state.i18n.tr("drop_play_now").to_string();
+    let queue_lbl = state.i18n.tr("drop_add_queue").to_string();
+
+    Area::new(Id::unique("candy_split_drop_zones"))
+        .fixed_pos(stage_rect.min)
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let mut paint_zone = |ui: &mut egui::Ui, r: Rect, active: bool, kind: IconKind, txt: &str| {
+                ui.painter().rect_filled(
+                    r,
+                    CornerRadius::same(14),
+                    if active {
+                        tokens.selected_row_bg
+                    } else {
+                        tokens.l4_scrim
+                    },
+                );
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(14),
+                    Stroke::new(
+                        if active { 2.0 } else { 1.0 },
+                        if active {
+                            tokens.accent_primary
+                        } else {
+                            tokens.border_glass
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                let txt_col = if active {
+                    tokens.fg_primary
+                } else {
+                    tokens.fg_secondary
+                };
+                let g = ui.painter().layout_no_wrap(
+                    txt.to_owned(),
+                    FontId::proportional(FONT_LG),
+                    txt_col,
+                );
+                let total_w = 16.0 + 8.0 + g.size().x;
+                let sx = r.center().x - total_w * 0.5;
+                let ir = Rect::from_center_size(
+                    Pos2::new(sx + 8.0, r.center().y),
+                    Vec2::splat(16.0),
+                );
+                paint_icon_in_rect(
+                    ui,
+                    &mut state.icons,
+                    kind,
+                    ir,
+                    15.0,
+                    if active {
+                        tokens.accent_primary_hover
+                    } else {
+                        tokens.fg_secondary
+                    },
+                );
+                ui.painter().text(
+                    Pos2::new(sx + 24.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    txt,
+                    FontId::proportional(FONT_LG),
+                    txt_col,
+                );
+            };
+            paint_zone(ui, left_rect, !right_hot, IconKind::Play, &play_lbl);
+            paint_zone(ui, right_rect, right_hot, IconKind::Plus, &queue_lbl);
+        });
+}
+
+/// Bottom-Left Undo Toast (`left: 20, bottom: 96, h: 40, r: 11, l2_popover, border_glass` + `Ctrl+Z`).
+fn render_undo_toast(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    elapsed: f32,
+    tokens: &ThemeTokens,
+) {
+    let in_dur = crate::components::motion::motion_secs(160.0);
+    let out_dur = crate::components::motion::motion_secs(260.0);
+    let t_in = crate::components::motion::ease_out_quint((elapsed / in_dur).clamp(0.0, 1.0));
+    let t_out = if elapsed > 4.5 - out_dur {
+        1.0 - crate::components::motion::ease_out_quint(
+            ((elapsed - (4.5 - out_dur)) / out_dur).clamp(0.0, 1.0),
+        )
+    } else {
+        1.0
+    };
+    let alpha = (t_in * t_out).clamp(0.0, 1.0);
+    let rise_y = crate::components::motion::travel_px(8.0) * (1.0 - t_in);
+    let msg = state.i18n.tr("undo_removed_one").to_string();
+    let undo_lbl = state.i18n.tr("action_undo").to_string();
+
+    let mut do_undo = false;
+    Area::new(Id::unique("candy_playlist_undo_toast"))
+        .fixed_pos(Pos2::new(
+            stage_rect.left() + 20.0,
+            stage_rect.bottom() - 96.0 + rise_y,
+        ))
+        .pivot(Align2::LEFT_BOTTOM)
+        .order(Order::Middle)
+        .fade_in(false)
+        .interactable(alpha > 0.35)
+        .show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
+            Frame::new()
+                .fill(tokens.l2_popover)
+                .stroke(Stroke::new(1.0, tokens.border_glass))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin {
+                    left: 14,
+                    right: 8,
+                    top: 7,
+                    bottom: 7,
+                })
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(130),
+                })
+                .show(ui, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&msg)
+                                    .size(FONT_SM)
+                                    .color(tokens.fg_primary),
+                            )
+                            .truncate(),
+                        );
+                        // Interactive Undo button with hover/press feedback + `Ctrl+Z` badge
+                        let btn_g = ui.painter().layout_no_wrap(
+                            undo_lbl.clone(),
+                            FontId::proportional(FONT_SM),
+                            tokens.fg_primary,
+                        );
+                        let badge_g = ui.painter().layout_no_wrap(
+                            "Ctrl+Z".to_owned(),
+                            FontId::monospace(10.0),
+                            tokens.fg_muted,
+                        );
+                        let bw = (16.0 + btn_g.size().x + 6.0 + badge_g.size().x + 12.0).ceil();
+                        let (br, resp) =
+                            ui.allocate_exact_size(Vec2::new(bw, 26.0), Sense::click());
+                        let fill = if resp.is_pointer_button_down_on() {
+                            tokens.row_pressed
+                        } else if resp.hovered() {
+                            tokens.control_hover
+                        } else {
+                            tokens.control_fill
+                        };
+                        ui.painter().rect_filled(br, CornerRadius::same(7), fill);
+                        ui.painter().rect_stroke(
+                            br,
+                            CornerRadius::same(7),
+                            Stroke::new(1.0, tokens.border_control),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            Pos2::new(br.left() + 8.0, br.center().y),
+                            Align2::LEFT_CENTER,
+                            &undo_lbl,
+                            FontId::proportional(FONT_SM),
+                            tokens.fg_primary,
+                        );
+                        let _ = crate::components::widgets::paint_kbd_badge_right(
+                            ui, br, 6.0, "Ctrl+Z", tokens,
+                        );
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            do_undo = true;
+                        }
+                    });
+                });
+        });
+
+    if do_undo {
+        state.undo_playlist_delete(ctx);
+    }
+}
+
+/// Error Recovery Card (`l4_scrim` + centered `w: 420, r: 16`, semantic warning header, pinned footer).
+fn render_error_recovery_card(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    tokens: &ThemeTokens,
+) {
+    let Some((title, detail, path_opt)) = state.ui.error_card.clone() else {
+        return;
+    };
+    let relocate_lbl = state.i18n.tr("action_relocate").to_string();
+    let skip_lbl = state.i18n.tr("action_skip_next").to_string();
+    let remove_lbl = state.i18n.tr("action_remove_record").to_string();
+    let detail_line = state
+        .i18n
+        .tr_fmt("err_detail_fmt", &[("detail", &detail)]);
+    let can_skip = state.playlist.len() > 1;
+    let can_remove = path_opt.is_some() || state.current_index.is_some();
+
+    let mut action: Option<u8> = None;
+    let dialog_h = (stage_rect.height() - 48.0).clamp(220.0, 268.0);
+    let body_h = (dialog_h - 48.0 - 54.0).max(96.0);
+
+    let (scrim_clicked, _) = show_modal_dialog(
+        ctx,
+        "candy_error_recovery",
+        stage_rect,
+        420.0,
+        dialog_h,
+        tokens,
+        |ui| {
+            // Custom semantic warning header (`48px` with WarningTriangle + amber title + Close)
+            let w = ui.available_width();
+            Frame::new()
+                .inner_margin(Margin::symmetric(20, 9))
+                .show(ui, |ui| {
+                    ui.set_width((w - 40.0).max(120.0));
+                    ui.set_min_height(30.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::Close,
+                            28.0,
+                            13.0,
+                            tokens,
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(0);
+                        }
+                        ui.add_space(8.0);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (ir, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            paint_icon_in_rect(
+                                ui,
+                                &mut state.icons,
+                                IconKind::WarningTriangle,
+                                ir,
+                                15.0,
+                                tokens.accent_hdr,
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&title)
+                                        .size(FONT_MD)
+                                        .strong()
+                                        .color(tokens.accent_hdr),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
+            let hy = ui.cursor().top();
+            ui.painter().line_segment(
+                [
+                    Pos2::new(ui.cursor().left(), hy),
+                    Pos2::new(ui.cursor().left() + w, hy),
+                ],
+                Stroke::new(1.0, tokens.border_subtle),
+            );
+
+            ScrollArea::vertical()
+                .id_salt("candy_error_card_scroll")
+                .max_height(body_h)
+                .min_scrolled_height(body_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(20, 14))
+                        .show(ui, |ui| {
+                            ui.set_width((w - 40.0).max(120.0));
+                            if let Some(p) = &path_opt {
+                                Frame::new()
+                                    .fill(tokens.pill_track)
+                                    .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            egui::RichText::new(p)
+                                                .size(FONT_XS)
+                                                .monospace()
+                                                .color(tokens.fg_secondary),
+                                        );
+                                    });
+                                ui.add_space(10.0);
+                            }
+                            ui.label(
+                                egui::RichText::new(&detail_line)
+                                    .size(FONT_SM)
+                                    .color(tokens.fg_secondary),
+                            );
+                        });
+                });
+
+            modal_footer_bar(ui, tokens, |ui| {
+                if secondary_button(
+                    ui,
+                    &remove_lbl,
+                    ButtonTone::Danger,
+                    !can_remove,
+                    tokens,
+                )
+                .clicked()
+                {
+                    action = Some(1);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if primary_button(ui, &relocate_lbl, false, tokens).clicked() {
+                        action = Some(3);
+                    }
+                    if secondary_button(
+                        ui,
+                        &skip_lbl,
+                        ButtonTone::Normal,
+                        !can_skip,
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        action = Some(2);
+                    }
+                });
+            });
+        },
+    );
+
+    if scrim_clicked || action == Some(0) {
+        state.ui.error_card = None;
+    } else if action == Some(1) {
+        // Only remove the specific failed record (by path if provided) rather than deleting an unrelated playing item!
+        if let Some(target_path) = &path_opt {
+            if let Some(idx) = state.playlist.iter().position(|e| match &e.source {
+                PlaylistSource::LocalFile(p) => p.to_string_lossy() == target_path.as_str(),
+                PlaylistSource::RemoteUri(u) => u == target_path,
+            }) {
+                state.remove_playlist_index(idx);
+            }
+            state.recent_history.retain(|h| h.path != *target_path);
+        } else if let Some(cur) = state.current_index {
+            state.remove_playlist_index(cur);
+        }
+        state.ui.error_card = None;
+    } else if action == Some(2) {
+        state.ui.error_card = None;
+        state.step_playlist(ctx, 1);
+    } else if action == Some(3) {
+        state.ui.error_card = None;
+        state.open_files_dialog(ctx);
+    }
+}
+
+/// Right-Click Context Menus (`p: 6, r: 12, l3_modal, border_modal`, `h: 30` rows + scrollable clamp).
+fn render_context_menu(
+    state: &mut PlayerState,
+    ctx: &egui::Context,
+    stage_rect: Rect,
+    menu: ContextMenuKind,
+    tokens: &ThemeTokens,
+) {
+    let max_menu_h = (stage_rect.height() - 24.0).max(120.0);
+    let (raw_pos, width, est_h, anchor_above) = match &menu {
+        ContextMenuKind::Canvas { pos } => (*pos, 264.0, 560.0f32.min(max_menu_h), false),
+        ContextMenuKind::PlaylistRow { pos, .. } => (*pos, 224.0, 210.0f32.min(max_menu_h), false),
+        ContextMenuKind::Timeline { pos, .. } => (*pos, 232.0, 264.0f32.min(max_menu_h), true),
+    };
+    let pos_x = raw_pos.x.clamp(
+        stage_rect.left() + 8.0,
+        (stage_rect.right() - width - 8.0).max(stage_rect.left() + 8.0),
+    );
+    let pos_y = if anchor_above {
+        (raw_pos.y - est_h - 8.0).clamp(
+            stage_rect.top() + 8.0,
+            (stage_rect.bottom() - est_h - 8.0).max(stage_rect.top() + 8.0),
+        )
+    } else {
+        raw_pos.y.clamp(
+            stage_rect.top() + 8.0,
+            (stage_rect.bottom() - est_h - 8.0).max(stage_rect.top() + 8.0),
+        )
+    };
+    let pos = Pos2::new(pos_x, pos_y);
+
+    let t = crate::components::motion::animate_enter(
+        ctx,
+        "candy_context_menu_enter",
+        crate::components::motion::hash_key(&(raw_pos.x.to_bits(), raw_pos.y.to_bits())),
+        140.0,
+    );
+    let drop_y = -crate::components::motion::travel_px(5.0) * (1.0 - t);
+
+    let is_empty = state.stage_mode == StageMode::Empty;
+    let is_audio = state.stage_mode == StageMode::Audio;
+    let is_video = state.stage_mode == StageMode::Video;
+
+    let mut close_menu = false;
+    let resp = Area::new(Id::unique("candy_context_menu"))
+        .fixed_pos(Pos2::new(pos.x, pos.y + drop_y))
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            ui.multiply_opacity(t);
+            Frame::new()
+                .fill(tokens.l3_modal)
+                .stroke(Stroke::new(1.0, tokens.border_modal))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(6))
+                .shadow(Shadow {
+                    offset: [0, 10],
+                    blur: 26,
+                    spread: 0,
+                    color: Color32::from_black_alpha(150),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(width - 12.0);
+                    ScrollArea::vertical()
+                        .id_salt("candy_ctx_menu_scroll")
+                        .max_height((max_menu_h - 12.0).max(100.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            match &menu {
+                                ContextMenuKind::Canvas { .. } => {
+                                    let play_lbl = if state.active_paused() {
+                                        state.i18n.tr("tip_play").to_string()
+                                    } else {
+                                        state.i18n.tr("tip_pause").to_string()
+                                    };
+                                    let play_icon = if state.active_paused() {
+                                        IconKind::Play
+                                    } else {
+                                        IconKind::Pause
+                                    };
+                                    let stop_lbl = state.i18n.tr("ctx_stop_playback").to_string();
+                                    let goto_lbl = state.i18n.tr("ctx_goto_time_dots").to_string();
+                                    let open_file_lbl =
+                                        state.i18n.tr("ctx_open_file_dots").to_string();
+                                    let open_folder_lbl =
+                                        state.i18n.tr("ctx_open_folder_dots").to_string();
+                                    let open_url_lbl =
+                                        state.i18n.tr("ctx_open_url_dots").to_string();
+                                    let win_size_lbl = state.i18n.tr("window_size").to_string();
+                                    let video_lbl = state.i18n.tr("video_tune").to_string();
+                                    let audio_toggle_lbl = if state.audio_only_mode {
+                                        state.i18n.tr("restore_video").to_string()
+                                    } else {
+                                        state.i18n.tr("audio_only_mode").to_string()
+                                    };
+                                    let shot_lbl = state.i18n.tr("tools_screenshot").to_string();
+                                    let cs_lbl =
+                                        state.i18n.tr("ctx_contact_sheet_dots").to_string();
+                                    let gif_lbl = state.i18n.tr("ctx_gif_snap_dots").to_string();
+                                    let mini_lbl = if state.mini_mode {
+                                        state.i18n.tr("ctx_exit_mini").to_string()
+                                    } else {
+                                        state.i18n.tr("ctx_enter_mini").to_string()
+                                    };
+                                    let qs_lbl = state.i18n.tr("ctx_quick_search").to_string();
+                                    let pl_lbl = state.i18n.tr("playlist").to_string();
+                                    let specs_lbl = state.i18n.tr("specs_title").to_string();
+                                    let settings_lbl = state.i18n.tr("settings_title").to_string();
+
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(play_icon),
+                                        &play_lbl,
+                                        Some("Space"),
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.toggle_play_pause();
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Stop),
+                                        &stop_lbl,
+                                        None,
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.stop_playback();
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::FastForward),
+                                        &goto_lbl,
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+G", "Cmd+G")),
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_goto_time = true;
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Folder),
+                                        &open_file_lbl,
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+O", "Cmd+O")),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.open_files_dialog(ctx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Folder),
+                                        &open_folder_lbl,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.open_folder_dialog(ctx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::TabLink),
+                                        &open_url_lbl,
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+U", "Cmd+U")),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_open_url = true;
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    // inline Window Size preset chip row (`0.5x | 1.0x | 1.5x | 2.0x`), disabled on Empty/Mini
+                                    let scale_disabled = is_empty || state.mini_mode;
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(ui.available_width(), 30.0),
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            let presets = ["0.5x", "1.0x", "1.5x", "2.0x"];
+                                            let active_preset = (!scale_disabled)
+                                                .then_some(state.ui.window_scale_preset)
+                                                .flatten();
+                                            if let Some(p) = crate::components::widgets::pill_group_ex(
+                                                ui,
+                                                &presets,
+                                                active_preset,
+                                                scale_disabled,
+                                                tokens,
+                                            ) {
+                                                state.apply_window_scale_preset(ctx, p);
+                                                close_menu = true;
+                                            }
+                                            ui.with_layout(
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.add_space(6.0);
+                                                    ui.label(
+                                                        egui::RichText::new(&win_size_lbl)
+                                                            .size(FONT_XS)
+                                                            .color(if scale_disabled {
+                                                                tokens.fg_muted.gamma_multiply(0.35)
+                                                            } else {
+                                                                tokens.fg_muted
+                                                            }),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Sliders),
+                                        &video_lbl,
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+E", "Cmd+E")),
+                                        false,
+                                        !is_video,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.toggle_popover(ActivePopover::Video);
+                                        close_menu = true;
+                                    }
+                                    let audio_only_disabled =
+                                        is_empty || (is_audio && !state.audio_only_mode);
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::LyricsNote),
+                                        &audio_toggle_lbl,
+                                        None,
+                                        false,
+                                        audio_only_disabled,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        let next = !state.audio_only_mode;
+                                        state.set_audio_only_mode(next);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Camera),
+                                        &shot_lbl,
+                                        Some("Alt+S"),
+                                        false,
+                                        !is_video,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.take_screenshot();
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::GridSheet),
+                                        &cs_lbl,
+                                        None,
+                                        false,
+                                        !is_video,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.show_contact_sheet = true;
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::TabPlayCircle),
+                                        &gif_lbl,
+                                        None,
+                                        false,
+                                        !is_video,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.gif_start_sec = state.active_position_sec();
+                                        state.ui.show_gif_snap = true;
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::MiniPlayer),
+                                        &mini_lbl,
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+M", "Cmd+M")),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.toggle_mini_mode(ctx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Search),
+                                        &qs_lbl,
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+K", "Cmd+K")),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.show_quick_search = true;
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Playlist),
+                                        &pl_lbl,
+                                        Some("L"),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_playlist = !state.show_playlist;
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::TabMonitorAv),
+                                        &specs_lbl,
+                                        Some("Tab"),
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_specs_card = !state.show_specs_card;
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Settings),
+                                        &settings_lbl,
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+,", "Cmd+,")),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_settings = true;
+                                        close_menu = true;
+                                    }
+                                }
+                                ContextMenuKind::PlaylistRow { index, .. } => {
+                                    let idx = *index;
+                                    let is_local = matches!(
+                                        state.playlist.get(idx).map(|e| &e.source),
+                                        Some(PlaylistSource::LocalFile(_))
+                                    );
+                                    let play_now = state.i18n.tr("ctx_play_now").to_string();
+                                    let reveal = state.i18n.tr("action_reveal_folder").to_string();
+                                    let siblings = state.i18n.tr("ctx_add_siblings").to_string();
+                                    let view_specs = state.i18n.tr("ctx_view_specs").to_string();
+                                    let remove =
+                                        state.i18n.tr("ctx_remove_from_list").to_string();
+
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Play),
+                                        &play_now,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.play_index(ctx, idx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Folder),
+                                        &reveal,
+                                        None,
+                                        false,
+                                        !is_local,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        if let Some(PlaylistSource::LocalFile(p)) =
+                                            state.playlist.get(idx).map(|e| &e.source)
+                                        {
+                                            if state.platform.reveal_in_file_manager(p).is_ok() {
+                                                let msg =
+                                                    state.i18n.tr("hud_revealed_folder").to_string();
+                                                state.show_toast(msg);
+                                            } else {
+                                                let msg =
+                                                    state.i18n.tr("hud_reveal_failed").to_string();
+                                                state.show_toast_kind(msg, ToastKind::Warning, None);
+                                            }
+                                        }
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Plus),
+                                        &siblings,
+                                        None,
+                                        false,
+                                        !is_local,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.add_sibling_episodes_for_index(ctx, idx);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::TabMonitorAv),
+                                        &view_specs,
+                                        Some("Tab"),
+                                        false,
+                                        is_empty,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_specs_card = true;
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Trash),
+                                        &remove,
+                                        None,
+                                        true,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.remove_playlist_index(idx);
+                                        close_menu = true;
+                                    }
+                                }
+                                ContextMenuKind::Timeline { sec, .. } => {
+                                    let t = *sec;
+                                    let tc = format_timecode(t, false);
+                                    let hdr =
+                                        state.i18n.tr_fmt("ctx_time_point_fmt", &[("tc", &tc)]);
+                                    let set_a = state.i18n.tr("ctx_set_ab_a").to_string();
+                                    let set_b = state.i18n.tr("ctx_set_ab_b").to_string();
+                                    let clear_ab = state.i18n.tr("ctx_clear_ab").to_string();
+                                    let set_intro = state.i18n.tr("ctx_set_intro").to_string();
+                                    let set_outro = state.i18n.tr("ctx_set_outro").to_string();
+                                    let goto_lbl = state.i18n.tr("ctx_goto_time_dots").to_string();
+                                    let has_ab =
+                                        state.ab_loop_a.is_some() || state.ab_loop_b.is_some();
+
+                                    ui.label(
+                                        egui::RichText::new(format!("  {hdr}"))
+                                            .size(FONT_XS)
+                                            .monospace()
+                                            .color(tokens.fg_muted),
+                                    );
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::RepeatOne),
+                                        &set_a,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ab_loop_a = Some(t);
+                                        if state.ab_loop_b.is_some_and(|b| b <= t + 0.2) {
+                                            state.ab_loop_b = None;
+                                        }
+                                        let msg = state
+                                            .i18n
+                                            .tr_fmt("hud_ab_a_set_fmt", &[("tc", &tc)]);
+                                        state.show_toast(msg);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::RepeatOne),
+                                        &set_b,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        if let Some(a) = state.ab_loop_a {
+                                            if t > a + 0.2 {
+                                                state.ab_loop_b = Some(t);
+                                                let a_tc = format_timecode(a, false);
+                                                let msg = state.i18n.tr_fmt(
+                                                    "hud_ab_loop_fmt",
+                                                    &[("a", &a_tc), ("b", &tc)],
+                                                );
+                                                state.show_toast(msg);
+                                            } else {
+                                                let msg =
+                                                    state.i18n.tr("hud_ab_b_invalid").to_string();
+                                                state.show_toast_kind(msg, ToastKind::Warning, None);
+                                            }
+                                        } else {
+                                            state.ab_loop_a = Some(0.0);
+                                            if t > 0.2 {
+                                                state.ab_loop_b = Some(t);
+                                                let msg = state.i18n.tr_fmt(
+                                                    "hud_ab_loop_fmt",
+                                                    &[("a", "00:00"), ("b", &tc)],
+                                                );
+                                                state.show_toast(msg);
+                                            } else {
+                                                let msg =
+                                                    state.i18n.tr("hud_ab_b_invalid").to_string();
+                                                state.show_toast_kind(msg, ToastKind::Warning, None);
+                                            }
+                                        }
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row_ex(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Close),
+                                        &clear_ab,
+                                        None,
+                                        false,
+                                        !has_ab,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ab_loop_a = None;
+                                        state.ab_loop_b = None;
+                                        let msg = state.i18n.tr("hud_ab_cleared").to_string();
+                                        state.show_toast(msg);
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::FastForward),
+                                        &set_intro,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.intro_skip_sec = Some(t);
+                                        let msg = state
+                                            .i18n
+                                            .tr_fmt("hud_intro_set_fmt", &[("tc", &tc)]);
+                                        state.show_toast(msg);
+                                        close_menu = true;
+                                    }
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::Next),
+                                        &set_outro,
+                                        None,
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.ui.outro_skip_sec = Some(t);
+                                        let msg = state
+                                            .i18n
+                                            .tr_fmt("hud_outro_set_fmt", &[("tc", &tc)]);
+                                        state.show_toast(msg);
+                                        close_menu = true;
+                                    }
+                                    menu_separator(ui, tokens);
+                                    if menu_item_row(
+                                        ui,
+                                        &mut state.icons,
+                                        Some(IconKind::FastForward),
+                                        &goto_lbl,
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+G", "Cmd+G")),
+                                        false,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_goto_time = true;
+                                        close_menu = true;
+                                    }
+                                }
+                            }
+                        });
+                });
+        });
+
+    let outside_click = ctx.input(|i| i.pointer.any_pressed())
+        && ctx
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| !resp.response.rect.contains(p));
+    if close_menu || outside_click || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.ui.context_menu = None;
+    }
+}

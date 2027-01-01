@@ -171,9 +171,8 @@ pub fn set_hkcu_explorer_context_menu(enabled: bool) -> Result<()> {
 }
 
 /// Launch a Windows protocol URI (`ms-settings:`, `ms-windows-store:`) on a detached STA thread.
-/// Calling `ShellExecuteW` synchronously on the GPUI UI thread for UWP/modern protocol URIs pumps
-/// COM/RPC messages re-entrantly into GPUI's `wnd_proc` while `App` is mutably borrowed, causing an
-/// immediate freeze + `RefCell` abort crash.
+/// Calling `ShellExecuteW` synchronously on the UI thread for UWP/modern protocol URIs pumps
+/// COM/RPC messages re-entrantly into the window procedure while UI state is borrowed.
 fn shell_open_uri(uri: &str) -> Result<()> {
     let uri_owned = uri.to_string();
     std::thread::Builder::new()

@@ -38,7 +38,7 @@ pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
         ("sub-ass-override", "no"),
         ("secondary-sub-pos", "8"),
         ("audio-pitch-correction", "yes"),
-        // CandyPlayer renders its own GPUI album art stage; prevent mpv from painting embedded covers into video_hwnd.
+        // CandyPlayer renders its own album art stage; prevent mpv from painting embedded covers into video surface.
         ("audio-display", "no"),
         ("volume-max", "500"),
         // Tag screenshots with accurate ICC/cICP colorspace metadata so HDR/Dolby Vision captures never look washed out.
@@ -65,9 +65,10 @@ pub fn base_gpu_next_init_options() -> Vec<(&'static str, &'static str)> {
 }
 
 /// Base initialization options for cross-platform `vo=libmpv` OpenGL Render API compositing
-/// (single-window Win7 SP1+ / Win10 / Win11 / Linux / macOS with zero DirectComposition dependency).
+/// (used by Win7/8/Linux single-window OpenGL and macOS zero-copy IOSurface -> Metal EDR).
 pub fn base_opengl_libmpv_init_options() -> Vec<(&'static str, &'static str)> {
-    vec![
+    #[allow(unused_mut)]
+    let mut opts = vec![
         ("vo", "libmpv"),
         ("keep-open", "yes"),
         ("idle", "yes"),
@@ -77,8 +78,17 @@ pub fn base_opengl_libmpv_init_options() -> Vec<(&'static str, &'static str)> {
         ("input-vo-keyboard", "no"),
         ("video-sync", "audio"),
         ("keepaspect", "yes"),
-        ("hwdec", "auto-safe"),
+        (
+            "hwdec",
+            if cfg!(target_os = "macos") {
+                "videotoolbox"
+            } else {
+                "auto-safe"
+            },
+        ),
         ("gpu-hwdec-interop", "auto"),
+        ("hdr-compute-peak", "yes"),
+        ("tone-mapping", "auto"),
         ("sub-font-provider", "auto"),
         ("embeddedfonts", "yes"),
         ("sub-ass-override", "no"),
@@ -87,7 +97,13 @@ pub fn base_opengl_libmpv_init_options() -> Vec<(&'static str, &'static str)> {
         ("audio-display", "no"),
         ("volume-max", "500"),
         ("screenshot-tag-colorspace", "yes"),
-    ]
+    ];
+    #[cfg(target_os = "macos")]
+    {
+        // Preserve 16-bit half-float precision for zero-copy IOSurface -> CAMetalLayer EDR output.
+        opts.push(("fbo-format", "rgba16f"));
+    }
+    opts
 }
 
 /// Optional geek silent override file (`data/engine.conf`), parsed as `key=value` lines without exposing mpv jargon in UI.

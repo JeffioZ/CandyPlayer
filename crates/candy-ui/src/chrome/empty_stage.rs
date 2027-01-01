@@ -1,49 +1,26 @@
-//! Empty-stage welcome screen with CandyTick `CadenceAuraController` (100% static frame 1, `840ms` squircle waves, `0fps` standby)
-//! and pill-shaped split `打开文件 ▾` combo menu aligned 1:1 with `proto/styles.css`.
+//! 1:1 Empty-Stage Welcome Screen matching `candy-ui/src/chrome/empty_stage.rs`:
+//! - Candy V3-B animated `CadenceAuraState` logo (0fps static rest, interactive Tap-to-Tick)
+//! - Continuous height-driven responsive scaling (`270px..430px`)
+//! - Dynamic-width pill-shaped split `＋ 打开文件 | ▾` combo button with `Order::Foreground` flip dropdown
 
-use crate::app_shell::PlayerShell;
-use crate::components::svg_icon::{IconKind, render_icon};
-use crate::components::tooltip::kbd_badge;
-use crate::controller::ActivePopover;
-use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, Context, ImageSource, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, ScrollEvent, StatefulInteractiveElement, Styled,
-    Window, deferred, div, ease_out_quint, hsla, img, point, px, rgba,
+use crate::components::icons::{IconKind, paint_icon_in_rect};
+use crate::state::{ActivePopover, PlayerState};
+use crate::theme::tokens::{FONT_BASE, RADIUS_PILL};
+use egui::{
+    Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Margin, Order, Pos2, Rect, Sense,
+    Stroke, Vec2,
 };
 
 pub fn render_empty_stage(
-    shell: &mut PlayerShell,
-    window: &mut Window,
-    cx: &mut Context<PlayerShell>,
-) -> AnyElement {
-    let tokens = shell.ctrl.tokens();
-    let reduced = crate::components::motion::is_reduced_motion();
-    let (cadence_image, anim_active) = shell.ctrl.cadence.render_frame();
+    state: &mut PlayerState,
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    rect: Rect,
+) {
+    let tokens = state.tokens();
+    ui.painter().rect_filled(rect, 0.0, tokens.l0_stage);
 
-    // Wake VSync & mark view dirty ONLY while CadenceAura pulse/ripples/press are active -> strict 0fps standby at rest!
-    // During the initial 180ms settle delay, schedule a single timer wakeup instead of spinning at 120Hz.
-    if let Some((wait, should_spawn)) = shell.ctrl.cadence.pending_intro_delay() {
-        if should_spawn {
-            cx.spawn(async move |weak, cx| {
-                cx.background_executor()
-                    .timer(wait + std::time::Duration::from_millis(4))
-                    .await;
-                let _ = weak.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
-    } else if anim_active {
-        cx.on_next_frame(window, |_, _, cx| cx.notify());
-    }
-
-    let sub_copy = shell.ctrl.i18n.tr("empty_sub").to_string();
-    let open_label = shell.ctrl.i18n.tr("open_file").to_string();
-    let split_open = shell.ctrl.active_popover == Some(ActivePopover::OpenSplitMenu);
-
-    // Continuous height-driven adaptation (zero timers, 0fps standby) so resizing between
-    // standard windows and the 480x270 mini corner window (docs/DESIGN.md §7) glides smoothly
-    // without hard layout jumps or CTA collision with the bottom control bar.
-    let win_h = f32::from(window.viewport_size().height);
+    let win_h = rect.height();
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let t_all = ((win_h - 270.0) / 160.0).clamp(0.0, 1.0);
     let t_scale = ((win_h - 270.0) / 80.0).clamp(0.0, 1.0);
@@ -54,7 +31,6 @@ pub fn render_empty_stage(
     let logo_img = 168.0 * icon_scale;
     let logo_pad = lerp(0.0, 6.0, t_scale) + lerp(0.0, 14.0, t_pad);
     let logo_box = 80.0 * icon_scale + logo_pad * 2.0;
-    let logo_offset = (logo_box - logo_img) * 0.5;
 
     let title_size = lerp(15.0, 18.0, t_all);
     let cta_h = lerp(34.0, 38.0, t_all);
@@ -62,328 +38,300 @@ pub fn render_empty_stage(
     let cta_pl = lerp(16.0, 20.0, t_all);
     let cta_pr = lerp(13.0, 16.0, t_all);
 
-    // Estimate vertical hero height inside the [40px top, 92px bottom] chrome safe area
-    // to decide whether the split dropdown should flip upward to avoid bottom-edge clipping.
     let est_title_h = title_size * 1.33;
     let est_sub_h = if t_sub > 0.01 { 22.0 * t_sub } else { 0.0 };
     let est_content_h = logo_box + 4.0 + est_title_h + est_sub_h + cta_mt + cta_h;
     let safe_h = (win_h - 132.0).max(0.0);
+    let top_y = rect.top() + 40.0 + (safe_h - est_content_h).max(0.0) * 0.5;
     let space_below_cta = 92.0 + (safe_h - est_content_h).max(0.0) * 0.5;
     let flip_dropdown_up = space_below_cta < 129.0;
 
-    // 80x80 static hit area + symmetric optical margin; unclipped vector canvas centered inside `logo_box`!
-    let mut logo_stage = div()
-        .id("empty-v3b-cadence-logo")
-        .w(px(logo_box))
-        .h(px(logo_box))
-        .flex_shrink_0()
-        .relative();
-    if !reduced {
-        logo_stage = logo_stage
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ctrl.cadence.set_pressed(true);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.ctrl.cadence.is_pressed() {
-                        this.ctrl.cadence.set_pressed(false);
-                        this.ctrl.cadence.trigger_tap();
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.ctrl.cadence.is_pressed() {
-                        this.ctrl.cadence.set_pressed(false);
-                        cx.notify();
-                    }
-                }),
-            );
+    let center_x = rect.center().x;
+
+    // 1. Animated Candy V3-B CadenceAura logo (unclipped 168px centered on 80px hit area)
+    let logo_hit_rect = Rect::from_center_size(
+        Pos2::new(center_x, top_y + logo_box * 0.5),
+        Vec2::splat(80.0 * icon_scale),
+    );
+    let logo_draw_rect = Rect::from_center_size(logo_hit_rect.center(), Vec2::splat(logo_img));
+    let tex_id = state.cadence.update_and_texture(ctx);
+    ui.painter().image(
+        tex_id,
+        logo_draw_rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    let logo_resp = ui.interact(logo_hit_rect, Id::unique("candy_cadence_hit"), Sense::click());
+    state.cadence.set_pressed(logo_resp.is_pointer_button_down_on());
+    if logo_resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let logo_stage = logo_stage.child(
-        img(ImageSource::Render(cadence_image))
-            .absolute()
-            .left(px(logo_offset))
-            .top(px(logo_offset))
-            .w(px(logo_img))
-            .h(px(logo_img)),
+    if logo_resp.clicked() {
+        state.cadence.trigger_tap();
+    }
+
+    // 2. Title & Subtitle (`FONT_BASE` 13px standard body scale)
+    let mut cursor_y = top_y + logo_box + 4.0;
+    let app_name = state.i18n.tr("app_name").to_string();
+    ui.painter().text(
+        Pos2::new(center_x, cursor_y + est_title_h * 0.5),
+        Align2::CENTER_CENTER,
+        &app_name,
+        FontId::proportional(title_size),
+        tokens.fg_primary,
+    );
+    cursor_y += est_title_h;
+
+    if t_sub > 0.01 {
+        let sub_alpha = (t_sub * 255.0).round() as u8;
+        let sub_color = Color32::from_rgba_unmultiplied(
+            tokens.fg_secondary.r(),
+            tokens.fg_secondary.g(),
+            tokens.fg_secondary.b(),
+            sub_alpha,
+        );
+        ui.painter().text(
+            Pos2::new(center_x, cursor_y + est_sub_h * 0.5),
+            Align2::CENTER_CENTER,
+            state.i18n.tr("empty_sub"),
+            FontId::proportional(FONT_BASE),
+            sub_color,
+        );
+        cursor_y += est_sub_h;
+    }
+
+    // 3. Dynamic-width pill-shaped split `＋ 打开文件 | ▾` CTA button (fits all 4 locales cleanly!)
+    let open_label = state.i18n.tr("open_file").to_string();
+    let label_g = ui.painter().layout_no_wrap(
+        open_label.clone(),
+        FontId::proportional(FONT_BASE),
+        tokens.fg_inverse,
+    );
+    let cta_top = cursor_y + cta_mt;
+    let main_w = (cta_pl + 15.0 + 7.0 + label_g.size().x + cta_pr)
+        .max(116.0)
+        .ceil();
+    let caret_w = 34.0;
+    let total_w = main_w + 1.0 + caret_w;
+    let pill_rect = Rect::from_min_size(
+        Pos2::new(center_x - total_w * 0.5, cta_top),
+        Vec2::new(total_w, cta_h),
+    );
+    let main_rect = Rect::from_min_size(pill_rect.min, Vec2::new(main_w, cta_h));
+    let div_rect =
+        Rect::from_min_size(Pos2::new(main_rect.right(), cta_top), Vec2::new(1.0, cta_h));
+    let caret_rect =
+        Rect::from_min_size(Pos2::new(div_rect.right(), cta_top), Vec2::new(caret_w, cta_h));
+
+    // Soft ambient shadow beneath CTA pill
+    ui.painter().rect_filled(
+        pill_rect.expand(2.0).translate(Vec2::new(0.0, 6.0)),
+        CornerRadius::same(RADIUS_PILL),
+        Color32::from_black_alpha(105),
     );
 
-    let split_shadow = vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.44),
-        offset: point(px(0.0), px(8.0)),
-        blur_radius: px(22.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }];
+    let main_resp = ui.interact(main_rect, Id::unique("candy_empty_open_main"), Sense::click());
+    let caret_resp = ui.interact(caret_rect, Id::unique("candy_empty_open_caret"), Sense::click());
 
-    let mut split_wrap = div()
-        .mt(px(cta_mt))
-        .relative()
-        .flex()
-        .items_center()
-        .rounded(px(999.0))
-        .bg(tokens.accent_primary)
-        .shadow(split_shadow)
-        .child(
-            div()
-                .id("empty-open-main-btn")
-                .h(px(cta_h))
-                .pl(px(cta_pl))
-                .pr(px(cta_pr))
-                .rounded_l(px(999.0))
-                .text_color(tokens.fg_inverse)
-                .text_size(px(13.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(tokens.accent_primary_hover))
-                .active(|s| {
-                    s.bg(tokens.accent_primary_active)
-                        .shadow(crate::components::motion::pressed_inset_shadow())
-                        .pt(px(1.0))
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.open_files_async(cx);
-                    cx.notify();
-                }))
-                .child(render_icon(IconKind::Plus, 14.0, tokens.fg_inverse))
-                .child(open_label),
-        )
-        .child(div().w(px(1.0)).h(px(cta_h)).bg(rgba(0x0a0c1026)))
-        .child(
-            div()
-                .id("empty-open-caret-btn")
-                .h(px(cta_h))
-                .pl(px(10.0))
-                .pr(px(13.0))
-                .rounded_r(px(999.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(tokens.accent_primary_hover))
-                .active(|s| {
-                    s.bg(tokens.accent_primary_active)
-                        .shadow(crate::components::motion::pressed_inset_shadow())
-                        .pt(px(1.0))
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ctrl.toggle_popover(ActivePopover::OpenSplitMenu);
-                    cx.notify();
-                }))
-                .child(
-                    gpui::svg()
-                        .data(crate::components::svg_icon::icon_svg_bytes(
-                            IconKind::ChevronDown,
-                        ))
-                        .size(px(13.0))
-                        .text_color(tokens.fg_inverse)
-                        .with_spring(
-                            "empty-open-caret-rot",
-                            crate::components::motion::snappy_spring(if split_open {
-                                std::f32::consts::PI
-                            } else {
-                                0.0
-                            }),
-                            |el, rad| {
-                                el.with_transformation(gpui::Transformation::rotate(
-                                    gpui::radians(rad),
-                                ))
-                            },
-                        ),
-                ),
-        );
+    let main_fill = if main_resp.is_pointer_button_down_on() {
+        tokens.accent_primary_active
+    } else if main_resp.hovered() {
+        tokens.accent_primary_hover
+    } else {
+        tokens.accent_primary
+    };
+    let caret_fill = if caret_resp.is_pointer_button_down_on() {
+        tokens.accent_primary_active
+    } else if caret_resp.hovered() {
+        tokens.accent_primary_hover
+    } else {
+        tokens.accent_primary
+    };
 
-    if split_open {
-        let lbl_folder = shell.ctrl.i18n.tr("open_folder").to_string();
-        let lbl_url = shell.ctrl.i18n.tr("open_url_nas").to_string();
-        let lbl_disc = shell.ctrl.i18n.tr("open_disc").to_string();
+    ui.painter().rect_filled(
+        main_rect,
+        CornerRadius {
+            nw: RADIUS_PILL,
+            sw: RADIUS_PILL,
+            ne: 0,
+            se: 0,
+        },
+        main_fill,
+    );
+    ui.painter()
+        .rect_filled(div_rect, 0.0, Color32::from_black_alpha(48));
+    ui.painter().rect_filled(
+        caret_rect,
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: RADIUS_PILL,
+            se: RADIUS_PILL,
+        },
+        caret_fill,
+    );
 
-        let dropdown = div()
-            .id("open-split-dropdown")
-            .w(px(184.0))
-            .flex_shrink_0()
-            .p(px(5.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(tokens.border_glass)
-            .bg(tokens.l3_modal)
-            .shadow(vec![BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.65),
-                offset: point(px(0.0), px(18.0)),
-                blur_radius: px(44.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_: &ScrollEvent, _, cx| cx.stop_propagation())
-            .child(menu_item_row(
-                "split-open-folder",
-                lbl_folder,
-                None,
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.ctrl.close_active_popover();
-                    this.open_folder_async(cx);
-                    cx.notify();
-                }),
-            ))
-            .child(menu_item_row(
-                "split-open-url",
-                lbl_url,
-                Some(if cfg!(target_os = "macos") { "Cmd+U" } else { "Ctrl+U" }),
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.ctrl.toggle_popover(ActivePopover::OpenUrl);
-                    cx.notify();
-                }),
-            ))
-            .child(menu_item_row(
-                "split-open-disc",
-                lbl_disc,
-                None,
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.ctrl.close_active_popover();
-                    this.open_files_async(cx);
-                    cx.notify();
-                }),
-            ));
+    let plus_box = Rect::from_center_size(
+        Pos2::new(main_rect.left() + cta_pl + 7.5, main_rect.center().y),
+        Vec2::splat(16.0),
+    );
+    paint_icon_in_rect(
+        ui,
+        &mut state.icons,
+        IconKind::Plus,
+        plus_box,
+        14.0,
+        tokens.fg_inverse,
+    );
+    ui.painter().text(
+        Pos2::new(main_rect.left() + cta_pl + 22.0, main_rect.center().y),
+        Align2::LEFT_CENTER,
+        &open_label,
+        FontId::proportional(FONT_BASE),
+        tokens.fg_inverse,
+    );
 
-        let dropdown_wrap = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(dropdown)
-            .with_animation(
-                if flip_dropdown_up {
-                    "open-split-pop-up"
-                } else {
-                    "open-split-pop-down"
-                },
-                Animation::new(crate::components::motion::motion_duration(160))
-                    .with_easing(ease_out_quint()),
-                move |el, t| {
-                    let offset = if reduced {
-                        cta_h + 8.0
-                    } else {
-                        cta_h + 4.0 + 4.0 * t
-                    };
-                    let el = el.opacity(t);
-                    if flip_dropdown_up {
-                        el.bottom(px(offset))
-                    } else {
-                        el.top(px(offset))
-                    }
-                },
-            );
+    let split_open = state.active_popover == Some(ActivePopover::OpenSplitMenu);
+    paint_icon_in_rect(
+        ui,
+        &mut state.icons,
+        if split_open {
+            IconKind::ChevronUp
+        } else {
+            IconKind::ChevronDown
+        },
+        caret_rect.translate(Vec2::new(-1.0, 0.0)),
+        13.0,
+        tokens.fg_inverse,
+    );
 
-        split_wrap = split_wrap.child(deferred(dropdown_wrap).with_priority(5));
+    if main_resp.hovered() || caret_resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if main_resp.clicked() {
+        state.active_popover = None;
+        state.open_files_dialog(ctx);
+    }
+    if caret_resp.clicked() {
+        state.toggle_popover(ActivePopover::OpenSplitMenu);
     }
 
-    div()
-        .id("empty-stage-backdrop")
-        .size_full()
-        .bg(tokens.l0_stage)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .pt(px(40.0))
-        .pb(px(92.0))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, ev: &gpui::MouseDownEvent, win, cx| {
-                if this.ctrl.context_menu_pos.take().is_some()
-                    || this.ctrl.close_active_popover()
-                {
-                    cx.notify();
-                    return;
-                }
-                if ev.click_count == 2 {
-                    this.ctrl.pending_window_drag = None;
-                    this.toggle_host_fullscreen(win);
-                    cx.notify();
-                } else if !this.ctrl.is_fullscreen {
-                    this.ctrl.pending_window_drag =
-                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                }
-            }),
-        )
-        .child(logo_stage)
-        .child(
-            div()
-                .mt(px(4.0))
-                .text_size(px(title_size))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(tokens.fg_primary)
-                .child("CandyPlayer"),
-        )
-        .children((t_sub > 0.01).then(|| {
-            div()
-                .mt(px(4.0 * t_sub))
-                .h(px(18.0 * t_sub))
-                .overflow_hidden()
-                .opacity(t_sub)
-                .flex()
-                .items_center()
-                .text_size(px(13.0))
-                .text_color(tokens.fg_secondary)
-                .child(sub_copy)
-        }))
-        .child(split_wrap)
-        .into_any_element()
-}
+    // 4. Split dropdown menu (`Order::Foreground` so it is NEVER occluded by control bar or titlebar!)
+    let split_t = crate::components::motion::animate_presence(
+        ctx,
+        "candy_open_split_dropdown_presence",
+        split_open,
+        150.0,
+        110.0,
+    );
+    if split_t > 0.005 {
+        let menu_w = 188.0;
+        let travel = crate::components::motion::travel_px(6.0) * (1.0 - split_t);
+        let (menu_pos, pivot) = if flip_dropdown_up {
+            (
+                Pos2::new(pill_rect.center().x, pill_rect.top() - 8.0 + travel),
+                Align2::CENTER_BOTTOM,
+            )
+        } else {
+            (
+                Pos2::new(pill_rect.center().x, pill_rect.bottom() + 8.0 - travel),
+                Align2::CENTER_TOP,
+            )
+        };
 
-fn menu_item_row(
-    id: &'static str,
-    label: String,
-    shortcut: Option<&'static str>,
-    tokens: crate::theme::tokens::ThemeTokens,
-    on_click: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let mut row = div()
-        .id(id)
-        .w_full()
-        .h(px(30.0))
-        .px(px(10.0))
-        .rounded(px(7.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .text_size(px(12.0))
-        .text_color(tokens.fg_primary)
-        .cursor_pointer()
-        .hover(|s| s.bg(tokens.control_hover))
-        .active(|s| s.bg(tokens.row_pressed).pt(px(1.0)))
-        .on_mouse_down(MouseButton::Left, on_click)
-        .child(label);
+        let mut action: Option<u8> = None;
+        let menu_resp = Area::new(Id::unique("candy_open_split_dropdown"))
+            .order(Order::Foreground)
+            .fade_in(false)
+            .fixed_pos(menu_pos)
+            .pivot(pivot)
+            .interactable(split_open)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(split_t);
+                Frame::new()
+                    .fill(tokens.l3_modal)
+                    .stroke(Stroke::new(1.0, tokens.border_glass))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(5))
+                    .shadow(egui::Shadow {
+                        offset: [0, 8],
+                        blur: 22,
+                        spread: 0,
+                        color: Color32::from_black_alpha(140),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(menu_w - 10.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let lbl_folder = state.i18n.tr("open_folder").to_string();
+                        let lbl_url = state.i18n.tr("open_url_nas").to_string();
+                        let lbl_disc = state.i18n.tr("open_disc").to_string();
+                        if crate::components::widgets::menu_item_row(
+                            ui,
+                            &mut state.icons,
+                            None,
+                            &lbl_folder,
+                            None,
+                            false,
+                            &tokens,
+                        )
+                        .clicked()
+                        {
+                            action = Some(1);
+                        }
+                        if crate::components::widgets::menu_item_row(
+                            ui,
+                            &mut state.icons,
+                            None,
+                            &lbl_url,
+                            Some(crate::theme::tokens::platform_chord("Ctrl+U", "Cmd+U")),
+                            false,
+                            &tokens,
+                        )
+                        .clicked()
+                        {
+                            action = Some(2);
+                        }
+                        if crate::components::widgets::menu_item_row(
+                            ui,
+                            &mut state.icons,
+                            None,
+                            &lbl_disc,
+                            None,
+                            false,
+                            &tokens,
+                        )
+                        .clicked()
+                        {
+                            action = Some(3);
+                        }
+                    });
+            });
 
-    if let Some(kbd) = shortcut {
-        row = row.child(kbd_badge(kbd, tokens));
+        if split_open
+            && action.is_none()
+            && ctx.input(|i| i.pointer.any_pressed())
+            && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
+            && !menu_resp.response.rect.contains(p)
+            && !caret_rect.contains(p)
+        {
+            state.active_popover = None;
+        }
+
+        match action {
+            Some(1) => {
+                state.active_popover = None;
+                state.open_folder_dialog(ctx);
+            }
+            Some(2) => {
+                state.active_popover = None;
+                state.show_open_url = true;
+            }
+            Some(3) => {
+                // Open Disc / ISO opens file picker for `.iso` / media files!
+                state.active_popover = None;
+                state.open_files_dialog(ctx);
+            }
+            _ => {}
+        }
     }
-    row.into_any_element()
 }

@@ -1,22 +1,17 @@
-//! macOS native Dual-Window Video Host (`ui_window` Master + `NSWindowBelow` `video_window` Underlay)
-//! and AppKit window/cursor/child-window helpers for `libmpv --wid` (MoltenVK / Metal EDR).
+//! macOS native single-window host (`MacVideoHost`) and AppKit geometry/cursor/stealth helpers.
 //!
-//! Architecture parity with Windows `DualLayerHdrHost`:
-//! - GPUI owns `ui_ns_view` (backed by GPUI's own `CAMetalLayer`) inside `ui_window`.
-//! - Passing `ui_ns_view` directly to `libmpv --wid` would let MoltenVK replace GPUI's `CAMetalLayer`.
-//! - Instead, `MacVideoHost` attaches a borderless, mouse-transparent (`ignoresMouseEvents = YES`)
-//!   child `NSWindow` ordered strictly `NSWindowBelow` (`-1`) beneath `ui_window`, and hands that
-//!   child window's `contentView` to `libmpv --wid`.
+//! Under the unified single-window Metal EDR (`CAMetalLayer` + zero-copy `IOSurface`) architecture,
+//! there is no secondary underlay `NSWindow` — video and UI composite in a single native Metal pass
+//! on the main `NSWindow`'s content view.
 
 use crate::video_host::VideoHost;
 use anyhow::{Result, bail};
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
-use parking_lot::Mutex;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}
@@ -38,13 +33,8 @@ unsafe extern "C" {
     );
 }
 
-const NS_WINDOW_STYLE_BORDERLESS: usize = 0;
-const NS_BACKING_STORE_BUFFERED: usize = 2;
-const NS_WINDOW_BELOW: isize = -1;
 const NS_NORMAL_WINDOW_LEVEL: isize = 0;
 const NS_FLOATING_WINDOW_LEVEL: isize = 3;
-const NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE: usize = 1 << 4;
-const NS_WINDOW_COLLECTION_BEHAVIOR_FULL_SCREEN_AUXILIARY: usize = 1 << 8;
 
 static EDGE_SNAP_ENABLED: AtomicBool = AtomicBool::new(true);
 static AUDIO_MIN_SIZE_MODE: AtomicBool = AtomicBool::new(false);
@@ -239,66 +229,32 @@ pub fn set_cursor_visible(visible: bool) {
     }
 }
 
-/// Configure a borderless, transparent GPUI child modal window on macOS.
-pub fn configure_child_window_chrome(
-    child_ns_view_raw: isize,
-    _owner_ns_view_raw: Option<isize>,
-    topmost: bool,
-) {
-    if child_ns_view_raw == 0 {
-        return;
+/// Query live macOS EDR headroom (`NSScreen.maximumPotentialExtendedDynamicRangeColorComponentValue`)
+/// for the display currently hosting `ns_view_raw`. Returns `> 1.0` on XDR / HDR displays.
+pub fn query_edr_headroom(ns_view_raw: isize) -> f32 {
+    if ns_view_raw == 0 {
+        return 1.0;
     }
     unsafe {
-        let Some(win) = window_from_ns_view(child_ns_view_raw) else {
-            return;
+        let Some(win) = window_from_ns_view(ns_view_raw) else {
+            return 1.0;
         };
-        let _: () = msg_send![win, setOpaque: Bool::NO];
-        let _: () = msg_send![win, setHasShadow: Bool::NO];
-        let clear_color: *mut AnyObject = msg_send![class!(NSColor), clearColor];
-        if !clear_color.is_null() {
-            let _: () = msg_send![win, setBackgroundColor: clear_color];
-        }
-        // Hide standard traffic-light buttons (Close=0, Miniaturize=1, Zoom=2) on modal cards.
-        for btn_kind in 0usize..3usize {
-            let btn_ptr: *mut AnyObject = msg_send![win, standardWindowButton: btn_kind];
-            if let Some(btn) = as_obj(btn_ptr) {
-                let _: () = msg_send![btn, setHidden: Bool::YES];
-            }
-        }
-        let level = if topmost {
-            NS_FLOATING_WINDOW_LEVEL
+        let screen_ptr: *mut AnyObject = msg_send![win, screen];
+        let Some(screen) = as_obj(screen_ptr) else {
+            return 1.0;
+        };
+        let potential: f64 = msg_send![screen, maximumPotentialExtendedDynamicRangeColorComponentValue];
+        if potential.is_finite() && potential > 1.0 {
+            potential as f32
         } else {
-            NS_NORMAL_WINDOW_LEVEL
-        };
-        let _: () = msg_send![win, setLevel: level];
-    }
-}
-
-/// Sync a child modal window's AppKit window level with the main player's pin state.
-pub fn sync_child_window_topmost(child_ns_view_raw: isize, topmost: bool) {
-    set_topmost_raw(child_ns_view_raw, topmost);
-}
-
-/// Restore key focus to the main owner window before closing a child modal window.
-pub fn restore_owner_focus_before_close(owner_ns_view_raw: Option<isize>) {
-    let Some(raw) = owner_ns_view_raw.filter(|&v| v != 0) else {
-        return;
-    };
-    unsafe {
-        if let Some(win) = window_from_ns_view(raw) {
-            let _: () = msg_send![win, makeKeyAndOrderFront: ptr::null::<AnyObject>()];
+            1.0
         }
     }
 }
 
 pub struct MacVideoHost {
     ui_view_raw: isize,
-    video_window_raw: AtomicIsize,
-    video_view_raw: AtomicIsize,
-    video_active: AtomicBool,
-    fullscreen: AtomicBool,
     stealth_cloaked: AtomicBool,
-    saved_main_frame: Mutex<Option<CGRect>>,
 }
 
 impl MacVideoHost {
@@ -306,150 +262,16 @@ impl MacVideoHost {
         if ns_view_raw == 0 {
             bail!("Cannot bind MacVideoHost with null NSView pointer");
         }
-
-        let (video_win_raw, video_view_raw) = unsafe { create_underlay_video_window(ns_view_raw) };
         Ok(Self {
             ui_view_raw: ns_view_raw,
-            video_window_raw: AtomicIsize::new(video_win_raw),
-            video_view_raw: AtomicIsize::new(if video_view_raw != 0 {
-                video_view_raw
-            } else {
-                ns_view_raw
-            }),
-            video_active: AtomicBool::new(false),
-            fullscreen: AtomicBool::new(false),
             stealth_cloaked: AtomicBool::new(false),
-            saved_main_frame: Mutex::new(None),
         })
     }
-
-    fn sync_underlay_geometry(&self) {
-        let vid_win_raw = self.video_window_raw.load(Ordering::Acquire);
-        if vid_win_raw == 0 {
-            return;
-        }
-        unsafe {
-            let Some(ui_win) = window_from_ns_view(self.ui_view_raw) else {
-                return;
-            };
-            let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject) else {
-                return;
-            };
-            let ui_frame: CGRect = msg_send![ui_win, frame];
-            let content_rect: CGRect = msg_send![ui_win, contentRectForFrameRect: ui_frame];
-            let _: () = msg_send![vid_win, setFrame: content_rect, display: Bool::YES];
-            let content_view_ptr: *mut AnyObject = msg_send![vid_win, contentView];
-            if let Some(content_view) = as_obj(content_view_ptr) {
-                let layer_ptr: *mut AnyObject = msg_send![content_view, layer];
-                if let Some(layer) = as_obj(layer_ptr) {
-                    let scale: f64 = msg_send![ui_win, backingScaleFactor];
-                    if scale > 0.0 {
-                        let _: () = msg_send![layer, setContentsScale: scale];
-                    }
-                    let _: () = msg_send![layer, setNeedsDisplay];
-                }
-            }
-        }
-    }
-}
-
-unsafe fn create_underlay_video_window(ui_ns_view_raw: isize) -> (isize, isize) {
-    let Some(ui_win) = (unsafe { window_from_ns_view(ui_ns_view_raw) }) else {
-        return (0, 0);
-    };
-    let ui_frame: CGRect = unsafe { msg_send![ui_win, frame] };
-    let content_rect: CGRect = unsafe { msg_send![ui_win, contentRectForFrameRect: ui_frame] };
-
-    let alloc_ptr: *mut AnyObject = unsafe { msg_send![class!(NSWindow), alloc] };
-    let Some(alloc_obj) = (unsafe { as_obj(alloc_ptr) }) else {
-        return (0, 0);
-    };
-    let vid_win_ptr: *mut AnyObject = unsafe {
-        msg_send![
-            alloc_obj,
-            initWithContentRect: content_rect,
-            styleMask: NS_WINDOW_STYLE_BORDERLESS,
-            backing: NS_BACKING_STORE_BUFFERED,
-            defer: Bool::NO
-        ]
-    };
-    let Some(vid_win) = (unsafe { as_obj(vid_win_ptr) }) else {
-        return (0, 0);
-    };
-
-    unsafe {
-        let _: () = msg_send![vid_win, setReleasedWhenClosed: Bool::NO];
-        let _: () = msg_send![vid_win, setIgnoresMouseEvents: Bool::YES];
-        let _: () = msg_send![vid_win, setHasShadow: Bool::NO];
-        let _: () = msg_send![vid_win, setOpaque: Bool::YES];
-        let _: () = msg_send![
-            vid_win,
-            setCollectionBehavior: NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE
-                | NS_WINDOW_COLLECTION_BEHAVIOR_FULL_SCREEN_AUXILIARY
-        ];
-        let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
-        if !black.is_null() {
-            let _: () = msg_send![vid_win, setBackgroundColor: black];
-        }
-        // Keep hidden until `set_video_layer_active(true)` enters video playback.
-        let _: () = msg_send![vid_win, setAlphaValue: 0.0f64];
-        let _: () = msg_send![vid_win, orderOut: ptr::null::<AnyObject>()];
-    }
-
-    let content_view: *mut AnyObject = unsafe { msg_send![vid_win, contentView] };
-    (vid_win_ptr as isize, content_view as isize)
 }
 
 impl VideoHost for MacVideoHost {
-    fn video_wid(&self) -> Option<i64> {
-        let raw = self.video_view_raw.load(Ordering::Acquire);
-        (raw != 0).then_some(raw as i64)
-    }
-
     fn ui_window_raw(&self) -> Option<isize> {
         Some(self.ui_view_raw)
-    }
-
-    fn set_video_layer_active(&self, active: bool) {
-        self.video_active.store(active, Ordering::Release);
-        let vid_win_raw = self.video_window_raw.load(Ordering::Acquire);
-        if vid_win_raw == 0 {
-            return;
-        }
-        unsafe {
-            let Some(ui_win) = window_from_ns_view(self.ui_view_raw) else {
-                return;
-            };
-            let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject) else {
-                return;
-            };
-            if active {
-                self.sync_underlay_geometry();
-                let ui_level: isize = msg_send![ui_win, level];
-                let _: () = msg_send![vid_win, setLevel: ui_level];
-                let _: () = msg_send![vid_win, setAlphaValue: 1.0f64];
-                let _: () = msg_send![
-                    ui_win,
-                    addChildWindow: vid_win,
-                    ordered: NS_WINDOW_BELOW
-                ];
-                let ui_win_num: isize = msg_send![ui_win, windowNumber];
-                if ui_win_num > 0 {
-                    let _: () = msg_send![vid_win, orderWindow: NS_WINDOW_BELOW, relativeTo: ui_win_num];
-                }
-                let content_view_ptr: *mut AnyObject = msg_send![vid_win, contentView];
-                if let Some(content_view) = as_obj(content_view_ptr) {
-                    let layer_ptr: *mut AnyObject = msg_send![content_view, layer];
-                    if let Some(layer) = as_obj(layer_ptr) {
-                        let _: () = msg_send![layer, setNeedsDisplay];
-                    }
-                }
-            } else {
-                let _: () = msg_send![ui_win, removeChildWindow: vid_win];
-                let _: () = msg_send![vid_win, setAlphaValue: 0.0f64];
-                let _: () = msg_send![vid_win, orderOut: ptr::null::<AnyObject>()];
-            }
-        }
     }
 
     fn set_stealth_cloaked(&self, cloaked: bool) {
@@ -457,133 +279,17 @@ impl VideoHost for MacVideoHost {
         if prev == cloaked {
             return;
         }
-        let alpha = if cloaked { 0.0f64 } else { 1.0f64 };
-        let shadow = if cloaked { Bool::NO } else { Bool::YES };
-        unsafe {
-            if let Some(ui_win) = window_from_ns_view(self.ui_view_raw) {
-                let _: () = msg_send![ui_win, setAlphaValue: alpha];
-                let _: () = msg_send![ui_win, setHasShadow: shadow];
-            }
-            let vid_win_raw = self.video_window_raw.load(Ordering::Acquire);
-            if let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject) {
-                let vid_alpha = if cloaked || !self.video_active.load(Ordering::Acquire) {
-                    0.0f64
-                } else {
-                    1.0f64
-                };
-                let _: () = msg_send![vid_win, setAlphaValue: vid_alpha];
-            }
-        }
-    }
-
-    fn sync_video_bounds(&self) {
-        if self.video_active.load(Ordering::Acquire) {
-            self.sync_underlay_geometry();
-        }
-    }
-
-    fn set_fullscreen_chrome(&self, fullscreen: bool) {
-        self.fullscreen.store(fullscreen, Ordering::Release);
-        if self.video_active.load(Ordering::Acquire) {
-            self.sync_underlay_geometry();
-        }
-    }
-
-    fn sync_mini_audio_window(
-        &self,
-        mini_active: bool,
-        _lyrics_open: bool,
-        _playlist_open: bool,
-    ) {
         unsafe {
             let Some(ui_win) = window_from_ns_view(self.ui_view_raw) else {
                 return;
             };
-            if mini_active {
-                self.set_video_layer_active(false);
-                let cur_frame: CGRect = msg_send![ui_win, frame];
-                let entering = {
-                    let mut saved = self.saved_main_frame.lock();
-                    if saved.is_none() {
-                        *saved = Some(cur_frame);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if entering {
-                    let screen_ptr: *mut AnyObject = msg_send![ui_win, screen];
-                    let vis = if let Some(screen) = as_obj(screen_ptr) {
-                        msg_send![screen, visibleFrame]
-                    } else {
-                        cur_frame
-                    };
-                    let target = compute_centered_appkit_frame(cur_frame, vis, 364.0, 286.0);
-                    let _: () =
-                        msg_send![ui_win, setFrame: target, display: Bool::YES, animate: Bool::NO];
-                }
-            } else if let Some(prev) = self.saved_main_frame.lock().take() {
-                let screen_ptr: *mut AnyObject = msg_send![ui_win, screen];
-                let target = if let Some(screen) = as_obj(screen_ptr) {
-                    let vis: CGRect = msg_send![screen, visibleFrame];
-                    compute_centered_appkit_frame(
-                        prev,
-                        vis,
-                        prev.size.width.min(vis.size.width),
-                        prev.size.height.min(vis.size.height),
-                    )
-                } else {
-                    prev
-                };
-                let _: () =
-                    msg_send![ui_win, setFrame: target, display: Bool::YES, animate: Bool::NO];
-                if self.video_active.load(Ordering::Acquire) {
-                    self.sync_underlay_geometry();
-                }
-            }
-        }
-    }
-
-    fn begin_synchronized_drag(&self) {
-        unsafe {
-            let Some(ui_win) = window_from_ns_view(self.ui_view_raw) else {
-                return;
-            };
-            let app_ptr: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let Some(app) = as_obj(app_ptr) else {
-                return;
-            };
-            let event_ptr: *mut AnyObject = msg_send![app, currentEvent];
-            if !event_ptr.is_null() {
-                let _: () = msg_send![ui_win, performWindowDragWithEvent: event_ptr];
-            }
+            let _: () = msg_send![ui_win, setAlphaValue: if cloaked { 0.0f64 } else { 1.0f64 }];
+            let _: () = msg_send![ui_win, setHasShadow: Bool::new(!cloaked)];
         }
     }
 
     fn set_always_on_top(&self, topmost: bool) {
         set_topmost_raw(self.ui_view_raw, topmost);
-        if self.video_active.load(Ordering::Acquire) {
-            let vid_win_raw = self.video_window_raw.load(Ordering::Acquire);
-            if vid_win_raw != 0 {
-                unsafe {
-                    if let Some(ui_win) = window_from_ns_view(self.ui_view_raw)
-                        && let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject)
-                    {
-                        let level = if topmost {
-                            NS_FLOATING_WINDOW_LEVEL
-                        } else {
-                            NS_NORMAL_WINDOW_LEVEL
-                        };
-                        let _: () = msg_send![vid_win, setLevel: level];
-                        let _: () = msg_send![
-                            ui_win,
-                            addChildWindow: vid_win,
-                            ordered: NS_WINDOW_BELOW
-                        ];
-                    }
-                }
-            }
-        }
     }
 
     fn is_cursor_inside_window(&self) -> bool {
@@ -591,9 +297,9 @@ impl VideoHost for MacVideoHost {
             let Some(ui_win) = window_from_ns_view(self.ui_view_raw) else {
                 return true;
             };
-            let mouse: CGPoint = msg_send![class!(NSEvent), mouseLocation];
             let frame: CGRect = msg_send![ui_win, frame];
-            point_in_rect(mouse, frame)
+            let pt: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+            point_in_rect(pt, frame)
         }
     }
 
@@ -656,9 +362,6 @@ impl VideoHost for MacVideoHost {
                 return;
             };
             let _: () = msg_send![ui_win, zoom: ptr::null::<AnyObject>()];
-            if self.video_active.load(Ordering::Acquire) {
-                self.sync_underlay_geometry();
-            }
         }
     }
 
@@ -723,43 +426,10 @@ impl VideoHost for MacVideoHost {
                 display: Bool::YES,
                 animate: Bool::NO
             ];
-            if self.video_active.load(Ordering::Acquire) {
-                self.sync_underlay_geometry();
-            }
         }
     }
 
     fn request_graceful_close(&self) {
         set_cursor_visible(true);
-        // Detach and hide the underlay window without releasing it while libmpv's MoltenVK thread
-        // may still be draining its final frame; `cx.quit()` owns process teardown.
-        let vid_win_raw = self.video_window_raw.load(Ordering::Acquire);
-        if vid_win_raw != 0 {
-            unsafe {
-                if let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject) {
-                    if let Some(ui_win) = window_from_ns_view(self.ui_view_raw) {
-                        let _: () = msg_send![ui_win, removeChildWindow: vid_win];
-                    }
-                    let _: () = msg_send![vid_win, setAlphaValue: 0.0f64];
-                    let _: () = msg_send![vid_win, orderOut: ptr::null::<AnyObject>()];
-                }
-            }
-        }
-    }
-}
-
-impl Drop for MacVideoHost {
-    fn drop(&mut self) {
-        let vid_win_raw = self.video_window_raw.swap(0, Ordering::AcqRel);
-        if vid_win_raw != 0 {
-            unsafe {
-                if let Some(vid_win) = as_obj(vid_win_raw as *mut AnyObject) {
-                    if let Some(ui_win) = window_from_ns_view(self.ui_view_raw) {
-                        let _: () = msg_send![ui_win, removeChildWindow: vid_win];
-                    }
-                    let _: () = msg_send![vid_win, orderOut: ptr::null::<AnyObject>()];
-                }
-            }
-        }
     }
 }
