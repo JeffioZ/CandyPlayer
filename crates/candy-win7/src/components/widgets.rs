@@ -1292,6 +1292,15 @@ pub fn raw_wheel_delta_y(ctx: &egui::Context) -> f32 {
     })
 }
 
+/// Returns true when any `dropdown_select` menu is currently open.
+pub fn has_active_dropdown(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<Option<Id>>(Id::unique(ACTIVE_DROPDOWN_KEY))
+            .flatten()
+            .is_some()
+    })
+}
+
 /// Close any currently open `dropdown_select` menu (e.g. when the enclosing Settings modal closes).
 pub fn close_active_dropdown(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp::<Option<Id>>(Id::unique(ACTIVE_DROPDOWN_KEY), None));

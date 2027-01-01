@@ -44,14 +44,22 @@ jobs:
             win7-demo-${{ env.WIN7_RUST_NIGHTLY }}-
 
       - name: Run Clippy on candy-platform & candy-win7 (zero-warning gate)
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy -p candy-platform --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --manifest-path crates/candy-win7/Cargo.toml --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Unit Tests on candy-platform & candy-win7
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo test -p candy-platform
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path crates/candy-win7/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows 7 SP1 x64 Release Binary (x86_64-win7-windows-msvc + OldWin)
         run: >
@@ -138,11 +146,13 @@ jobs:
             } else {
               Write-Warning "Using upstream UCRT libmpv-2.dll fallback (Win10+); dispatch build-libmpv.yml with win7_compat=true for Win7 SP1 msvcrt libmpv-2.dll."
               python scripts/windows/verify_win7_pe.py "$dllPath" --advisory
+              $global:LASTEXITCODE = 0
             }
             "LIBMPV_DLL=$dllPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             "LIBMPV_SOURCE=$dllSource" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           } else {
-            Write-Warning "libmpv-2.dll could not be fetched; packaging demo in standalone UI/Audio showcase mode."
+            Write-Warning "libmpv-2.dll could not be fetched; packaging standalone client without bundled libmpv-2.dll."
+            $global:LASTEXITCODE = 0
           }
 
       - name: Package CandyPlayer Win7 Portable Zip

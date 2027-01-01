@@ -141,9 +141,14 @@ pub enum DbWriteCmd {
     SaveMediaState(candy_core::state::media_state::MediaState),
 }
 
-pub fn spawn_db_writer(db_path: PathBuf) -> std::sync::mpsc::Sender<DbWriteCmd> {
+pub fn spawn_db_writer(
+    db_path: PathBuf,
+) -> (
+    std::sync::mpsc::Sender<DbWriteCmd>,
+    Option<std::thread::JoinHandle<()>>,
+) {
     let (tx, rx) = std::sync::mpsc::channel::<DbWriteCmd>();
-    let _ = std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name("candy-db-writer".into())
         .spawn(move || {
             let repo = candy_core::storage::db::LibraryDb::open(&db_path)
@@ -161,8 +166,9 @@ pub fn spawn_db_writer(db_path: PathBuf) -> std::sync::mpsc::Sender<DbWriteCmd> 
                     }
                 }
             }
-        });
-    tx
+        })
+        .ok();
+    (tx, handle)
 }
 
 pub struct PlayerState {
@@ -197,6 +203,7 @@ pub struct PlayerState {
     pub bg_tx: std::sync::mpsc::Sender<BgTaskResult>,
     pub bg_rx: std::sync::mpsc::Receiver<BgTaskResult>,
     pub db_tx: Option<std::sync::mpsc::Sender<DbWriteCmd>>,
+    pub db_worker: Option<std::thread::JoinHandle<()>>,
     pub media_loaded: bool,
     pub last_persisted_pos_sec: f64,
     pub cached_fingerprint: Option<(PathBuf, u64, u64)>,
@@ -462,6 +469,13 @@ impl PlayerState {
         let _ = self.keymaps.save_atomic(&self.keymaps_path);
     }
 
+    pub fn shutdown_db_writer(&mut self) {
+        self.db_tx.take();
+        if let Some(handle) = self.db_worker.take() {
+            let _ = handle.join();
+        }
+    }
+
     pub fn clear_history_on_exit_if_configured(&mut self) {
         if self.settings.general.clear_history_on_exit {
             if let Some(repo) = &self.history {
@@ -502,8 +516,10 @@ impl PlayerState {
                 .set_property_str("d3d11-adapter", adapter_name.unwrap_or(""));
         }
 
+        // Logical UI device profiles ("avr-earc", "usb-dac", "headphone") describe routing intent
+        // rather than libmpv `backend/device` AO IDs; only forward real backend-qualified IDs.
         let audio_dev = match self.settings.av.audio_device.as_str() {
-            "" | "auto" => "auto",
+            "" | "auto" | "avr-earc" | "usb-dac" | "headphone" => "auto",
             other => other,
         };
         let _ = self.engine.set_property_str("audio-device", audio_dev);
@@ -562,6 +578,11 @@ impl PlayerState {
         );
         self.hdr_dimmed = plan.should_dim_hdr_ui;
         let _ = self.engine.apply_policy(&plan);
+        // Align mpv's 720p virtual subtitle font size with the GPUI slider scale (`px * 1.9`).
+        let mpv_sub_sz = (f32::from(self.settings.av.subtitle_font_size_px) * 1.9).round();
+        let _ = self
+            .engine
+            .set_property_str("sub-font-size", &format!("{mpv_sub_sz:.0}"));
     }
 
     pub fn refresh_recent_history(&mut self) {
@@ -667,17 +688,25 @@ impl PlayerState {
         self.ui.dialog_open = true;
         let tx = self.bg_tx.clone();
         let ctx = self.egui_ctx.clone();
-        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
-            let res = job().unwrap_or(BgTaskResult::DialogCancelled);
-            let _ = tx.send(res);
-            ctx.request_repaint();
-        });
+        if std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let res = job().unwrap_or(BgTaskResult::DialogCancelled);
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            })
+            .is_err()
+        {
+            self.ui.dialog_open = false;
+            self.show_toast_kind("无法启动后台文件对话框线程", ToastKind::Warning, None);
+        }
     }
 
     pub fn ingest_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf], auto_play: bool) {
         let mut added_entries = Vec::new();
         for (i, path) in paths.iter().enumerate() {
             if path.is_dir() {
+                let folder_auto_play = auto_play && added_entries.is_empty();
                 if !added_entries.is_empty() {
                     self.append_entries(ctx, added_entries, auto_play);
                 }
@@ -692,7 +721,7 @@ impl PlayerState {
                         let _ = tx.send(BgTaskResult::FolderScanned {
                             scan,
                             remaining,
-                            auto_play,
+                            auto_play: folder_auto_play,
                         });
                         ctx_clone.request_repaint();
                     });
@@ -859,6 +888,15 @@ impl PlayerState {
         self.active_popover = None;
         self.ui.last_lyric_active_idx = None;
         self.ui.error_card = None;
+        self.ui.secondary_sub_id = None;
+        self.ui.hold_right_pressed_at = None;
+        self.ui.hold_right_pre_speed = None;
+        self.ui.hold_right_triggered = false;
+        self.ui.hold_speed_active = None;
+        // Reset sticky libmpv track selection so a previous multi-track file never silences a 1-track file.
+        let _ = self.engine.set_property_str("aid", "auto");
+        let _ = self.engine.set_property_str("sid", "auto");
+        let _ = self.engine.set_property_str("secondary-sid", "no");
         // Reset telemetry & resume-save guards cleanly so old track EOF/duration never bleed into the new track.
         self.telemetry = EngineTelemetry::default();
         self.telemetry.paused = false;
@@ -1057,20 +1095,31 @@ impl PlayerState {
     }
 
     pub fn persist_current_position(&mut self) {
-        self.persist_current_position_inner(false, false);
+        self.persist_current_position_inner(false, false, false);
     }
 
     pub fn persist_current_position_force(&mut self) {
-        self.persist_current_position_inner(true, false);
+        self.persist_current_position_inner(true, false, false);
+    }
+
+    /// Persist the active item as completed (`resume_position_sec = 0.0`) so outro-skip never
+    /// creates an immediate skip loop when the user reopens the episode later.
+    pub fn persist_current_position_completed(&mut self) {
+        self.persist_current_position_inner(true, false, true);
     }
 
     /// Synchronous final write used on app exit / OS sleep / shutdown so resume progress is
     /// flushed to SQLite before the process exits.
     pub fn persist_current_position_sync(&mut self) {
-        self.persist_current_position_inner(true, true);
+        self.persist_current_position_inner(true, true, false);
     }
 
-    fn persist_current_position_inner(&mut self, force: bool, sync_write: bool) {
+    fn persist_current_position_inner(
+        &mut self,
+        force: bool,
+        sync_write: bool,
+        mark_completed: bool,
+    ) {
         if self.settings.general.stealth_mode {
             return;
         }
@@ -1095,7 +1144,11 @@ impl PlayerState {
             return;
         }
         self.last_persisted_pos_sec = pos;
-        let ratio = (pos / dur).clamp(0.0, 1.0) as f32;
+        let ratio = if mark_completed {
+            1.0
+        } else {
+            (pos / dur).clamp(0.0, 1.0) as f32
+        };
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1117,8 +1170,11 @@ impl PlayerState {
             album: self.track_album.clone(),
             last_played_at: now_unix,
         };
-        let (save_pos, completed) =
-            candy_core::state::media_state::MediaState::normalize_resume(pos, dur);
+        let (save_pos, completed) = if mark_completed {
+            (0.0, true)
+        } else {
+            candy_core::state::media_state::MediaState::normalize_resume(pos, dur)
+        };
         let (file_size, head_hash) = self
             .cached_fingerprint
             .as_ref()
@@ -1383,6 +1439,10 @@ impl PlayerState {
         self.cover_hash = None;
         self.ui.loading_since = None;
         self.ui.last_lyric_active_idx = None;
+        self.ui.hold_right_pressed_at = None;
+        self.ui.hold_right_pre_speed = None;
+        self.ui.hold_right_triggered = false;
+        self.ui.hold_speed_active = None;
         self.filename.clear();
         self.track_title.clear();
         self.track_artist.clear();
@@ -1432,6 +1492,13 @@ impl PlayerState {
     }
 
     pub fn apply_window_scale_preset(&mut self, ctx: &egui::Context, idx: usize) {
+        if self.mini_mode || self.is_fullscreen {
+            return;
+        }
+        if self.is_maximized {
+            self.is_maximized = false;
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
         let scales = [0.5f32, 1.0, 1.5, 2.0];
         let s = scales.get(idx).copied().unwrap_or(1.0);
         self.ui.window_scale_preset = Some(idx);
@@ -1665,6 +1732,7 @@ impl PlayerState {
             }
         }
         self.playlist = kept;
+        self.ui.playlist_selected.clear();
         if !active_is_missing {
             self.current_index = new_cur;
         }
@@ -1677,7 +1745,9 @@ impl PlayerState {
     }
 
     pub fn move_selected_playlist_items(&mut self, delta: isize) {
-        if self.ui.playlist_selected.is_empty() || self.playlist.len() < 2 {
+        let len = self.playlist.len();
+        self.ui.playlist_selected.retain(|&i| i < len);
+        if self.ui.playlist_selected.is_empty() || len < 2 {
             return;
         }
         let mut cur_idx = self.current_index;
@@ -1685,7 +1755,7 @@ impl PlayerState {
         indices.sort_unstable();
         if delta < 0 {
             for &idx in &indices {
-                if idx > 0 && !self.ui.playlist_selected.contains(&(idx - 1)) {
+                if idx > 0 && idx < len && !self.ui.playlist_selected.contains(&(idx - 1)) {
                     self.playlist.swap(idx, idx - 1);
                     if cur_idx == Some(idx) {
                         cur_idx = Some(idx - 1);
@@ -1698,7 +1768,7 @@ impl PlayerState {
             }
         } else {
             for &idx in indices.iter().rev() {
-                if idx + 1 < self.playlist.len() && !self.ui.playlist_selected.contains(&(idx + 1)) {
+                if idx + 1 < len && !self.ui.playlist_selected.contains(&(idx + 1)) {
                     self.playlist.swap(idx, idx + 1);
                     if cur_idx == Some(idx) {
                         cur_idx = Some(idx + 1);
@@ -1774,6 +1844,22 @@ impl PlayerState {
             self.stop_playback();
         }
         self.playlist.remove(idx);
+        if !self.ui.playlist_selected.is_empty() {
+            self.ui.playlist_selected = self
+                .ui
+                .playlist_selected
+                .iter()
+                .filter_map(|&i| {
+                    if i == idx {
+                        None
+                    } else if i > idx {
+                        Some(i - 1)
+                    } else {
+                        Some(i)
+                    }
+                })
+                .collect();
+        }
         if let Some(cur) = orig_cur
             && cur > idx
         {
@@ -1832,6 +1918,8 @@ impl PlayerState {
         // Persist & stop BEFORE clearing `self.playlist` so the active track's progress is saved!
         self.stop_playback();
         self.playlist.clear();
+        self.ui.playlist_selected.clear();
+        self.ui.playlist_select_mode = false;
     }
 
     pub fn undo_playlist_delete(&mut self, ctx: &egui::Context) {
@@ -1839,6 +1927,7 @@ impl PlayerState {
             let was_stopped = self.current_index.is_none();
             self.playlist = prev_list;
             self.current_index = prev_idx;
+            self.ui.playlist_selected.clear();
             if was_stopped
                 && prev_stage != StageMode::Empty
                 && let Some(idx) = prev_idx
@@ -1902,6 +1991,7 @@ impl PlayerState {
         }
         self.current_index = tagged.iter().position(|(is_cur, _)| *is_cur);
         self.playlist = tagged.into_iter().map(|(_, e)| e).collect();
+        self.ui.playlist_selected.clear();
         let key = match mode {
             0 => "pl_sort_name_asc",
             1 => "pl_sort_name_desc",
@@ -2016,7 +2106,8 @@ impl PlayerState {
         };
         let grid = [3u32, 4, 5][self.ui.contact_sheet_grid.min(2)];
         let with_header = self.ui.contact_sheet_header;
-        let dur = self.active_duration_sec().max(30.0);
+        let raw_dur = self.active_duration_sec();
+        let dur = if raw_dur > 1.0 { raw_dur } else { 30.0 };
         let dir = self.resolved_screenshot_dir();
         let ts_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2026,14 +2117,19 @@ impl PlayerState {
         self.ui.export_busy = true;
         let tx = self.bg_tx.clone();
         let ctx = self.egui_ctx.clone();
-        let _ = std::thread::Builder::new()
+        if std::thread::Builder::new()
             .name("candy-contact-sheet".into())
             .spawn(move || {
                 let res = save_contact_sheet_ffmpeg(&dest, &src, dur, grid, with_header)
                     .map(|()| dest);
                 let _ = tx.send(BgTaskResult::ContactSheetDone(res));
                 ctx.request_repaint();
-            });
+            })
+            .is_err()
+        {
+            self.ui.export_busy = false;
+            self.show_toast_kind("无法启动预览墙导出线程", ToastKind::Warning, None);
+        }
     }
 
     pub fn export_gif_clip_async(&mut self) {
@@ -2071,14 +2167,19 @@ impl PlayerState {
         self.ui.export_busy = true;
         let tx = self.bg_tx.clone();
         let ctx = self.egui_ctx.clone();
-        let _ = std::thread::Builder::new()
+        if std::thread::Builder::new()
             .name("candy-gif-export".into())
             .spawn(move || {
                 let res =
                     run_ffmpeg_gif_export(&src, &dest, start_sec, dur_sec, width, fps).map(|()| dest);
                 let _ = tx.send(BgTaskResult::GifExportDone(res));
                 ctx.request_repaint();
-            });
+            })
+            .is_err()
+        {
+            self.ui.export_busy = false;
+            self.show_toast_kind("无法启动 GIF 导出线程", ToastKind::Warning, None);
+        }
     }
 
     pub fn toggle_boss_key(&mut self, ctx: &egui::Context) {
@@ -2095,12 +2196,17 @@ impl PlayerState {
             PinMode::Off => PinMode::Always,
             PinMode::Always | PinMode::WhilePlaying => PinMode::Off,
         };
+        self.settings.general.pin_mode = self.pin_mode;
+        self.save_settings();
         let on_top = self.pin_mode != PinMode::Off;
-        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if on_top {
-            egui::WindowLevel::AlwaysOnTop
-        } else {
-            egui::WindowLevel::Normal
-        }));
+        if !self.mini_mode {
+            self.last_applied_on_top = on_top;
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if on_top {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
+        }
         self.show_toast(if on_top { "窗口已置顶" } else { "已取消窗口置顶" });
     }
 
@@ -2113,7 +2219,8 @@ impl PlayerState {
     }
 
     pub fn toggle_mini_mode(&mut self, ctx: &egui::Context) {
-        if self.is_fullscreen {
+        let was_fullscreen = self.is_fullscreen;
+        if was_fullscreen {
             self.is_fullscreen = false;
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
@@ -2123,7 +2230,7 @@ impl PlayerState {
         if self.mini_mode {
             self.saved_was_maximized = self.is_maximized;
             if !self.is_maximized
-                && !self.is_fullscreen
+                && !was_fullscreen
                 && let Some(rect) = ctx.input(|i| i.viewport().inner_rect)
             {
                 self.saved_normal_size = rect.size();
@@ -2135,12 +2242,17 @@ impl PlayerState {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.desired_mini_size()));
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         } else {
-            let level = if self.pin_mode != PinMode::Off {
+            let want_on_top = match self.pin_mode {
+                PinMode::Off => false,
+                PinMode::Always => true,
+                PinMode::WhilePlaying => self.is_playing(),
+            };
+            self.last_applied_on_top = want_on_top;
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if want_on_top {
                 egui::WindowLevel::AlwaysOnTop
             } else {
                 egui::WindowLevel::Normal
-            };
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+            }));
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.saved_normal_size));
             if self.saved_was_maximized {
                 self.saved_was_maximized = false;
@@ -2428,6 +2540,7 @@ impl PlayerState {
         if self.current_index.is_some() {
             let prev_eof = self.telemetry.eof_reached;
             let prev_hdr = self.telemetry.certification.is_hdr_active;
+            let prev_surround = self.telemetry.audio_channels >= 6;
             self.telemetry = self.engine.poll_telemetry();
             if self.telemetry.duration_sec > 0.5 {
                 self.media_loaded = true;
@@ -2461,8 +2574,10 @@ impl PlayerState {
                 self.hardware_fallback_shown = true;
                 self.show_toast_kind(notice, ToastKind::Warning, None);
             }
-            // Re-evaluate HDR dimming & smart policy when source HDR metadata arrives.
-            if self.telemetry.certification.is_hdr_active != prev_hdr {
+            // Re-evaluate HDR dimming & 5.1/7.1 downmix boost when source metadata arrives.
+            if self.telemetry.certification.is_hdr_active != prev_hdr
+                || (self.telemetry.audio_channels >= 6) != prev_surround
+            {
                 self.apply_engine_smart_policy();
             }
             if !seek_cooling_down
@@ -2471,30 +2586,39 @@ impl PlayerState {
             {
                 self.seek_to(a);
             }
-            if self.telemetry.eof_reached && !prev_eof {
-                self.handle_eof(ctx);
+            if !seek_cooling_down
+                && self.media_loaded
+                && self.telemetry.eof_reached
+                && !prev_eof
+            {
+                self.handle_eof(ctx, false);
             }
             if self.last_saved_pos_at.elapsed().as_secs() >= 5 {
                 self.persist_current_position();
                 self.last_saved_pos_at = Instant::now();
             }
-            let has_gl_frame = self
-                .mpv_opengl
-                .as_ref()
-                .is_some_and(|m| m.has_pending_opengl_frame());
+            let has_gl_frame = !d3d11_hud_hidden
+                && self
+                    .mpv_opengl
+                    .as_ref()
+                    .is_some_and(|m| m.has_pending_opengl_frame());
             if has_gl_frame {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             } else if !self.telemetry.paused {
                 // Match polling cadence to active stage:
-                // - D3D11 DirectComposition with HUD hidden: 5Hz (200ms)
+                // - D3D11 DirectComposition with HUD hidden / minimized: 5Hz (200ms)
                 // - Audio stage / Mini Mode: 20Hz (50ms) when timed lyrics are visible, else 10Hz (100ms)
                 // - Video stage with visible HUD: 30Hz (33ms)
                 let interval_ms = if d3d11_hud_hidden {
                     200
                 } else if self.is_audio_stage() || self.mini_mode {
+                    let lyrics_visible = if self.mini_mode {
+                        self.ui.mini_lyrics_open
+                    } else {
+                        self.show_lyrics_panel
+                    };
                     let has_timed_lyrics =
-                        self.lyrics.as_ref().is_some_and(|l| l.is_timed)
-                            && (self.show_lyrics_panel || self.ui.mini_lyrics_open);
+                        lyrics_visible && self.lyrics.as_ref().is_some_and(|l| l.is_timed);
                     if has_timed_lyrics { 50 } else { 100 }
                 } else {
                     33
@@ -2570,8 +2694,16 @@ impl PlayerState {
         }
 
         // Intro/outro auto-skip (`outro_skip_sec` stores exact outro start timestamp, 1:1 with GPUI!)
-        // Guarded by per-track latches + 300ms seek cooldown so manual scrubbing never loops!
-        if !seek_cooling_down && !self.active_paused() && self.current_index.is_some() {
+        // Suppressed while A-B loop is active and re-checks seek cooldown so A-B wraps never skip!
+        let ab_loop_active = self.ab_loop_a.is_some() && self.ab_loop_b.is_some();
+        let seek_still_cooling = self
+            .last_seek_instant
+            .is_some_and(|t| t.elapsed().as_millis() < 300);
+        if !ab_loop_active
+            && !seek_still_cooling
+            && !self.active_paused()
+            && self.current_index.is_some()
+        {
             let pos = self.active_position_sec();
             let dur = self.active_duration_sec();
             if !self.intro_skipped_for_track
@@ -2591,7 +2723,7 @@ impl PlayerState {
                 && pos < dur - 0.5
             {
                 self.outro_triggered_for_track = true;
-                self.handle_eof(ctx);
+                self.handle_eof(ctx, true);
             }
         }
 
@@ -2603,9 +2735,13 @@ impl PlayerState {
         }
     }
 
-    fn handle_eof(&mut self, ctx: &egui::Context) {
+    fn handle_eof(&mut self, ctx: &egui::Context, from_outro_skip: bool) {
         // Persist completed progress BEFORE switching or pausing on EOF!
-        self.persist_current_position_force();
+        if from_outro_skip {
+            self.persist_current_position_completed();
+        } else {
+            self.persist_current_position_force();
+        }
         let mut queue_finished = false;
         match self.loop_mode {
             LoopMode::LoopSingle => {
@@ -2622,8 +2758,24 @@ impl PlayerState {
             }
             LoopMode::Sequential => {
                 let cur = self.current_index.unwrap_or(0);
-                if cur + 1 < self.playlist.len() {
-                    self.play_index(ctx, cur + 1);
+                let next_idx = if self.mini_mode {
+                    ((cur + 1)..self.playlist.len())
+                        .find(|&i| self.playlist[i].is_audio)
+                        .or_else(|| {
+                            let any_audio = self.playlist.iter().any(|e| e.is_audio);
+                            if !any_audio && cur + 1 < self.playlist.len() {
+                                Some(cur + 1)
+                            } else {
+                                None
+                            }
+                        })
+                } else if cur + 1 < self.playlist.len() {
+                    Some(cur + 1)
+                } else {
+                    None
+                };
+                if let Some(next) = next_idx {
+                    self.play_index(ctx, next);
                 } else {
                     queue_finished = true;
                     let _ = self.engine.set_paused(true);

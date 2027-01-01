@@ -237,8 +237,8 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                         }
                         if vresp.hovered() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                            let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
-                            if scroll_y.abs() > 1.0 {
+                            let scroll_y = crate::components::widgets::raw_wheel_delta_y(ctx);
+                            if scroll_y.abs() > 0.01 {
                                 let delta = if scroll_y > 0.0 { 5i32 } else { -5i32 };
                                 let next = (i32::from(state.volume) + delta).clamp(0, 500) as u16;
                                 state.set_volume(next);

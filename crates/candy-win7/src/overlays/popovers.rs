@@ -1054,11 +1054,8 @@ fn render_subtitle_popover(
                         tokens,
                     ) {
                         state.sub_scale = f64::from(sz) / 20.0;
-                        let mpv_sz = (f64::from(sz) * 1.9).round();
-                        let _ = state
-                            .engine
-                            .set_property_str("sub-font-size", &format!("{mpv_sz:.0}"));
                         state.settings.av.subtitle_font_size_px = sz.round() as u8;
+                        state.apply_engine_smart_policy();
                         state.save_settings();
                     }
                 });
@@ -1402,7 +1399,7 @@ fn render_tools_popover(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
 
-            // Narrow-window Quick Controls (4 buttons: 画面 / 音轨 / 字幕或歌词 / 停止)
+            // Narrow-window Quick Controls (stacked label + 4 buttons so EN/JA never overflow 284px)
             if is_mini {
                 let lbl_quick = state.i18n.tr("tools_quick_ctrl").to_string();
                 let lbl_pic = state.i18n.tr("video_tab_picture").to_string();
@@ -1413,13 +1410,24 @@ fn render_tools_popover(
                     state.i18n.tr("sub_tracks").to_string()
                 };
                 let lbl_stop = state.i18n.tr("action_stop").to_string();
-                popover_divider_row(ui, &lbl_quick, false, tokens, |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if secondary_button(ui, &lbl_stop, ButtonTone::Normal, is_empty, tokens)
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(&lbl_quick)
+                        .size(FONT_SM)
+                        .color(tokens.fg_secondary),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                    if secondary_button(ui, &lbl_pic, ButtonTone::Normal, !is_video, tokens)
                         .clicked()
                     {
-                        state.active_popover = None;
-                        state.stop_playback();
+                        state.active_popover = Some(ActivePopover::Video);
+                    }
+                    if secondary_button(ui, &lbl_aud, ButtonTone::Normal, is_empty, tokens)
+                        .clicked()
+                    {
+                        state.active_popover = Some(ActivePopover::Audio);
                     }
                     if secondary_button(ui, &lbl_sub, ButtonTone::Normal, is_empty, tokens)
                         .clicked()
@@ -1430,17 +1438,22 @@ fn render_tools_popover(
                             ActivePopover::Subtitle
                         });
                     }
-                    if secondary_button(ui, &lbl_aud, ButtonTone::Normal, is_empty, tokens)
+                    if secondary_button(ui, &lbl_stop, ButtonTone::Normal, is_empty, tokens)
                         .clicked()
                     {
-                        state.active_popover = Some(ActivePopover::Audio);
-                    }
-                    if secondary_button(ui, &lbl_pic, ButtonTone::Normal, !is_video, tokens)
-                        .clicked()
-                    {
-                        state.active_popover = Some(ActivePopover::Video);
+                        state.active_popover = None;
+                        state.stop_playback();
                     }
                 });
+                ui.add_space(8.0);
+                let qd_y = ui.cursor().top();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(ui.cursor().left(), qd_y),
+                        Pos2::new(ui.cursor().left() + ui.available_width(), qd_y),
+                    ],
+                    Stroke::new(1.0, tokens.row_divider),
+                );
             }
 
             // Capture & Export (`截图` / `预览墙` / `GIF`) — disabled unless active Video
@@ -1667,7 +1680,7 @@ fn render_tools_popover(
 
             // Window Scale (`窗口尺寸`, last row)
             let lbl_ws = state.i18n.tr("window_size").to_string();
-            popover_divider_row(ui, &lbl_ws, true, tokens, |ui| {
+            popover_divider_row_ex(ui, &lbl_ws, is_empty, true, tokens, |ui| {
                 if let Some(i) = pill_group_ex(
                     ui,
                     &["0.5x", "1.0x", "1.5x", "2.0x"],
@@ -1863,8 +1876,30 @@ pub fn render_specs_card(
                                         let hw_on = !state.telemetry.hwdec_current.is_empty()
                                             && state.telemetry.hwdec_current != "no";
 
-                                        // Inline codec badge strip (`H/W` or `S/W` + video/HDR/audio badges)
+                                        // Inline codec badge strip (emitted right-to-left -> visually L→R: [H/W] [VIDEO] [HDR] [AUDIO])
                                         kv_badge_row(ui, &lbl_codec, tokens, |ui| {
+                                            if !state.telemetry.audio_codec.is_empty() {
+                                                tech_badge(
+                                                    ui,
+                                                    &state.telemetry.audio_codec.to_uppercase(),
+                                                    tokens.fg_secondary,
+                                                    tokens,
+                                                );
+                                            }
+                                            if state.telemetry.certification.is_hdr_active
+                                                && !state.force_sdr_map_override
+                                                && state.display_hdr_enabled
+                                            {
+                                                tech_badge(ui, "HDR", tokens.accent_hdr, tokens);
+                                            }
+                                            if !state.telemetry.video_codec.is_empty() {
+                                                tech_badge(
+                                                    ui,
+                                                    &state.telemetry.video_codec.to_uppercase(),
+                                                    tokens.fg_secondary,
+                                                    tokens,
+                                                );
+                                            }
                                             tech_badge(
                                                 ui,
                                                 if hw_on { "H/W" } else { "S/W" },
@@ -1875,25 +1910,6 @@ pub fn render_specs_card(
                                                 },
                                                 tokens,
                                             );
-                                            if !state.telemetry.video_codec.is_empty() {
-                                                tech_badge(
-                                                    ui,
-                                                    &state.telemetry.video_codec.to_uppercase(),
-                                                    tokens.fg_secondary,
-                                                    tokens,
-                                                );
-                                            }
-                                            if state.renderer_diag.hdr_passthrough_active {
-                                                tech_badge(ui, "HDR", tokens.accent_hdr, tokens);
-                                            }
-                                            if !state.telemetry.audio_codec.is_empty() {
-                                                tech_badge(
-                                                    ui,
-                                                    &state.telemetry.audio_codec.to_uppercase(),
-                                                    tokens.fg_secondary,
-                                                    tokens,
-                                                );
-                                            }
                                         });
 
                                         let vfmt = if state.telemetry.video_width > 0 {
@@ -1995,29 +2011,73 @@ pub fn render_specs_card(
                                     state.show_toast(msg);
                                 }
 
-                                let hdr_lbl = if state.renderer_diag.hdr_passthrough_active {
-                                    state.i18n.tr("specs_hdr_passthrough").to_string()
-                                } else if state.settings.av.sdr_gamma_fix_on_hdr {
+                                let is_hdr_source = state.telemetry.certification.is_hdr_active;
+                                let can_toggle_sdr_fix =
+                                    cfg!(target_os = "windows") && state.display_hdr_enabled;
+                                let hdr_btn_disabled = !is_hdr_source && !can_toggle_sdr_fix;
+                                let hdr_passthrough_on = is_hdr_source
+                                    && state.display_hdr_enabled
+                                    && !state.force_sdr_map_override;
+                                let hdr_lbl = if is_hdr_source {
+                                    if hdr_passthrough_on {
+                                        state.i18n.tr("specs_hdr_passthrough").to_string()
+                                    } else {
+                                        state.i18n.tr("specs_sdr_tonemap").to_string()
+                                    }
+                                } else if can_toggle_sdr_fix && state.settings.av.sdr_gamma_fix_on_hdr
+                                {
                                     state.i18n.tr("specs_sdr_gamma_fix").to_string()
                                 } else {
                                     state.i18n.tr("specs_sdr_output").to_string()
                                 };
-                                if secondary_button(ui, &hdr_lbl, ButtonTone::Normal, false, tokens)
-                                    .clicked()
+                                let hdr_tone = if hdr_passthrough_on {
+                                    ButtonTone::Amber
+                                } else {
+                                    ButtonTone::Normal
+                                };
+                                if secondary_button(
+                                    ui,
+                                    &hdr_lbl,
+                                    hdr_tone,
+                                    hdr_btn_disabled,
+                                    tokens,
+                                )
+                                .clicked()
                                 {
-                                    state.settings.av.sdr_gamma_fix_on_hdr =
-                                        !state.settings.av.sdr_gamma_fix_on_hdr;
-                                    state.apply_engine_smart_policy();
-                                    state.save_settings();
-                                    let msg = state
-                                        .i18n
-                                        .tr(if state.settings.av.sdr_gamma_fix_on_hdr {
-                                            "hud_sdr_gamma_on"
+                                    if is_hdr_source {
+                                        if !state.display_hdr_enabled {
+                                            let msg =
+                                                state.i18n.tr("hud_hdr_no_display").to_string();
+                                            state.show_toast(msg);
                                         } else {
-                                            "hud_sdr_default"
-                                        })
-                                        .to_string();
-                                    state.show_toast(msg);
+                                            state.force_sdr_map_override =
+                                                !state.force_sdr_map_override;
+                                            state.apply_engine_smart_policy();
+                                            let msg = state
+                                                .i18n
+                                                .tr(if state.force_sdr_map_override {
+                                                    "hud_sdr_tonemap"
+                                                } else {
+                                                    "hud_hdr_passthrough"
+                                                })
+                                                .to_string();
+                                            state.show_toast(msg);
+                                        }
+                                    } else if can_toggle_sdr_fix {
+                                        state.settings.av.sdr_gamma_fix_on_hdr =
+                                            !state.settings.av.sdr_gamma_fix_on_hdr;
+                                        state.apply_engine_smart_policy();
+                                        state.save_settings();
+                                        let msg = state
+                                            .i18n
+                                            .tr(if state.settings.av.sdr_gamma_fix_on_hdr {
+                                                "hud_sdr_gamma_on"
+                                            } else {
+                                                "hud_sdr_default"
+                                            })
+                                            .to_string();
+                                        state.show_toast(msg);
+                                    }
                                 }
 
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2042,7 +2102,7 @@ pub fn render_specs_card(
                 } else {
                     // Details tab: scrollable technical report + PINNED footer with `完整媒体参数` + `复制文本`!
                     let report = format!(
-                        "File        : {}\nDuration    : {}\nVideo       : {} ({}x{} @ {:.2} fps)\nAudio       : {}\nHW Decode   : {}\nA/V Sync    : {:+.1} ms\nDropped     : {}\nRenderer    : {} ({})\nGPU         : {} ({})\nOS          : {}\nUI Font     : {}\nEngine      : {}\nData Dir    : {}",
+                        "File        : {}\nDuration    : {}\nVideo       : {} ({}x{} @ {:.2} fps)\nAudio       : {}\nHW Decode   : {}\nA/V Sync    : {:+.1} ms\nDropped     : {}\nRenderer    : {} ({})\nHDR Output  : {}\nGPU         : {} ({})\nOS          : {}\nUI Font     : {}\nEngine      : {}\nData Dir    : {}",
                         state.filename,
                         format_timecode(state.active_duration_sec(), false),
                         state.telemetry.video_codec,
@@ -2055,6 +2115,11 @@ pub fn render_specs_card(
                         state.telemetry.dropped_frames,
                         state.renderer_diag.backend_label,
                         state.renderer_diag.version,
+                        if state.renderer_diag.hdr_passthrough_active {
+                            "HDR Passthrough"
+                        } else {
+                            "SDR"
+                        },
                         state.renderer_diag.renderer,
                         state.renderer_diag.vendor,
                         state.renderer_diag.os_label,
@@ -2062,10 +2127,11 @@ pub fn render_specs_card(
                         state.mpv_init_error.as_deref().unwrap_or("libmpv Ready"),
                         state.data_dir.display(),
                     );
+                    let details_max_h = (stage_rect.height() - 190.0).clamp(110.0, 220.0);
                     ScrollArea::vertical()
                         .id_salt("specs_details_scroll")
-                        .min_scrolled_height(206.0)
-                        .max_height(206.0)
+                        .min_scrolled_height(details_max_h)
+                        .max_height(details_max_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             Frame::new()
@@ -2147,7 +2213,7 @@ fn kv_sheet_row(
     if clickable && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let lbl_clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + 72.0, rect.bottom()));
+    let lbl_clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + 92.0, rect.bottom()));
     ui.painter().with_clip_rect(lbl_clip).text(
         Pos2::new(rect.left(), rect.center().y),
         Align2::LEFT_CENTER,
@@ -2156,7 +2222,7 @@ fn kv_sheet_row(
         tokens.fg_muted,
     );
     // Left-aligned inside right value zone so long paths/names truncate cleanly on the RIGHT (never cutting off the start!).
-    let val_clip = Rect::from_min_max(Pos2::new(rect.left() + 78.0, rect.top()), rect.max);
+    let val_clip = Rect::from_min_max(Pos2::new(rect.left() + 98.0, rect.top()), rect.max);
     let val_g = ui
         .painter()
         .layout_no_wrap(val.to_owned(), FontId::proportional(FONT_SM), tokens.fg_primary);

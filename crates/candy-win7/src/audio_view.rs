@@ -1,5 +1,5 @@
 //! 1:1 Pure-Audio Stage (`album_stage` + `lrc_scroller`) and Compact Mini Music Mode (`364px` `mini_bar`):
-//! - 640×360 linear-light 4-Cloud Gaussian backdrop with 720ms Sine Ease-In-Out crossfade
+//! - 320×180 linear-light 4-Cloud Gaussian backdrop with 720ms Sine Ease-In-Out crossfade
 //! - Continuous responsive Hero & compact-horizontal scaling down to `480×270` (never blank)
 //! - Borderless metadata strip `[● spec · engine]` + `"加载歌词"` / `"恢复视频画面"` ghost actions
 //! - Uniform-size zero-jitter bilingual LRC/ELRC/TTML lyrics scroller with GPUI focal opacity ladder

@@ -562,11 +562,13 @@ impl UiRenderer for D3d11DcompRenderer {
         }
         let freed_ids: Vec<TextureId> = textures_delta.free.drain().collect();
 
-        if self.pipeline.is_none() {
-            let _ = self.recover_device_lost();
-        }
+        let recover_err = if self.pipeline.is_none() {
+            self.recover_device_lost().err()
+        } else {
+            None
+        };
 
-        let mut render_res: Result<()> = if let Some(err) = delta_err {
+        let mut render_res: Result<()> = if let Some(err) = delta_err.or(recover_err) {
             Err(err)
         } else if let Some(pipeline) = &mut self.pipeline {
             paint_with_pipeline(

@@ -70,7 +70,9 @@ impl CandyWin7App {
             &data_paths.keymaps_toml,
         );
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
-        let db_tx = Some(crate::state::spawn_db_writer(db_path));
+        let (db_tx, db_worker) = crate::state::spawn_db_writer(db_path);
+        let init_sub_scale =
+            (f64::from(settings.av.subtitle_font_size_px) / 20.0).clamp(0.7, 1.6);
 
         let init_pin = settings.general.pin_mode;
         let init_stealth_armed = settings.general.stealth_mode;
@@ -107,7 +109,8 @@ impl CandyWin7App {
             cached_gpus: None,
             bg_tx,
             bg_rx,
-            db_tx,
+            db_tx: Some(db_tx),
+            db_worker,
             media_loaded: false,
             last_persisted_pos_sec: -1.0,
             cached_fingerprint: None,
@@ -128,7 +131,7 @@ impl CandyWin7App {
             hardware_fallback_shown: false,
             video_tune: VideoTuneState::default(),
             sub_delay_sec: 0.0,
-            sub_scale: 1.0,
+            sub_scale: init_sub_scale,
             show_remaining_time: false,
             last_frame_instant: Instant::now(),
             track_title: String::new(),
@@ -426,27 +429,12 @@ impl CandyWin7App {
             return;
         }
 
-        let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
-        let shift = ctx.input(|i| i.modifiers.shift);
-        let alt = ctx.input(|i| i.modifiers.alt);
         let modal_open = self.any_modal_open();
 
-        if ctx.input(|i| i.key_pressed(Key::K))
-            && ctrl
-            && !alt
-            && (!modal_open || self.state.ui.show_quick_search)
-        {
-            if self.state.mini_mode {
-                self.state.toggle_mini_mode(ctx);
-            }
-            self.state.ui.show_quick_search = !self.state.ui.show_quick_search;
-            self.state.ui.quick_search_query.clear();
-            self.state.ui.quick_search_selected = 0;
-            return;
-        }
-
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.state.ui.context_menu.is_some() {
+            if crate::components::widgets::has_active_dropdown(ctx) {
+                crate::components::widgets::close_active_dropdown(ctx);
+            } else if self.state.ui.context_menu.is_some() {
                 self.state.ui.context_menu = None;
             } else if self.state.ui.error_card.is_some() {
                 self.state.ui.error_card = None;
@@ -487,10 +475,6 @@ impl CandyWin7App {
             return;
         }
 
-        if modal_open {
-            return;
-        }
-
         let key_events: Vec<(Key, bool, egui::Modifiers)> = ctx.input(|i| {
             i.events
                 .iter()
@@ -520,6 +504,16 @@ impl CandyWin7App {
                 && let Some(cmd_chord) = egui_key_to_chord(key, modifiers, true)
             {
                 action = self.state.keymaps.lookup_action(preset, &cmd_chord);
+            }
+
+            if modal_open {
+                if self.state.ui.show_quick_search
+                    && !repeat
+                    && action == Some(candy_core::config::keymaps::ShortcutAction::QuickSearch)
+                {
+                    self.state.ui.show_quick_search = false;
+                }
+                continue;
             }
 
             if let Some(act) = action {
@@ -584,7 +578,6 @@ impl CandyWin7App {
                 _ => {}
             }
         }
-        let _ = shift;
     }
 
     fn dispatch_shortcut_action(
@@ -643,17 +636,24 @@ impl CandyWin7App {
             ShortcutAction::SpeedDown => self.state.set_speed(self.state.speed - 0.1),
             ShortcutAction::SpeedReset => self.state.set_speed(1.0),
             ShortcutAction::AudioPanel => {
-                self.state.toggle_popover(crate::state::ActivePopover::Audio);
+                if !self.state.mini_mode {
+                    self.state.toggle_popover(crate::state::ActivePopover::Audio);
+                }
             }
             ShortcutAction::SubtitlePanel => {
-                if self.state.is_audio_stage() {
-                    self.state.toggle_popover(crate::state::ActivePopover::Lyrics);
-                } else {
-                    self.state.toggle_popover(crate::state::ActivePopover::Subtitle);
+                if !self.state.mini_mode {
+                    if self.state.is_audio_stage() {
+                        self.state.toggle_popover(crate::state::ActivePopover::Lyrics);
+                    } else {
+                        self.state.toggle_popover(crate::state::ActivePopover::Subtitle);
+                    }
                 }
             }
             ShortcutAction::VideoPanel => {
-                if self.state.stage_mode == StageMode::Video && !self.state.audio_only_mode {
+                if !self.state.mini_mode
+                    && self.state.stage_mode == StageMode::Video
+                    && !self.state.audio_only_mode
+                {
                     self.state.toggle_popover(crate::state::ActivePopover::Video);
                 }
             }
@@ -991,6 +991,9 @@ impl CandyWin7App {
     }
 
     pub fn on_exit(&mut self) {
+        // Drain & join background SQLite writer FIRST so queued async writes can never race
+        // with `clear_history_on_exit` or overwrite the final synchronous resume position!
+        self.state.shutdown_db_writer();
         if self.state.settings.general.clear_history_on_exit {
             self.state.clear_history_on_exit_if_configured();
         } else {
@@ -1019,81 +1022,87 @@ fn shortcut_allows_repeat(action: candy_core::config::keymaps::ShortcutAction) -
 }
 
 fn egui_key_to_chord(key: Key, modifiers: egui::Modifiers, ctrl_as_cmd: bool) -> Option<String> {
-    let key_name = match key {
-        Key::A => "a",
-        Key::B => "b",
-        Key::C => "c",
-        Key::D => "d",
-        Key::E => "e",
-        Key::F => "f",
-        Key::G => "g",
-        Key::H => "h",
-        Key::I => "i",
-        Key::J => "j",
-        Key::K => "k",
-        Key::L => "l",
-        Key::M => "m",
-        Key::N => "n",
-        Key::O => "o",
-        Key::P => "p",
-        Key::Q => "q",
-        Key::R => "r",
-        Key::S => "s",
-        Key::T => "t",
-        Key::U => "u",
-        Key::V => "v",
-        Key::W => "w",
-        Key::X => "x",
-        Key::Y => "y",
-        Key::Z => "z",
-        Key::Num0 => "0",
-        Key::Num1 => "1",
-        Key::Num2 => "2",
-        Key::Num3 => "3",
-        Key::Num4 => "4",
-        Key::Num5 => "5",
-        Key::Num6 => "6",
-        Key::Num7 => "7",
-        Key::Num8 => "8",
-        Key::Num9 => "9",
-        Key::F1 => "f1",
-        Key::F2 => "f2",
-        Key::F3 => "f3",
-        Key::F4 => "f4",
-        Key::F5 => "f5",
-        Key::F6 => "f6",
-        Key::F7 => "f7",
-        Key::F8 => "f8",
-        Key::F9 => "f9",
-        Key::F10 => "f10",
-        Key::F11 => "f11",
-        Key::F12 => "f12",
-        Key::Space => "space",
-        Key::Enter => "enter",
-        Key::Escape => "escape",
-        Key::Tab => "tab",
-        Key::Backspace => "backspace",
-        Key::ArrowLeft => "left",
-        Key::ArrowRight => "right",
-        Key::ArrowUp => "up",
-        Key::ArrowDown => "down",
-        Key::PageUp => "pageup",
-        Key::PageDown => "pagedown",
-        Key::Home => "home",
-        Key::End => "end",
-        Key::Comma => ",",
-        Key::Period => ".",
-        Key::OpenBracket => "[",
-        Key::CloseBracket => "]",
-        Key::Backslash => "\\",
-        Key::Plus => "+",
-        Key::Equals => "=",
-        Key::Minus => "-",
-        Key::Slash => "/",
-        Key::Semicolon => ";",
-        Key::Quote => "'",
-        Key::Backtick => "`",
-        _ => return None,
+    // Normalize `Shift+=` and `Shift++` on main keyboards to `"+"` so VLC's `"+"` SpeedUp matches.
+    let shifted_plus = matches!(key, Key::Plus | Key::Equals) && modifiers.shift;
+    let key_name = if shifted_plus {
+        "+"
+    } else {
+        match key {
+            Key::A => "a",
+            Key::B => "b",
+            Key::C => "c",
+            Key::D => "d",
+            Key::E => "e",
+            Key::F => "f",
+            Key::G => "g",
+            Key::H => "h",
+            Key::I => "i",
+            Key::J => "j",
+            Key::K => "k",
+            Key::L => "l",
+            Key::M => "m",
+            Key::N => "n",
+            Key::O => "o",
+            Key::P => "p",
+            Key::Q => "q",
+            Key::R => "r",
+            Key::S => "s",
+            Key::T => "t",
+            Key::U => "u",
+            Key::V => "v",
+            Key::W => "w",
+            Key::X => "x",
+            Key::Y => "y",
+            Key::Z => "z",
+            Key::Num0 => "0",
+            Key::Num1 => "1",
+            Key::Num2 => "2",
+            Key::Num3 => "3",
+            Key::Num4 => "4",
+            Key::Num5 => "5",
+            Key::Num6 => "6",
+            Key::Num7 => "7",
+            Key::Num8 => "8",
+            Key::Num9 => "9",
+            Key::F1 => "f1",
+            Key::F2 => "f2",
+            Key::F3 => "f3",
+            Key::F4 => "f4",
+            Key::F5 => "f5",
+            Key::F6 => "f6",
+            Key::F7 => "f7",
+            Key::F8 => "f8",
+            Key::F9 => "f9",
+            Key::F10 => "f10",
+            Key::F11 => "f11",
+            Key::F12 => "f12",
+            Key::Space => "space",
+            Key::Enter => "enter",
+            Key::Escape => "escape",
+            Key::Tab => "tab",
+            Key::Backspace => "backspace",
+            Key::ArrowLeft => "left",
+            Key::ArrowRight => "right",
+            Key::ArrowUp => "up",
+            Key::ArrowDown => "down",
+            Key::PageUp => "pageup",
+            Key::PageDown => "pagedown",
+            Key::Home => "home",
+            Key::End => "end",
+            Key::Comma => ",",
+            Key::Period => ".",
+            Key::OpenBracket => "[",
+            Key::CloseBracket => "]",
+            Key::Backslash => "\\",
+            Key::Plus => "+",
+            Key::Equals => "=",
+            Key::Minus => "-",
+            Key::Slash => "/",
+            Key::Semicolon => ";",
+            Key::Quote => "'",
+            Key::Backtick => "`",
+            _ => return None,
+        }
     };
 
     let mut out = String::with_capacity(24);
@@ -1112,7 +1121,7 @@ fn egui_key_to_chord(key: Key, modifiers: egui::Modifiers, ctrl_as_cmd: bool) ->
     if modifiers.alt {
         out.push_str("alt+");
     }
-    if modifiers.shift {
+    if modifiers.shift && !shifted_plus {
         out.push_str("shift+");
     }
     out.push_str(key_name);
@@ -1133,12 +1142,20 @@ pub fn load_settings_with_migration(paths: &candy_core::config::DataPaths) -> Se
     Settings::load_or_default(&paths.config_toml)
 }
 
-/// Use canonical `library.db` from `DataPaths`, copying legacy `library.sqlite` if needed.
+/// Use canonical `library.db` from `DataPaths`, copying legacy `library.sqlite` (+ `-wal` sidecar) if needed.
 fn resolve_migrated_db_path(paths: &candy_core::config::DataPaths) -> PathBuf {
     if !paths.library_db.is_file() {
         let legacy = paths.root.join("library.sqlite");
         if legacy.is_file() {
-            let _ = std::fs::copy(&legacy, &paths.library_db);
+            if std::fs::copy(&legacy, &paths.library_db).is_ok() {
+                let legacy_wal = paths.root.join("library.sqlite-wal");
+                if legacy_wal.is_file() {
+                    let target_wal = paths.root.join("library.db-wal");
+                    let _ = std::fs::copy(&legacy_wal, &target_wal);
+                }
+            } else {
+                let _ = std::fs::remove_file(&paths.library_db);
+            }
         }
     }
     paths.library_db.clone()

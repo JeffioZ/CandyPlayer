@@ -31,20 +31,9 @@ use std::time::{Duration, Instant};
 const SEEK_STEPS: &[u16] = &[3, 5, 10, 15, 30];
 const SEEK_STEP_LABELS: &[&str] = &["3s", "5s", "10s", "15s", "30s"];
 
-const AUDIO_DEVICES: &[(&str, &str)] = &[
-    ("auto", "系统默认"),
-    ("avr-earc", "HDMI 功放"),
-    ("usb-dac", "USB DAC"),
-    ("headphone", "耳机"),
-];
+const AUDIO_DEVICE_KEYS: &[&str] = &["auto", "avr-earc", "usb-dac", "headphone"];
 
-const SUB_FONT_PRESETS: &[(&str, &str)] = &[
-    ("default", "系统"),
-    ("hei", "黑体"),
-    ("kai", "楷体"),
-    ("song", "宋体"),
-    ("mono", "等宽"),
-];
+const SUB_FONT_KEYS: &[&str] = &["default", "hei", "kai", "song", "mono"];
 
 pub fn render_settings_modal(
     state: &mut PlayerState,
@@ -451,22 +440,15 @@ fn render_tab_general(
     let lbl_multi = state.i18n.tr("set_multi_instance").to_string();
     let hint_multi = state.i18n.tr("set_multi_instance_hint").to_string();
 
+    let (beh_idx, open_win_hint_key) = match state.settings.general.open_window_behavior {
+        OpenWindowBehavior::KeepWindow => (0, "opt_win_fit_window_hint"),
+        OpenWindowBehavior::FitVideo => (1, "opt_win_fit_media_hint"),
+        OpenWindowBehavior::FitAspect => (2, "opt_win_fixed_width_hint"),
+    };
+    let open_win_hint = state.i18n.tr(open_win_hint_key).to_string();
+
     settings_group(ui, &grp_win, tokens, |ui| {
-        let (beh_idx, open_win_hint) = match state.settings.general.open_window_behavior {
-            OpenWindowBehavior::KeepWindow => (
-                0,
-                "保持当前窗口大小，画面在窗内缩放，切集不跳变",
-            ),
-            OpenWindowBehavior::FitVideo => (
-                1,
-                "按片源分辨率自动贴合去黑边，超屏时收敛至 85%",
-            ),
-            OpenWindowBehavior::FitAspect => (
-                2,
-                "保持当前窗口宽度，仅按片源比例调整高度去黑边",
-            ),
-        };
-        settings_row(ui, &lbl_open_win, Some(open_win_hint), false, tokens, |ui| {
+        settings_row(ui, &lbl_open_win, Some(&open_win_hint), false, tokens, |ui| {
             if let Some(i) = pill_group(
                 ui,
                 &[o_fit_win.as_str(), o_fit_med.as_str(), o_fit_fix.as_str()],
@@ -736,7 +718,7 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             AfterPlayAction::LockScreen => 3,
             AfterPlayAction::Shutdown => 4,
         };
-        let a_none = state.i18n.tr("opt_none").to_string();
+        let a_none = state.i18n.tr("opt_no_action").to_string();
         let a_quit = state.i18n.tr("after_play_quit").to_string();
         let a_sleep = state.i18n.tr("after_play_sleep").to_string();
         let a_lock = state.i18n.tr("after_play_lock").to_string();
@@ -1037,20 +1019,23 @@ fn render_tab_av(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeToken
     let lbl_rg = state.i18n.tr("set_replaygain").to_string();
     let hint_rg = state.i18n.tr("set_replaygain_hint").to_string();
 
+    let opt_dev_def = state.i18n.tr("opt_default").to_string();
+    let opt_dev_hp = state.i18n.tr("opt_headphones").to_string();
+
     settings_group(ui, &grp_audio, tokens, |ui| {
-        let dev_idx = AUDIO_DEVICES
+        let dev_idx = AUDIO_DEVICE_KEYS
             .iter()
-            .position(|(k, _)| *k == state.settings.av.audio_device.as_str())
+            .position(|k| *k == state.settings.av.audio_device.as_str())
             .unwrap_or(0);
         let dev_labels: [&str; 4] = [
-            AUDIO_DEVICES[0].1,
-            AUDIO_DEVICES[1].1,
-            AUDIO_DEVICES[2].1,
-            AUDIO_DEVICES[3].1,
+            opt_dev_def.as_str(),
+            "HDMI AVR",
+            "USB DAC",
+            opt_dev_hp.as_str(),
         ];
         settings_row(ui, &lbl_audio_dev, None, false, tokens, |ui| {
             if let Some(i) = pill_group(ui, &dev_labels, Some(dev_idx), tokens) {
-                state.settings.av.audio_device = AUDIO_DEVICES[i].0.to_string();
+                state.settings.av.audio_device = AUDIO_DEVICE_KEYS[i].to_string();
                 state.apply_engine_smart_policy();
                 state.save_settings();
             }
@@ -1096,22 +1081,27 @@ fn render_tab_av(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &ThemeToken
     let hint_smart = state.i18n.tr("set_smart_auto_hint").to_string();
     let lbl_gyro = state.i18n.tr("set_gyro").to_string();
     let hint_gyro = state.i18n.tr("set_gyro_hint").to_string();
+    let f_auto = state.i18n.tr("sub_font_auto").to_string();
+    let f_sans = state.i18n.tr("sub_font_sans").to_string();
+    let f_kai = state.i18n.tr("sub_font_kai").to_string();
+    let f_serif = state.i18n.tr("sub_font_serif").to_string();
+    let f_mono = state.i18n.tr("sub_font_mono").to_string();
 
     settings_group(ui, &grp_sub, tokens, |ui| {
-        let font_idx = SUB_FONT_PRESETS
+        let font_idx = SUB_FONT_KEYS
             .iter()
-            .position(|(k, _)| *k == state.settings.av.subtitle_font_preset.as_str())
+            .position(|k| *k == state.settings.av.subtitle_font_preset.as_str())
             .unwrap_or(0);
         let font_labels: [&str; 5] = [
-            SUB_FONT_PRESETS[0].1,
-            SUB_FONT_PRESETS[1].1,
-            SUB_FONT_PRESETS[2].1,
-            SUB_FONT_PRESETS[3].1,
-            SUB_FONT_PRESETS[4].1,
+            f_auto.as_str(),
+            f_sans.as_str(),
+            f_kai.as_str(),
+            f_serif.as_str(),
+            f_mono.as_str(),
         ];
         settings_row(ui, &lbl_sub_font, None, false, tokens, |ui| {
             if let Some(i) = pill_group(ui, &font_labels, Some(font_idx), tokens) {
-                state.settings.av.subtitle_font_preset = SUB_FONT_PRESETS[i].0.to_string();
+                state.settings.av.subtitle_font_preset = SUB_FONT_KEYS[i].to_string();
                 state.apply_engine_smart_policy();
                 state.save_settings();
             }
@@ -1196,7 +1186,7 @@ fn render_tab_hotkeys(
     let lbl_wheel = state.i18n.tr("set_mouse_wheel").to_string();
     let opt_drag = state.i18n.tr("opt_drag_window").to_string();
     let opt_play_pause = state.i18n.tr("opt_play_pause").to_string();
-    let opt_none = state.i18n.tr("opt_none").to_string();
+    let opt_none = state.i18n.tr("opt_no_action").to_string();
     let opt_fullscreen = state.i18n.tr("opt_fullscreen").to_string();
     let opt_mute = state.i18n.tr("opt_mute").to_string();
     let opt_volume = state.i18n.tr("opt_volume").to_string();
@@ -1458,112 +1448,117 @@ fn render_tab_associations(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &
     let total_formats = FORMAT_CATALOG.len();
     let sel_count = state.settings.associations.selected_extensions.len();
 
-    settings_group(
-        ui,
-        &format!("已勾选 {sel_count} / {total_formats} 种媒体与列表格式"),
-        tokens,
-        |ui| {
-            settings_row(ui, "快捷勾选", None, false, tokens, |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                // Right-to-left emit order -> visually L->R: [全选 (N)] [仅视频] [仅音频] [清空]
-                if secondary_button(ui, "清空", ButtonTone::Normal, false, tokens).clicked() {
-                    state.settings.associations.selected_extensions.clear();
-                    state.save_settings();
-                }
-                if secondary_button(ui, "仅音频", ButtonTone::Normal, false, tokens).clicked() {
-                    state.settings.associations.selected_extensions = FORMAT_CATALOG
-                        .iter()
-                        .filter(|f| f.role == ExtensionMediaRole::Audio)
-                        .map(|f| f.ext.to_string())
-                        .collect();
-                    state.save_settings();
-                }
-                if secondary_button(ui, "仅视频", ButtonTone::Normal, false, tokens).clicked() {
-                    state.settings.associations.selected_extensions = FORMAT_CATALOG
-                        .iter()
-                        .filter(|f| f.role == ExtensionMediaRole::Video)
-                        .map(|f| f.ext.to_string())
-                        .collect();
-                    state.save_settings();
-                }
-                if secondary_button(
-                    ui,
-                    &format!("全选 ({total_formats})"),
-                    ButtonTone::Normal,
-                    false,
-                    tokens,
-                )
-                .clicked()
-                {
-                    state.settings.associations.selected_extensions = FORMAT_CATALOG
-                        .iter()
-                        .map(|f| f.ext.to_string())
-                        .collect();
-                    state.save_settings();
-                }
-            });
-            settings_row(
-                ui,
-                "启动时保持关联",
-                Some("绿色便携版默认关闭，不主动修改系统注册表"),
-                false,
-                tokens,
-                |ui| {
-                    if toggle_switch(ui, &mut state.settings.associations.keep_on_startup, tokens)
-                        .clicked()
-                    {
-                        state.save_settings();
-                    }
-                },
-            );
-            settings_row(
-                ui,
-                "添加到系统右键菜单",
-                Some(
-                    "在资源管理器右键文件或文件夹时显示「使用 CandyPlayer 播放」（当前用户生效，无需管理员权限）",
-                ),
-                false,
-                tokens,
-                |ui| {
-                    let mut next = state.settings.associations.explorer_context_menu;
-                    if toggle_switch(ui, &mut next, tokens).clicked() {
-                        match state.platform.set_explorer_context_menu(next) {
-                            Ok(()) => {
-                                state.settings.associations.explorer_context_menu = next;
-                                state.save_settings();
-                                state.show_toast(if next {
-                                    "已添加到系统右键菜单"
-                                } else {
-                                    "已从系统右键菜单移除"
-                                });
-                            }
-                            Err(e) => {
-                                state.show_toast(format!("操作失败：{e}"));
-                            }
-                        }
-                    }
-                },
-            );
-            settings_row(ui, "应用文件关联", None, true, tokens, |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                // Right-to-left emit order -> visually L->R: [打开系统默认应用] [应用关联]
-                if primary_button(ui, "应用关联", sel_count == 0, tokens).clicked() {
-                    let exts = state.settings.associations.selected_extensions.clone();
-                    match state.platform.apply_file_associations(&exts) {
-                        Ok(n) => state.show_toast(format!("已注册 {n} 种格式关联")),
-                        Err(e) => state.show_toast(format!(
-                            "注册文件关联失败（{e}），可点击「打开系统默认应用」手动设置"
-                        )),
-                    }
-                }
-                if secondary_button(ui, "打开系统默认应用", ButtonTone::Normal, false, tokens)
+    let grp_assoc = state.i18n.tr_fmt(
+        "assoc_selected_fmt",
+        &[
+            ("sel", &sel_count.to_string()),
+            ("total", &total_formats.to_string()),
+        ],
+    );
+    let lbl_quick = state.i18n.tr("assoc_quick_presets").to_string();
+    let btn_clear = state.i18n.tr("assoc_btn_clear").to_string();
+    let btn_audio = state.i18n.tr("assoc_btn_audio_only").to_string();
+    let btn_video = state.i18n.tr("assoc_btn_video_only").to_string();
+    let btn_all = state
+        .i18n
+        .tr_fmt("assoc_btn_select_all_fmt", &[("total", &total_formats.to_string())]);
+    let lbl_keep = state.i18n.tr("assoc_keep_startup").to_string();
+    let hint_keep = state.i18n.tr("assoc_keep_startup_hint").to_string();
+    let lbl_ctx = state.i18n.tr("assoc_explorer_menu").to_string();
+    let hint_ctx = state.i18n.tr("assoc_explorer_menu_hint").to_string();
+    let lbl_apply = state.i18n.tr("assoc_apply_row").to_string();
+    let btn_apply = state.i18n.tr("assoc_btn_apply").to_string();
+    let btn_open_sys = state.i18n.tr("assoc_btn_open_sys").to_string();
+
+    settings_group(ui, &grp_assoc, tokens, |ui| {
+        settings_row(ui, &lbl_quick, None, false, tokens, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // Right-to-left emit order -> visually L->R: [全选 (N)] [仅视频] [仅音频] [清空]
+            if secondary_button(ui, &btn_clear, ButtonTone::Normal, false, tokens).clicked() {
+                state.settings.associations.selected_extensions.clear();
+                state.save_settings();
+            }
+            if secondary_button(ui, &btn_audio, ButtonTone::Normal, false, tokens).clicked() {
+                state.settings.associations.selected_extensions = FORMAT_CATALOG
+                    .iter()
+                    .filter(|f| f.role == ExtensionMediaRole::Audio)
+                    .map(|f| f.ext.to_string())
+                    .collect();
+                state.save_settings();
+            }
+            if secondary_button(ui, &btn_video, ButtonTone::Normal, false, tokens).clicked() {
+                state.settings.associations.selected_extensions = FORMAT_CATALOG
+                    .iter()
+                    .filter(|f| f.role == ExtensionMediaRole::Video)
+                    .map(|f| f.ext.to_string())
+                    .collect();
+                state.save_settings();
+            }
+            if secondary_button(ui, &btn_all, ButtonTone::Normal, false, tokens).clicked() {
+                state.settings.associations.selected_extensions = FORMAT_CATALOG
+                    .iter()
+                    .map(|f| f.ext.to_string())
+                    .collect();
+                state.save_settings();
+            }
+        });
+        settings_row(
+            ui,
+            &lbl_keep,
+            Some(&hint_keep),
+            false,
+            tokens,
+            |ui| {
+                if toggle_switch(ui, &mut state.settings.associations.keep_on_startup, tokens)
                     .clicked()
                 {
-                    let _ = state.platform.open_os_default_apps_settings();
+                    state.save_settings();
                 }
-            });
-        },
-    );
+            },
+        );
+        settings_row(
+            ui,
+            &lbl_ctx,
+            Some(&hint_ctx),
+            false,
+            tokens,
+            |ui| {
+                let mut next = state.settings.associations.explorer_context_menu;
+                if toggle_switch(ui, &mut next, tokens).clicked() {
+                    match state.platform.set_explorer_context_menu(next) {
+                        Ok(()) => {
+                            state.settings.associations.explorer_context_menu = next;
+                            state.save_settings();
+                            state.show_toast(if next {
+                                "已添加到系统右键菜单"
+                            } else {
+                                "已从系统右键菜单移除"
+                            });
+                        }
+                        Err(e) => {
+                            state.show_toast(format!("操作失败：{e}"));
+                        }
+                    }
+                }
+            },
+        );
+        settings_row(ui, &lbl_apply, None, true, tokens, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            // Right-to-left emit order -> visually L->R: [打开系统默认应用] [应用关联]
+            if primary_button(ui, &btn_apply, sel_count == 0, tokens).clicked() {
+                let exts = state.settings.associations.selected_extensions.clone();
+                match state.platform.apply_file_associations(&exts) {
+                    Ok(n) => state.show_toast(format!("已注册 {n} 种格式关联")),
+                    Err(e) => state.show_toast(format!(
+                        "注册文件关联失败（{e}），可点击「打开系统默认应用」手动设置"
+                    )),
+                }
+            }
+            if secondary_button(ui, &btn_open_sys, ButtonTone::Normal, false, tokens).clicked() {
+                let _ = state.platform.open_os_default_apps_settings();
+            }
+        });
+    });
 
     // 5 Collapsible Category Cards with exact GPUI `94×30px` extension chips + `15×15` checkboxes
     let categories = [
@@ -1649,8 +1644,18 @@ fn render_tab_associations(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &
                 }
 
                 // Category label + inline rounded count pill badge (exact GPUI!)
+                let cat_lbl = state
+                    .i18n
+                    .tr(match cat {
+                        AssocCategory::MainVideo => "assoc_cat_main_video",
+                        AssocCategory::DiscBroadcastVideo => "assoc_cat_disc_video",
+                        AssocCategory::HiResAudio => "assoc_cat_hires_audio",
+                        AssocCategory::StandardAudio => "assoc_cat_std_audio",
+                        AssocCategory::LegacyVideoAndPlaylist => "assoc_cat_legacy_pl",
+                    })
+                    .to_string();
                 let lbl_galley = ui.painter().layout_no_wrap(
-                    cat.label_zh().to_string(),
+                    cat_lbl,
                     FontId::proportional(FONT_MD),
                     tokens.fg_primary,
                 );
@@ -1926,11 +1931,14 @@ fn render_tab_advanced(
         state.i18n.tr("set_factory_reset_btn").to_string()
     };
 
+    let cache_hint = state
+        .i18n
+        .tr_fmt("set_cache_used_fmt", &[("mb", &format!("{cache_mb:.1}"))]);
     settings_group(ui, &grp_maint, tokens, |ui| {
         settings_row(
             ui,
             &lbl_cache,
-            Some(&format!("已用 {cache_mb:.1} MB / 200 MB")),
+            Some(&cache_hint),
             false,
             tokens,
             |ui| {

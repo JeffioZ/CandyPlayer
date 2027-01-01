@@ -32,10 +32,14 @@ fn read_clipboard_text() -> Option<String> {
     {
         use std::ffi::c_void;
         const CF_UNICODETEXT: u32 = 13;
+        #[link(name = "user32")]
         unsafe extern "system" {
             fn OpenClipboard(hwnd: *mut c_void) -> i32;
             fn CloseClipboard() -> i32;
             fn GetClipboardData(format: u32) -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
             fn GlobalLock(hmem: *mut c_void) -> *const u16;
             fn GlobalUnlock(hmem: *mut c_void) -> i32;
         }
@@ -1154,7 +1158,7 @@ pub fn render_contact_sheet_modal(
                         ui,
                         &cancel_lbl,
                         ButtonTone::Normal,
-                        state.ui.export_busy,
+                        false,
                         tokens,
                     )
                     .clicked()
@@ -1176,7 +1180,7 @@ pub fn render_contact_sheet_modal(
         },
     );
 
-    if (scrim_clicked || action == Some(0)) && !state.ui.export_busy {
+    if scrim_clicked || action == Some(0) {
         state.ui.show_contact_sheet = false;
     } else if action == Some(1) {
         state.export_contact_sheet_async();
@@ -1338,7 +1342,7 @@ pub fn render_gif_snap_modal(
                         ui,
                         &lbl_cancel,
                         ButtonTone::Normal,
-                        state.ui.export_busy,
+                        false,
                         tokens,
                     )
                     .clicked()
@@ -1361,7 +1365,7 @@ pub fn render_gif_snap_modal(
         },
     );
 
-    if (scrim_clicked || action == Some(0)) && !state.ui.export_busy {
+    if scrim_clicked || action == Some(0) {
         state.ui.show_gif_snap = false;
     } else if action == Some(1) {
         state.export_gif_clip_async();

@@ -285,11 +285,9 @@ impl CandyShellRunner {
                 Ok(mpv) => {
                     let mpv = Arc::new(mpv);
                     if let Some(loader) = renderer.mpv_gl_proc_loader() {
-                        let wake_proxy = self.proxy.clone();
                         let wake_ctx = egui_ctx.clone();
                         let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                             wake_ctx.request_repaint();
-                            let _ = wake_proxy.send_event(UserEvent::RequestRepaint(Instant::now()));
                         });
                         // SAFETY: OpenGL context is current immediately after `OpenGlGlowRenderer::create_with_window`.
                         match unsafe { mpv.attach_opengl_render_context(loader, wake_cb) } {
@@ -396,8 +394,22 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
         match event {
             UserEvent::RequestRepaint(at) => {
                 if let Some(rt) = &mut self.runtime {
+                    let inner = rt.window.inner_size();
+                    let is_iconic = rt.window.is_minimized().unwrap_or(false)
+                        || inner.width == 0
+                        || inner.height == 0;
+                    if is_iconic {
+                        // Maintain strict 200ms iconic background tick cadence instead of spinning.
+                        let floor = Instant::now() + Duration::from_millis(200);
+                        let target = at.max(floor);
+                        rt.next_repaint_at = Some(match rt.next_repaint_at {
+                            Some(cur) => cur.min(target),
+                            None => target,
+                        });
+                        return;
+                    }
                     let now = Instant::now();
-                    if at <= now && !rt.window.is_minimized().unwrap_or(false) {
+                    if at <= now {
                         rt.next_repaint_at = None;
                         rt.window.request_redraw();
                     } else {
@@ -486,6 +498,26 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
         } else if !is_iconic {
             rt.was_minimized = false;
         }
+
+        // On Win10/11, a DWMWA_CLOAK'd window is excluded from hit-testing and stops receiving
+        // `WM_MOUSEMOVE`/`CursorEntered`. Poll cursor bounds at ~12Hz to uncloak on re-entry!
+        #[cfg(target_family = "windows")]
+        let mut stealth_poll_at: Option<Instant> = None;
+        #[cfg(target_family = "windows")]
+        if !is_iconic
+            && rt.app.is_stealth_cloaked()
+            && let Some(host) = &rt.hdr_host
+        {
+            if host.is_cursor_inside_window() {
+                rt.app.on_cursor_entered();
+                host.set_stealth_cloaked(false);
+                rt.next_repaint_at = None;
+                rt.window.request_redraw();
+                return;
+            }
+            stealth_poll_at = Some(Instant::now() + Duration::from_millis(80));
+        }
+
         if let Some(at) = rt.next_repaint_at {
             let now = Instant::now();
             if now >= at {
@@ -509,13 +541,22 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
                     rt.window.request_redraw();
                 }
             } else {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+                #[cfg(target_family = "windows")]
+                let wake = stealth_poll_at.map_or(at, |sp| at.min(sp));
+                #[cfg(not(target_family = "windows"))]
+                let wake = at;
+                event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
             }
         } else if is_iconic {
             let next = Instant::now() + Duration::from_millis(200);
             rt.next_repaint_at = Some(next);
             event_loop.set_control_flow(ControlFlow::WaitUntil(next));
         } else {
+            #[cfg(target_family = "windows")]
+            if let Some(sp) = stealth_poll_at {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(sp));
+                return;
+            }
             event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
