@@ -22,7 +22,9 @@ use candy_core::storage::db::LibraryDb;
 use candy_core::storage::history_repo::HistoryRepo;
 use candy_engine::backend::{EngineTelemetry, PlaybackEngine};
 use candy_engine::mpv::client::MpvPlaybackEngine;
-use egui::{Color32, Frame, Id, Key, Rect, ResizeDirection, Sense, Vec2, ViewportCommand};
+#[cfg(not(target_os = "macos"))]
+use egui::ResizeDirection;
+use egui::{Color32, Frame, Id, Key, Rect, Sense, Vec2, ViewportCommand};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -816,7 +818,6 @@ impl CandyApp {
         #[cfg(target_os = "macos")]
         {
             let _ = (ctx, rect);
-            return;
         }
         #[cfg(not(target_os = "macos"))]
         {
