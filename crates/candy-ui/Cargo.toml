@@ -6,19 +6,26 @@ license.workspace = true
 default-run = "CandyPlayer"
 build = "build.rs"
 
+[lib]
+name = "candy_ui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "CandyPlayer"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-async-channel.workspace = true
 candy-core.workspace = true
 candy-engine.workspace = true
 candy-network.workspace = true
 candy-platform.workspace = true
-gpui.workspace = true
-gpui_platform.workspace = true
+egui.workspace = true
+egui-winit.workspace = true
+egui_glow.workspace = true
+glow.workspace = true
+glutin.workspace = true
+glutin-winit.workspace = true
 image.workspace = true
 parking_lot.workspace = true
 raw-window-handle.workspace = true
@@ -26,19 +33,28 @@ resvg.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-smallvec.workspace = true
 tiny-skia.workspace = true
 tracing.workspace = true
 usvg.workspace = true
+winit.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rfd = { workspace = true, features = ["xdg-portal"] }
+egui-winit = { version = "0.38.1", default-features = false, features = ["x11", "wayland", "clipboard", "links"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+[target.'cfg(target_family = "windows")'.dependencies]
 windows.workspace = true
 
-[target.'cfg(windows)'.build-dependencies]
+[target.'cfg(all(target_family = "windows", target_vendor = "win7"))'.dependencies]
+oldwin-targets = { version = "0.2.2", default-features = false, features = ["win7", "yy-thunks", "vc-ltl5"] }
+
+[target.'cfg(target_family = "windows")'.build-dependencies]
 embed-resource.workspace = true
+oldwin = { version = "0.2.2", default-features = false, features = ["win7", "yy-thunks", "vc-ltl5", "hidden-build-warning"] }
 resvg.workspace = true
 tiny-skia.workspace = true
 usvg.workspace = true

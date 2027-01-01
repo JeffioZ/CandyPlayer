@@ -1,7 +1,7 @@
 //! Step 0 Dual-HWND Zero-Copy 10-bit HDR Composition Host (`ui_hwnd` Master + `WS_DISABLED` `video_hwnd` Underlay).
 //!
 //! Why `ui_hwnd` MUST be the master window and `video_hwnd` a `WS_POPUP | WS_DISABLED` underlay:
-//! 1. GPUI creates `ui_hwnd` first with `WS_EX_APPWINDOW`, DirectComposition, resize borders, and taskbar identity.
+//! 1. The UI shell creates `ui_hwnd` first with `WS_EX_APPWINDOW`, DirectComposition, resize borders, and taskbar identity.
 //! 2. Calling `SetWindowLongPtrW(GWLP_HWNDPARENT)` after creation does NOT enforce Win32 owner Z-order—showing an
 //!    unowned `video_hwnd` places a pitch-black window ON TOP of `ui_hwnd`, causing startup black screens and eating mouse clicks!
 //! 3. By making `video_hwnd` `WS_POPUP | WS_DISABLED` (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`), keeping it `SW_HIDE`
@@ -111,13 +111,13 @@ pub struct DualLayerHdrHost {
 }
 
 impl DualLayerHdrHost {
-    /// Create the hidden, input-disabled 10-bit HDR video underlay and subclass `ui_hwnd` (GPUI default with NC resize frame).
+    /// Create the hidden, input-disabled 10-bit HDR video underlay and subclass `ui_hwnd` (default with NC resize frame).
     pub fn bind_overlay(ui_hwnd_raw: isize, edge_snap: bool) -> Result<Self> {
         Self::bind_overlay_ex(ui_hwnd_raw, edge_snap, true)
     }
 
     /// Extended binder allowing borderless `winit` windows (`has_nc_resize_frame = false`) to avoid
-    /// GPUI-specific non-client `WM_NCCALCSIZE` / `frame_pad` compensations.
+    /// non-client `WM_NCCALCSIZE` / `frame_pad` compensations.
     pub fn bind_overlay_ex(
         ui_hwnd_raw: isize,
         edge_snap: bool,
@@ -607,7 +607,7 @@ impl DualLayerHdrHost {
         WORK_MAXIMIZED.load(Ordering::Relaxed) || unsafe { IsZoomed(ui).as_bool() }
     }
 
-    /// Reliably toggle frameless Work-Area Maximize <-> Restore asynchronously outside GPUI's `AppCell` borrow.
+    /// Reliably toggle frameless Work-Area Maximize <-> Restore asynchronously outside the UI render borrow.
     pub fn toggle_maximize(&self) {
         let ui = HWND(self.ui_hwnd as *mut c_void);
         unsafe {
@@ -626,7 +626,7 @@ impl DualLayerHdrHost {
     }
 
     /// Return current client-area `(left, top)` in logical pixels (`dp`) when not maximized/minimized,
-    /// matching GPUI `Bounds::new(point(px(x), px(y)), ...)` coordinates across all DPI scales.
+    /// matching logical top-left `(x, y, width, height)` coordinates across all DPI scales.
     pub fn query_window_origin(&self) -> Option<(i32, i32)> {
         if self.is_zoomed_or_iconic() {
             return None;
@@ -635,7 +635,7 @@ impl DualLayerHdrHost {
         Some((x, y))
     }
 
-    /// Return logical client `(x, y, width, height)` in GPUI display coordinates.
+    /// Return logical client `(x, y, width, height)` in logical display coordinates.
     /// When maximized, returns the pre-maximize normal rect clamped to the current monitor's work area.
     pub fn query_window_geometry(&self) -> Option<(i32, i32, u32, u32)> {
         let ui = HWND(self.ui_hwnd as *mut c_void);
@@ -848,7 +848,7 @@ impl DualLayerHdrHost {
         sync_video_underlay_to_ui(ui);
     }
 
-    /// Schedule a single-frame atomic centered client resize strictly outside GPUI's `App` borrow
+    /// Schedule a single-frame atomic centered client resize strictly outside the UI render borrow
     /// (avoids 1-frame DWM-vs-D3D11 phase-lag jitter on centered logos during multi-step `SetWindowPos` loops).
     pub fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool) {
         window_anim::schedule_client_centered_resize(self.ui_hwnd, target_cw, target_ch, restore_if_zoomed, 0);
@@ -1158,7 +1158,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
                     | HTBOTTOMRIGHT
             ) =>
         {
-            // Bypass GPUI's synthetic MouseDown dispatch on native caption drag and resize borders
+            // Bypass synthetic MouseDown dispatch on native caption drag and resize borders
             // so titlebar/chrome `stop_propagation()` handlers cannot swallow move or resize loops.
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
@@ -1196,7 +1196,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     };
 
-    // Allow Mini Audio Bar to shrink vertically down to `56px` (overriding GPUI's `270px` main window min-height!)
+    // Allow Mini Audio Bar to shrink vertically down to `56px` (overriding the `270px` main window min-height!)
     if msg == WM_GETMINMAXINFO && lparam.0 != 0 && AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
         unsafe {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
@@ -1205,8 +1205,8 @@ unsafe extern "system" fn ui_master_subclass_proc(
         }
     }
 
-    // Eliminate GPUI's 1dp (2px @ 150% DPI) left/right/bottom non-client gap inside `DWMWA_EXTENDED_FRAME_BOUNDS`
-    // that leaked desktop white pixels on `WS_EX_NOREDIRECTIONBITMAP` windows (GPUI-only; skipped for `winit` borderless).
+    // Eliminate the 1dp (2px @ 150% DPI) left/right/bottom non-client gap inside `DWMWA_EXTENDED_FRAME_BOUNDS`
+    // that leaked desktop white pixels on `WS_EX_NOREDIRECTIONBITMAP` windows (legacy NC-frame mode only; skipped for `winit` borderless).
     if msg == WM_NCCALCSIZE && wparam.0 != 0 && lparam.0 != 0 && UI_HAS_NC_FRAME.load(Ordering::Relaxed) {
         unsafe {
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;

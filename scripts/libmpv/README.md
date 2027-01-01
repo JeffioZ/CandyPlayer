@@ -9,7 +9,7 @@
 ### 必保能力（与代码依赖逐项对齐）
 - **画质与双渲染后端**：`vo=gpu-next`、`libplacebo`、`shaderc`、`spirv-cross`、`lcms2`（ICC / 3D LUT）
   - **Windows（单 DLL 双后端通用）**：同时启用 `d3d11` + `d3d-hwaccel`（`d3d11va`，供 Win10/11 真 10-bit HDR 直通）、`gl` + `gl-win32`（供 Win7 SP1 及兼容模式 `vo=libmpv` OpenGL Render API）与 `vulkan`。
-  - **macOS**：正式发布与 CI 默认使用精简自包含 `media-kit` `libmpv`（`scripts/macos/bundle_mediakit_libmpv.sh`，`vo=libmpv` OpenGL `CAOpenGLLayer` + `VideoToolbox` 硬解，体积约 11 MB）；本目录中的 `build_macos_libmpv.sh` 保留用于需要 `libplacebo` / `MoltenVK` 的自定义构建场景。
+  - **macOS**：正式发布与 CI 默认使用精简自包含 `media-kit` `libmpv`（`scripts/macos/bundle_mediakit_libmpv.sh`，`vo=libmpv` 零拷贝 `IOSurface` + 原生 Metal 16-bit EDR 合成 + `VideoToolbox` 硬解，体积约 11 MB）；本目录中的 `build_macos_libmpv.sh` 保留用于需要同时包含 `gl` + `libplacebo` / `MoltenVK` 的自定义构建场景。
 - **Windows 7 SP1 通用兼容模式（`--win7-compat`）**：
   - 将 MinGW-w64 交叉工具链默认 CRT 切换为 Windows 7 系统原生 `msvcrt`（彻底消除 `ucrtbase.dll` / `api-ms-win-crt-*` 静态依赖），并将默认 API 宏锁定为 `_WIN32_WINNT=0x0601` / `WINVER=0x0601`。
   - 在 CI 验收阶段强制执行 `scripts/windows/verify_win7_pe.py` 严格 PE 导入表审计，确保同一个 `libmpv-2.dll` 可同时在 Windows 7 SP1 ~ Windows 11 上直接加载。
@@ -52,5 +52,5 @@ Smoke Test 与 PE 审计会自动校验：
 
 ### 3. 本地替换测试
 从 Actions Artifacts 或 Release 下载对应平台的压缩包后：
-- **Windows**：解压 `libmpv-2.dll` 覆盖放入 `bin/libmpv-2.dll`（开发期）或 `CandyPlayer.exe` / `CandyPlayer-Win7.exe` 同级目录。
+- **Windows**：解压 `libmpv-2.dll` 覆盖放入 `bin/libmpv-2.dll`（开发期）或 `CandyPlayer.exe` 同级目录。
 - **macOS**：解压 `libmpv.2.dylib`、`lib/` 与 `vulkan/icd.d/MoltenVK_icd.json` 至 `.app/Contents/Frameworks/` 或运行目录。

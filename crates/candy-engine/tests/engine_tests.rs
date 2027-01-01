@@ -516,24 +516,105 @@ fn regression_overhaul_engine_edge_cases() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_live_libmpv_opengl_render_context_smoke() {
+    use std::ffi::{CStr, c_char, c_int, c_void};
+    use std::ptr;
+
     if std::env::var_os("CANDY_MPV_DLL").is_none() {
         return;
     }
+
+    #[link(name = "OpenGL", kind = "framework")]
+    unsafe extern "C" {
+        fn CGLChoosePixelFormat(
+            attribs: *const u32,
+            pix: *mut *mut c_void,
+            npix: *mut c_int,
+        ) -> c_int;
+        fn CGLCreateContext(
+            pix: *mut c_void,
+            share: *mut c_void,
+            ctx: *mut *mut c_void,
+        ) -> c_int;
+        fn CGLSetCurrentContext(ctx: *mut c_void) -> c_int;
+        fn CGLDestroyPixelFormat(pix: *mut c_void) -> c_int;
+        fn CGLDestroyContext(ctx: *mut c_void) -> c_int;
+    }
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+    }
+
+    const KCGLPFA_OPENGL_PROFILE: u32 = 99;
+    const KCGLOGLP_VERSION_3_2_CORE: u32 = 0x3200;
+    const KCGLPFA_ALLOW_OFFLINE_RENDERERS: u32 = 96;
+    const KCGLPFA_ACCELERATED: u32 = 73;
+    const KCGLPFA_RENDERER_ID: u32 = 70;
+    const KCGL_RENDERER_GENERIC_FLOAT_ID: u32 = 0x00020400;
+
+    let mut pix: *mut c_void = ptr::null_mut();
+    let mut npix: c_int = 0;
+    let hw_attribs = [
+        KCGLPFA_OPENGL_PROFILE,
+        KCGLOGLP_VERSION_3_2_CORE,
+        KCGLPFA_ACCELERATED,
+        KCGLPFA_ALLOW_OFFLINE_RENDERERS,
+        0,
+    ];
+    let sw_attribs = [
+        KCGLPFA_OPENGL_PROFILE,
+        KCGLOGLP_VERSION_3_2_CORE,
+        KCGLPFA_RENDERER_ID,
+        KCGL_RENDERER_GENERIC_FLOAT_ID,
+        0,
+    ];
+    unsafe {
+        if CGLChoosePixelFormat(hw_attribs.as_ptr(), &mut pix, &mut npix) != 0 || pix.is_null() {
+            let err = CGLChoosePixelFormat(sw_attribs.as_ptr(), &mut pix, &mut npix);
+            assert_eq!(err, 0, "CGLChoosePixelFormat software fallback failed");
+            assert!(!pix.is_null(), "CGLChoosePixelFormat returned null");
+        }
+    }
+    let mut cgl_ctx: *mut c_void = ptr::null_mut();
+    unsafe {
+        let err = CGLCreateContext(pix, ptr::null_mut(), &mut cgl_ctx);
+        CGLDestroyPixelFormat(pix);
+        assert_eq!(err, 0, "CGLCreateContext failed");
+        assert!(!cgl_ctx.is_null());
+        assert_eq!(CGLSetCurrentContext(cgl_ctx), 0);
+    }
+
+    let gl_lib = unsafe {
+        dlopen(
+            c"/System/Library/Frameworks/OpenGL.framework/OpenGL".as_ptr(),
+            1, // RTLD_LAZY
+        )
+    };
+    assert!(!gl_lib.is_null(), "failed to dlopen OpenGL.framework");
 
     let tmp_dir = std::env::temp_dir().join("candyplayer_macos_gl_smoke");
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
 
-    // Keep vo=libmpv (default on macOS) and force ao=null for headless CI runners without audio hardware.
     let conf_path = tmp_dir.join("engine.conf");
     fs::write(&conf_path, "ao=null\n").unwrap();
 
-    // Passing `Some(0)` exercises the full CGL pixel format + CGLContext + mpv_render_context_create
-    // OpenGL pipeline without requiring a live NSView window on headless runners.
-    let engine = MpvPlaybackEngine::try_new(Some(0), Some(&conf_path))
-        .expect("macOS live libmpv + OpenGL render context must initialize cleanly");
+    let engine = MpvPlaybackEngine::try_new_libmpv_opengl(Some(&conf_path))
+        .expect("macOS live libmpv vo=libmpv must initialize cleanly");
     assert!(engine.is_live_mpv());
-    assert!(engine.backend_name().contains("CAOpenGLLayer"));
+    assert!(engine.backend_name().contains("Metal IOSurface EDR"));
+
+    let lib_addr = gl_lib as usize;
+    let loader: candy_engine::mpv::opengl_render::GlProcAddressLoader =
+        std::sync::Arc::new(move |name: &CStr| unsafe {
+            dlsym(lib_addr as *mut c_void, name.as_ptr())
+        });
+    unsafe {
+        engine
+            .attach_opengl_render_context(loader, std::sync::Arc::new(|| {}))
+            .expect("attach_opengl_render_context must succeed on macOS CGL 3.2 Core");
+    }
+    assert!(engine.has_opengl_render_context());
 
     // Synthesize a valid 1-second 64x64 24fps YUV4MPEG2 (.y4m) video in pure Rust (zero ffmpeg dependency)
     let sample_y4m = tmp_dir.join("smoke.y4m");
@@ -575,6 +656,12 @@ fn macos_live_libmpv_opengl_render_context_smoke() {
     );
 
     engine.stop().unwrap();
+    engine.destroy_opengl_render_context();
     drop(engine);
+    unsafe {
+        CGLSetCurrentContext(ptr::null_mut());
+        CGLDestroyContext(cgl_ctx);
+        dlclose(gl_lib);
+    }
     let _ = fs::remove_dir_all(tmp_dir);
 }

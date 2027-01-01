@@ -493,7 +493,7 @@ pub fn compute_default_window_logical_size(work_w: f32, work_h: f32) -> (f32, f3
     (snapped_w, snapped_h)
 }
 
-/// Logical work area of a connected display (matching GPUI `PlatformDisplay::visible_bounds()`).
+/// Logical work area of a connected display (top-left origin, logical points).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LogicalWorkArea {
     pub left: f32,

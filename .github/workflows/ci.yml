@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       macos_runner:
-        description: "macOS runner image (macos-15-intel avoids GitHub's congested ARM64 pool; macos-15/macos-26 use ARM64 Homebrew libmpv + MoltenVK)"
+        description: "macOS runner image (macos-15-intel avoids GitHub's congested ARM64 pool; macos-15/macos-26 use ARM64 Homebrew libmpv)"
         type: choice
         default: "macos-15-intel"
         options:
@@ -27,19 +27,21 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  WIN7_RUST_NIGHTLY: nightly-2026-12-31
 
 jobs:
   check-windows:
-    name: Build, Clippy, Test & Package (Windows)
+    name: Build, Clippy, Test, Win7 PE Audit & Package (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust nightly toolchain (rust-src + clippy for unified Win7-Win11 build)
+        uses: dtolnay/rust-toolchain@master
         with:
-          components: clippy
+          toolchain: ${{ env.WIN7_RUST_NIGHTLY }}
+          components: rust-src, clippy
 
       - name: Cache Cargo registry & build artifacts
         uses: actions/cache@v4
@@ -49,9 +51,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ env.WIN7_RUST_NIGHTLY }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-${{ env.WIN7_RUST_NIGHTLY }}-cargo-
 
       - name: Run Clippy (zero-warning gate)
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -59,11 +61,26 @@ jobs:
       - name: Run Workspace Tests
         run: cargo test --workspace
 
-      - name: Build Windows Release binary
+      - name: Build unified Windows 7 SP1–11 x64 Release binary
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        run: cargo build --release -p candy-ui
+        run: >
+          cargo build --release
+          --target x86_64-win7-windows-msvc
+          "-Zbuild-std=std,panic_abort"
+          -p candy-ui
+          --bin CandyPlayer
 
-      - name: Fetch Windows libmpv-2.dll (prefer repo trimmed build, fallback to upstream)
+      - name: Audit PE Subsystem, Resources & Win7 SP1 Static Import Table (Strict Gate)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-win7-windows-msvc/release/CandyPlayer.exe"
+          if (-not (Test-Path $exe)) { throw "Built binary missing at $exe" }
+          Get-Item $exe | Format-List Name, Length
+          python scripts/windows/verify_win7_pe.py "$exe" --gui
+          if ($LASTEXITCODE -ne 0) { throw "Win7 SP1 PE compatibility audit failed!" }
+
+      - name: Fetch Windows libmpv-2.dll (prefer repo Win7-universal build, fallback to upstream)
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         shell: pwsh
         env:
@@ -72,20 +89,48 @@ jobs:
           $mpvDir = Join-Path $env:RUNNER_TEMP "win-libmpv"
           New-Item -ItemType Directory -Force -Path $mpvDir | Out-Null
           $dllPath = $null
+          $dllSource = "none"
 
-          $runId = gh run list --workflow build-libmpv.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if ($LASTEXITCODE -eq 0 -and $runId) {
-            Write-Host "Attempting to download trimmed libmpv-2.dll from build-libmpv run $runId..."
-            gh run download $runId -n libmpv-windows-x86-64 -D $mpvDir
+          # 1. Prefer CandyPlayer's own universal Win7-Win11 libmpv release if published
+          $ownDir = Join-Path $mpvDir "own"
+          New-Item -ItemType Directory -Force -Path $ownDir | Out-Null
+          $libmpvTag = gh release list --repo "${{ github.repository }}" --limit 20 --json tagName --jq '[.[] | select(.tagName | startswith("libmpv-"))][0].tagName' 2>$null
+          if ($LASTEXITCODE -eq 0 -and $libmpvTag -and $libmpvTag -ne "null") {
+            gh release download $libmpvTag --repo "${{ github.repository }}" --pattern "CandyPlayer-libmpv-windows-win7-x86-64.7z" -D $ownDir 2>$null
             if ($LASTEXITCODE -eq 0) {
-              $found = Get-ChildItem -Path $mpvDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
-              if ($found) {
-                $dllPath = $found.FullName
-                Write-Host "Using repo trimmed libmpv-2.dll: $dllPath"
+              $archive = Get-ChildItem -Path $ownDir -Filter "*.7z" | Select-Object -First 1
+              if ($archive) {
+                7z e -y -r "-o$ownDir" $archive.FullName "libmpv-2.dll"
+                $candidate = Join-Path $ownDir "libmpv-2.dll"
+                if (Test-Path $candidate) {
+                  $dllPath = $candidate
+                  $dllSource = "win7-release"
+                }
               }
             }
           }
 
+          # 2. Prefer latest successful build-libmpv.yml workflow artifact (Win7 universal first, then standard)
+          if (-not $dllPath) {
+            $runId = gh run list --repo "${{ github.repository }}" --workflow build-libmpv.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $runId -and $runId -ne "null") {
+              foreach ($artName in @("libmpv-windows-win7-x86-64", "libmpv-windows-x86-64")) {
+                $artDir = Join-Path $mpvDir $artName
+                New-Item -ItemType Directory -Force -Path $artDir | Out-Null
+                gh run download $runId --repo "${{ github.repository }}" -n $artName -D $artDir 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                  $candidate = Get-ChildItem -Path $artDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+                  if ($candidate) {
+                    $dllPath = $candidate.FullName
+                    $dllSource = if ($artName -like "*win7*") { "win7-artifact" } else { "repo-ucrt-artifact" }
+                    break
+                  }
+                }
+              }
+            }
+          }
+
+          # 3. Fallback to zhongfly/mpv-winbuild latest x86_64 release
           if (-not $dllPath) {
             Write-Host "Falling back to zhongfly/mpv-winbuild latest x86_64 release..."
             $dlDir = Join-Path $mpvDir "upstream"
@@ -97,12 +142,24 @@ jobs:
             7z e -y -r "-o$dlDir" $archive.FullName "libmpv-2.dll"
             if ($LASTEXITCODE -ne 0) { throw "Failed to extract libmpv-2.dll from $($archive.Name)" }
             $dllPath = Join-Path $dlDir "libmpv-2.dll"
+            $dllSource = "upstream-ucrt-fallback"
           }
 
           if (-not (Test-Path $dllPath)) { throw "libmpv-2.dll missing at $dllPath" }
           python scripts/libmpv/smoke_test.py "$dllPath" --strict
           if ($LASTEXITCODE -ne 0) { throw "Windows libmpv smoke_test.py --strict failed" }
+
+          if ($dllSource -eq "win7-release" -or $dllSource -eq "win7-artifact") {
+            python scripts/windows/verify_win7_pe.py "$dllPath"
+            if ($LASTEXITCODE -ne 0) { throw "Win7-targeted libmpv-2.dll ($dllSource) failed strict Win7 SP1 PE audit!" }
+          } else {
+            Write-Warning "Using UCRT libmpv-2.dll ($dllSource); dispatch build-libmpv.yml with win7_compat=true for zero-KB Win7 SP1 msvcrt libmpv-2.dll."
+            python scripts/windows/verify_win7_pe.py "$dllPath" --advisory
+            $global:LASTEXITCODE = 0
+          }
+
           "LIBMPV_DLL=$dllPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LIBMPV_SOURCE=$dllSource" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Package Windows portable zip
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -113,9 +170,16 @@ jobs:
           $outDir = Join-Path $env:RUNNER_TEMP "ci-win"
           New-Item -ItemType Directory -Force -Path $bundleDir, $outDir | Out-Null
 
-          Copy-Item "target/release/CandyPlayer.exe" (Join-Path $bundleDir "CandyPlayer.exe")
+          Copy-Item "target/x86_64-win7-windows-msvc/release/CandyPlayer.exe" (Join-Path $bundleDir "CandyPlayer.exe")
           Copy-Item $env:LIBMPV_DLL (Join-Path $bundleDir "libmpv-2.dll")
           Copy-Item "README.md" (Join-Path $bundleDir "README.md")
+          if ($env:LIBMPV_SOURCE -ne "win7-release" -and $env:LIBMPV_SOURCE -ne "win7-artifact") {
+            @(
+              "CandyPlayer.exe passed the strict Windows 7 SP1 x64 PE compatibility audit (msvcrt + YY-Thunks + VC-LTL5)."
+              "The bundled libmpv-2.dll in this build uses UCRT (works out of the box on Windows 10/11; requires KB2999226 Universal CRT on Windows 7 SP1)."
+              "To build a zero-KB-update msvcrt libmpv-2.dll for stock Win7 SP1, dispatch .github/workflows/build-libmpv.yml with win7_compat=true."
+            ) -join "`r`n" | Out-File -FilePath (Join-Path $bundleDir "LIBMPV-WIN7-NOTICE.txt") -Encoding utf8
+          }
 
           $zipPath = Join-Path $outDir "CandyPlayer-windows-x86_64.zip"
           Push-Location $stageRoot
@@ -169,7 +233,7 @@ jobs:
       - name: Run Workspace Tests
         run: cargo test --workspace
 
-      - name: Verify live macOS libmpv + OpenGL render pipeline (PR smoke test)
+      - name: Verify live macOS libmpv + OpenGL/IOSurface render pipeline (PR smoke test)
         if: github.event_name == 'pull_request'
         run: |
           HOST_ARCH="$(uname -m)"
@@ -211,9 +275,6 @@ jobs:
           fi
           file "${APP_DIR}/Contents/MacOS/CandyPlayer"
           file "${APP_DIR}/Contents/Frameworks/libmpv.2.dylib"
-          if [[ -f "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib" ]]; then
-            file "${APP_DIR}/Contents/Frameworks/libMoltenVK.dylib"
-          fi
           du -sh "${APP_DIR}"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
           ls -lh "${ZIP_PATH}"

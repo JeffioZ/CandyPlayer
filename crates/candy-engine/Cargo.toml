@@ -12,6 +12,3 @@ libloading.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 tracing.workspace = true
-
-[build-dependencies]
-cc = "1"

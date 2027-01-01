@@ -1,14 +1,8 @@
 //! Non-reentrant 120Hz Win32 window geometry animator (`WM_TIMER`) & `145ms` graceful close fader.
 //!
-//! CRITICAL INVARIANT:
-//! GPUI's `platform_window.on_resize` calls `handle.update(&mut cx, |_, win, cx| win.bounds_changed(cx))`.
-//! Calling Win32 `SetWindowPos` synchronously inside any GPUI `cx.listener`, `weak.update`, or `render`
-//! synchronously triggers `WM_SIZE` while GPUI's `App` cell is already borrowed, causing `bounds_changed`
-//! to fail silently and leaving `window.viewport_size()` frozen at the old dimensions!
-//!
 //! By posting `WM_CANDY_START_GEOM_TIMER` / `WM_CANDY_START_CLOSE_TIMER` via `PostMessageW` and stepping
-//! `SetWindowPos` strictly inside `WM_TIMER` in the top-level Win32 message pump (100% outside any GPUI
-//! `App` borrow), `window.bounds_changed(cx)` succeeds on every single frame and the window glides smoothly!
+//! `SetWindowPos` strictly inside `WM_TIMER` in the top-level Win32 message pump, resize transitions
+//! never re-enter UI event dispatch and the window glides smoothly at 120Hz.
 
 use crate::windows::display_gpu::query_work_area_at;
 use parking_lot::Mutex;
@@ -105,7 +99,7 @@ pub fn query_os_reduced_motion() -> bool {
     reduced
 }
 
-/// Schedule a non-reentrant smooth centered client resize (safe to call from inside any GPUI listener/tick/render).
+/// Schedule a non-reentrant smooth centered client resize (safe to call from inside any UI listener/tick/render).
 pub fn schedule_client_centered_resize(
     ui_hwnd_raw: isize,
     target_cw: i32,
@@ -128,7 +122,7 @@ pub fn schedule_client_centered_resize(
     }
 }
 
-/// Schedule a non-reentrant smooth outer `RECT` transition (safe to call from inside any GPUI listener/tick/render).
+/// Schedule a non-reentrant smooth outer `RECT` transition (safe to call from inside any UI listener/tick/render).
 pub fn schedule_outer_rect_resize(
     ui_hwnd_raw: isize,
     left: i32,
@@ -173,7 +167,7 @@ pub fn is_closing_complete() -> bool {
     CLOSING_COMPLETE.load(Ordering::Acquire)
 }
 
-/// Keep GPUI content solid (`None` -> opacity `1.0`) so Windows 11 DWM animates the entire window + border atomically.
+/// Keep UI content solid (`None` -> opacity `1.0`) so Windows 11 DWM animates the entire window + border atomically.
 pub fn close_fade_progress() -> Option<f32> {
     None
 }
@@ -234,7 +228,7 @@ pub fn record_manual_size_move_exit(ui: HWND, is_mini_mode: bool) {
     }
 }
 
-/// Executed inside `ui_master_subclass_proc` on `WM_CANDY_START_GEOM_TIMER` (100% outside GPUI `App` borrow).
+/// Executed inside `ui_master_subclass_proc` on `WM_CANDY_START_GEOM_TIMER` (100% outside the UI render borrow).
 pub(crate) fn handle_start_geom_timer(ui: HWND) {
     let Some(goal) = PENDING_GOAL.lock().take() else {
         return;
@@ -362,7 +356,7 @@ pub(crate) fn begin_close_timer_if_needed(ui: HWND, video_hwnd_raw: isize) {
     }
 }
 
-/// Step active `WIN_GEOM_TIMER_ID` at 120Hz outside GPUI's `App` borrow.
+/// Step active `WIN_GEOM_TIMER_ID` at 120Hz outside the UI render borrow.
 pub(crate) fn handle_anim_timer_tick(ui: HWND, timer_id: usize, _video_hwnd_raw: isize) -> bool {
     if timer_id == WIN_GEOM_TIMER_ID {
         let state = *ACTIVE_GEOM.lock();

@@ -121,8 +121,9 @@ meson setup "${WORK_DIR}/build-mpv" "${WORK_DIR}/src/mpv" \
   -Duchardet=enabled \
   -Dlua=disabled \
   -Djavascript=disabled \
-  -Dgl=disabled \
-  -Dgl-cocoa=disabled \
+  -Dgl=enabled \
+  -Dgl-cocoa=enabled \
+  -Dvideotoolbox-gl=enabled \
   -Dopenal=disabled \
   -Dsdl2-gamepad=disabled \
   -Dsixel=disabled \

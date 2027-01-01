@@ -143,6 +143,19 @@ impl MpvOpenGlContext {
     /// Render the current video frame into OpenGL framebuffer `fbo` (`width x height` physical pixels).
     /// Uses `BLOCK_FOR_TARGET_TIME = 0` so the host UI event loop never stalls waiting on vsync.
     pub fn render(&self, fbo: i32, width: i32, height: i32, flip_y: bool) -> Result<bool> {
+        self.render_with_format(fbo, width, height, 0, flip_y)
+    }
+
+    /// Render the current video frame into OpenGL framebuffer `fbo` with an explicit OpenGL
+    /// `internal_format` (e.g. `GL_RGBA16F = 0x881A` for 16-bit half-float macOS IOSurface EDR).
+    pub fn render_with_format(
+        &self,
+        fbo: i32,
+        width: i32,
+        height: i32,
+        internal_format: i32,
+        flip_y: bool,
+    ) -> Result<bool> {
         if self.ctx.is_null() || width <= 0 || height <= 0 {
             return Ok(false);
         }
@@ -154,7 +167,7 @@ impl MpvOpenGlContext {
             fbo: fbo as c_int,
             w: width as c_int,
             h: height as c_int,
-            internal_format: 0,
+            internal_format: internal_format as c_int,
         };
         let mut flip_flag: c_int = i32::from(flip_y);
         let mut block_target_time: c_int = 0;

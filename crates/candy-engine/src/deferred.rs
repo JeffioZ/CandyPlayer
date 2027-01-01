@@ -85,7 +85,7 @@ impl DeferredPlaybackEngine {
         let spawn_res = std::thread::Builder::new()
             .name("candy-mpv-warmup".into())
             .spawn(move || {
-                // Yield 260ms so GPUI presents Frame 1 without contending on Windows's PE loader lock
+                // Yield 260ms so the UI shell presents Frame 1 without contending on Windows's PE loader lock
                 // unless media was already requested via CLI / file association.
                 if let Some(strong) = weak_proxy.upgrade() {
                     let mut guard = strong.slot.lock();

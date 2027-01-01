@@ -1,313 +1,313 @@
-//! Unified GPU-composited micro-motion & elevation helpers aligned 1:1 with `proto/styles.css`.
+//! Restrained, zero-idle-cost micro-motion primitives for CandyPlayer UI surfaces.
 //!
-//! Motion tokens:
-//! - `--ease-out-expo` / `ease_out_quint`: `160ms` (fast menus/panes), `200ms` (bottom popovers), `240ms` (side drawers).
-//! - Critically-damped springs (`SpringConfig::new(480.0, 38.0, 1.0)`): switches, chrome auto-hide, timeline hover expand.
-//! - Zero idle CPU/GPU cost: all GPUI `Animation` and settled `SpringAnimation` elements drop to `0fps` at rest.
+//! Design principles:
+//! - Uses `ease_out_quint` (`1 - (1 - t)^5`) for overlays/drawers/popovers/modals and `ease_out_cubic`
+//!   for tactile micro-controls (switches, timeline hover rail) — crisp, calm, zero bouncy overshoot.
+//! - Honors OS reduced-motion preferences (`candy_platform::prefers_reduced_motion()`): clamps durations
+//!   to `<= 70ms` and disables spatial travel (`0px`).
+//! - **Strict 0-FPS idle**: only calls `request_repaint()` while an active animation is in progress
+//!   (`0 < t < 1`), dropping immediately to 0 FPS once settled.
 
-use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, Div, ElementId, InteractiveElement,
-    IntoElement, ParentElement, ScrollEvent, SpringAnimation, SpringConfig, Stateful, Styled, div,
-    ease_out_quint, hsla, point, px,
-};
-use std::time::Duration;
+use egui::{Color32, Id};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
+/// Exponential-like `ease_out_quint` curve (`1 - (1 - t)^5`).
+#[inline]
+pub fn ease_out_quint(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u * u * u
+}
+
+/// Crisp cubic ease-out (`1 - (1 - t)^3`) for micro-controls like switches and timeline rails.
+#[inline]
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+/// Cached OS reduced-motion query (checked once per process to avoid Win32 syscall every frame).
+#[inline]
 pub fn is_reduced_motion() -> bool {
-    candy_platform::prefers_reduced_motion()
+    static REDUCED: OnceLock<bool> = OnceLock::new();
+    *REDUCED.get_or_init(candy_platform::prefers_reduced_motion)
 }
 
-pub fn motion_duration(ms: u64) -> Duration {
-    if is_reduced_motion() {
-        Duration::from_millis(ms.min(80))
+/// Convert nominal millisecond duration into seconds, clamped when reduced-motion is active.
+#[inline]
+pub fn motion_secs(ms: f32) -> f32 {
+    let clamped_ms = if is_reduced_motion() {
+        ms.min(70.0)
     } else {
-        Duration::from_millis(ms)
-    }
+        ms
+    };
+    (clamped_ms / 1000.0).max(0.001)
 }
 
-pub fn snappy_spring(target: f32) -> SpringAnimation<f32> {
-    if is_reduced_motion() {
-        SpringAnimation::new(SpringConfig::new(2600.0, 102.0, 1.0))
-            .to(target)
-            .with_epsilon(0.02)
-    } else {
-        SpringAnimation::new(SpringConfig::new(480.0, 38.0, 1.0))
-            .to(target)
-            .with_epsilon(0.004)
-    }
+/// Spatial travel distance in logical pixels (`0.0` under OS reduced-motion).
+#[inline]
+pub fn travel_px(px: f32) -> f32 {
+    if is_reduced_motion() { 0.0 } else { px }
 }
 
-pub fn soft_chrome_spring(target: f32) -> SpringAnimation<f32> {
-    if is_reduced_motion() {
-        SpringAnimation::new(SpringConfig::new(2600.0, 102.0, 1.0))
-            .to(target)
-            .with_epsilon(0.02)
-    } else {
-        SpringAnimation::new(SpringConfig::new(340.0, 34.0, 1.0))
-            .to(target)
-            .with_epsilon(0.004)
-    }
-}
-
-pub fn pressed_inset_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.42),
-        offset: point(px(0.0), px(1.5)),
-        blur_radius: px(4.0),
-        spread_radius: px(0.0),
-        inset: true,
-    }]
-}
-
-pub fn elevated_popover_shadow() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.58),
-            offset: point(px(0.0), px(18.0)),
-            blur_radius: px(46.0),
-            spread_radius: px(0.0),
-            inset: false,
-        },
-        BoxShadow {
-            color: hsla(0.6, 0.25, 0.92, 0.08),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(0.0),
-            inset: true,
-        },
-    ]
-}
-
-pub fn elevated_modal_shadow() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.72),
-            offset: point(px(0.0), px(28.0)),
-            blur_radius: px(76.0),
-            spread_radius: px(0.0),
-            inset: false,
-        },
-        BoxShadow {
-            color: hsla(0.6, 0.25, 0.92, 0.09),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(0.0),
-            inset: true,
-        },
-    ]
-}
-
-/// Compute exact horizontal `left_px` centered above a trigger slot on `#bottom-control-capsule` (`proto/app.js` `anchorPopoverTo`).
-/// `offset_from_capsule_right`: pixel distance from the centered `800px` control capsule's right edge to the trigger button center.
-pub fn compute_control_popover_left(
-    win_w: f32,
-    popover_w: f32,
-    offset_from_capsule_right: f32,
+/// Smooth two-way presence animation (`0.0 = hidden`, `1.0 = visible`) with distinct open/close timings.
+/// Call once per frame for persistent toggleable surfaces (HUD chrome, Playlist Drawer, Specs Card,
+/// Split Dropdown). Drops cleanly to 0 FPS once settled at `0.0` or `1.0`.
+pub fn animate_presence(
+    ctx: &egui::Context,
+    key: &str,
+    open: bool,
+    open_ms: f32,
+    close_ms: f32,
 ) -> f32 {
-    let capsule_w = (win_w - 36.0).clamp(280.0, 800.0);
-    let capsule_right = (win_w + capsule_w) * 0.5;
-    let trigger_center_x = capsule_right - offset_from_capsule_right;
-    let desired_left = (trigger_center_x - popover_w * 0.5).min(capsule_right - popover_w);
-    desired_left.clamp(12.0, (win_w - popover_w - 12.0).max(12.0))
+    let dur = motion_secs(if open { open_ms } else { close_ms });
+    ctx.animate_bool_with_time_and_easing(Id::unique(key), open, dur, ease_out_quint)
 }
 
-/// Smart bottom control-bar popover entrance & sibling cross-switch (`user_global` Iron Law #7):
-/// - First open from closed state (`sibling_switch == false`): `180ms ease_out_quint` `popRiseIn` (`8px` rise + `0 -> 1` opacity).
-/// - Switching from an already-open bottom popover (`sibling_switch == true`): outer glass card stays solid at `bottom: 102px`
-///   without dropping to 0 opacity or bouncing vertically, gliding horizontally via critically-damped `snappy_spring(left_px)`
-///   while inner content settles via a subtle `110ms` `0.82 -> 1.0` cross-fade!
-pub fn present_anchored_bottom_popover(
-    anim_id: impl Into<ElementId>,
-    left_px: f32,
-    target_bottom_px: f32,
-    sibling_switch: bool,
-    is_closing: bool,
-    el: Stateful<Div>,
-) -> AnyElement {
-    let reduced = is_reduced_motion();
-    let card = el
-        .shadow(elevated_popover_shadow())
-        .on_scroll(|_: &ScrollEvent, _, cx| cx.stop_propagation());
+#[derive(Clone, Copy)]
+struct EnterTrack {
+    key: u64,
+    started_at: Instant,
+}
 
-    // Closing popovers pin directly to `left_px` so they never collide with a newly opening
-    // bottom popover on the shared `"bottom-control-popover-glide-x"` spring ID.
-    if is_closing {
-        let travel = if reduced { 0.0 } else { 6.0 };
-        return div()
-            .absolute()
-            .left(px(left_px))
-            .child(card)
-            .with_animation(
-                anim_id,
-                Animation::new(motion_duration(135)).with_easing(ease_out_quint()),
-                move |d, t| {
-                    d.opacity((1.0 - t).max(0.0))
-                        .bottom(px(target_bottom_px - travel * t))
+impl Default for EnterTrack {
+    fn default() -> Self {
+        Self {
+            key: 0,
+            started_at: Instant::now(),
+        }
+    }
+}
+
+/// One-shot `0.0 -> 1.0` entrance animation triggered whenever `trigger_key` changes (or after `reset_enter`).
+/// Ideal for modals, context menus, and hover tooltips that are only rendered while active.
+pub fn animate_enter(
+    ctx: &egui::Context,
+    id_name: &str,
+    trigger_key: u64,
+    duration_ms: f32,
+) -> f32 {
+    let id = Id::unique(id_name);
+    let now = Instant::now();
+    let started_at = ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_insert_with(id, || EnterTrack {
+            key: trigger_key,
+            started_at: now,
+        });
+        if state.key != trigger_key {
+            state.key = trigger_key;
+            state.started_at = now;
+        }
+        state.started_at
+    });
+    let dur = motion_secs(duration_ms);
+    let raw = (now.saturating_duration_since(started_at).as_secs_f32() / dur).clamp(0.0, 1.0);
+    if raw < 1.0 {
+        ctx.request_repaint_after(Duration::from_millis(12));
+    }
+    ease_out_quint(raw)
+}
+
+/// Reset a one-shot entrance tracker when a surface closes so the next open replays cleanly from `0.0`.
+pub fn reset_enter(ctx: &egui::Context, id_name: &str) {
+    let id = Id::unique(id_name);
+    ctx.data_mut(|d| d.remove_temp::<EnterTrack>(id));
+}
+
+#[derive(Clone, Copy)]
+struct GlideTrack {
+    from_x: f32,
+    to_x: f32,
+    started_at: Instant,
+}
+
+/// Horizontal glide for bottom control-bar sibling popover switching:
+/// - `fresh_open`: snaps immediately to `target_x` without horizontal travel.
+/// - `switched`: captures current interpolated X and glides smoothly to `target_x` over `170ms`.
+/// - Subsequent frames while settled/gliding: continues advancing any in-flight glide until `raw >= 1.0`.
+pub fn animate_popover_glide_x(
+    ctx: &egui::Context,
+    fresh_open: bool,
+    switched: bool,
+    target_x: f32,
+) -> f32 {
+    let id = Id::unique("candy_bottom_popover_glide_x");
+    if is_reduced_motion() {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                id,
+                GlideTrack {
+                    from_x: target_x,
+                    to_x: target_x,
+                    started_at: Instant::now() - Duration::from_secs(1),
                 },
-            )
-            .into_any_element();
+            );
+        });
+        return target_x;
     }
 
-    if sibling_switch {
-        let outer = div()
-            .absolute()
-            .bottom(px(target_bottom_px))
-            .child(card.with_animation(
-                anim_id,
-                Animation::new(motion_duration(110)).with_easing(ease_out_quint()),
-                |d, t| d.opacity(0.84 + 0.16 * t),
-            ));
-        return if reduced {
-            outer.left(px(left_px)).into_any_element()
-        } else {
-            outer
-                .with_spring(
-                    "bottom-control-popover-glide-x",
-                    snappy_spring(left_px),
-                    |wrap, x| wrap.left(px(x)),
-                )
-                .into_any_element()
-        };
+    let now = Instant::now();
+    let dur = motion_secs(170.0);
+    let (current_x, animating) = ctx.data_mut(|d| {
+        let track = d.get_temp_mut_or_insert_with(id, || GlideTrack {
+            from_x: target_x,
+            to_x: target_x,
+            started_at: now - Duration::from_secs(1),
+        });
+        if fresh_open {
+            track.from_x = target_x;
+            track.to_x = target_x;
+            track.started_at = now - Duration::from_secs(1);
+            return (target_x, false);
+        }
+        let prev_raw = (now.saturating_duration_since(track.started_at).as_secs_f32() / dur)
+            .clamp(0.0, 1.0);
+        let prev_x = track.from_x + (track.to_x - track.from_x) * ease_out_quint(prev_raw);
+        if switched {
+            track.from_x = prev_x;
+            track.to_x = target_x;
+            track.started_at = now;
+        } else if (track.to_x - target_x).abs() > 0.5 {
+            // Viewport resized while popover remained open: keep endpoint accurate.
+            if prev_raw >= 1.0 {
+                track.from_x = target_x;
+            }
+            track.to_x = target_x;
+        }
+        let raw = (now.saturating_duration_since(track.started_at).as_secs_f32() / dur)
+            .clamp(0.0, 1.0);
+        let x = track.from_x + (track.to_x - track.from_x) * ease_out_quint(raw);
+        (x, raw < 1.0 && (track.from_x - track.to_x).abs() > 0.5)
+    });
+
+    if animating {
+        ctx.request_repaint_after(Duration::from_millis(12));
     }
+    current_x
+}
 
-    let travel = if reduced { 0.0 } else { 8.0 };
-    let animated = div()
-        .relative()
-        .child(card)
-        .with_animation(
-            anim_id,
-            Animation::new(motion_duration(180)).with_easing(ease_out_quint()),
-            move |d, t| d.opacity(t).top(px(travel * (1.0 - t))),
-        );
-    let outer = div()
-        .absolute()
-        .bottom(px(target_bottom_px))
-        .child(animated);
-    if reduced {
-        outer.left(px(left_px)).into_any_element()
-    } else {
-        outer
-            .with_spring(
-                "bottom-control-popover-glide-x",
-                snappy_spring(left_px),
-                |wrap, x| wrap.left(px(x)),
-            )
-            .into_any_element()
+const TOOLTIP_ACTIVE_FLAG_ID: &str = "candy_tooltip_shown_this_frame";
+const TOOLTIP_INTENT_ID: &str = "candy_tooltip_hover_intent";
+
+#[derive(Clone, Copy)]
+struct TooltipIntentTrack {
+    key: u64,
+    hovered_since: Instant,
+}
+
+/// Returns `Some(alpha)` once the pointer has hovered a tooltip target for `160ms` (or immediately
+/// if another tooltip was already visible recently), keeping 0-FPS idle once faded in.
+pub fn tooltip_hover_alpha(ctx: &egui::Context, key_hash: u64) -> Option<f32> {
+    mark_tooltip_shown(ctx);
+    let now = Instant::now();
+    let delay_ms = if is_reduced_motion() { 60.0 } else { 160.0 };
+    let started = ctx.data_mut(|d| {
+        let slot = d.get_temp_mut_or_insert_with(Id::unique(TOOLTIP_INTENT_ID), || {
+            Some(TooltipIntentTrack {
+                key: key_hash,
+                hovered_since: now,
+            })
+        });
+        match slot {
+            Some(track) if track.key == key_hash => track.hovered_since,
+            _ => {
+                *slot = Some(TooltipIntentTrack {
+                    key: key_hash,
+                    hovered_since: now,
+                });
+                now
+            }
+        }
+    });
+    let elapsed_ms = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
+    if elapsed_ms < delay_ms {
+        let rem = ((delay_ms - elapsed_ms).max(8.0)) as u64;
+        ctx.request_repaint_after(Duration::from_millis(rem));
+        return None;
+    }
+    let fade_ms = motion_secs(115.0) * 1000.0;
+    let raw = ((elapsed_ms - delay_ms) / fade_ms).clamp(0.0, 1.0);
+    if raw < 1.0 {
+        ctx.request_repaint_after(Duration::from_millis(12));
+    }
+    Some(ease_out_quint(raw))
+}
+
+/// Mark that a hover tooltip pill was rendered on this frame.
+pub fn mark_tooltip_shown(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique(TOOLTIP_ACTIVE_FLAG_ID), true));
+}
+
+/// Reset tooltip entrance animation when a frame finishes with no hovered tooltip trigger.
+pub fn reset_tooltip_if_unused(ctx: &egui::Context) {
+    let was_shown = ctx.data_mut(|d| {
+        let id = Id::unique(TOOLTIP_ACTIVE_FLAG_ID);
+        let v = d.get_temp::<bool>(id).unwrap_or(false);
+        d.insert_temp(id, false);
+        v
+    });
+    if !was_shown {
+        reset_enter(ctx, "candy_tooltip_pill_enter");
+        ctx.data_mut(|d| {
+            d.insert_temp::<Option<TooltipIntentTrack>>(Id::unique(TOOLTIP_INTENT_ID), None);
+        });
     }
 }
 
-/// Bottom-anchored popover `popRiseIn` (`200ms ease_out_quint`: rises `10px` + fades `0 -> 1`).
-pub fn animate_popover_rise(
-    anim_id: impl Into<ElementId>,
-    target_bottom_px: f32,
-    el: Stateful<Div>,
-) -> AnyElement {
-    animate_popover_rise_state(anim_id, target_bottom_px, false, el)
+/// Hash any string/tuple into a compact trigger key for `animate_enter`.
+#[inline]
+pub fn hash_key<T: Hash>(value: &T) -> u64 {
+    let mut h = DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
 }
 
-pub fn animate_popover_rise_state(
-    anim_id: impl Into<ElementId>,
-    target_bottom_px: f32,
-    is_closing: bool,
-    el: Stateful<Div>,
-) -> AnyElement {
-    let reduced = is_reduced_motion();
-    let ms = if is_closing { 130 } else { 185 };
-    let travel = if reduced { 0.0 } else if is_closing { 6.0 } else { 8.0 };
-    el.shadow(elevated_popover_shadow())
-        .with_animation(
-            anim_id,
-            Animation::new(motion_duration(ms)).with_easing(ease_out_quint()),
-            move |d, t| {
-                if is_closing {
-                    d.opacity((1.0 - t).max(0.0))
-                        .bottom(px(target_bottom_px - travel * t))
-                } else {
-                    d.opacity(t)
-                        .bottom(px(target_bottom_px - travel * (1.0 - t)))
-                }
-            },
-        )
-        .into_any_element()
-}
-
-/// Right-anchored drawer `drawerSlideIn` (`220ms ease_out_quint`: slides from right `18px` + fades `0 -> 1`).
-pub fn animate_drawer_slide(
-    anim_id: impl Into<ElementId>,
-    target_right_px: f32,
-    el: Stateful<Div>,
-) -> AnyElement {
-    animate_drawer_slide_state(anim_id, target_right_px, false, el)
-}
-
-pub fn animate_drawer_slide_state(
-    anim_id: impl Into<ElementId>,
-    target_right_px: f32,
-    is_closing: bool,
-    el: Stateful<Div>,
-) -> AnyElement {
-    let reduced = is_reduced_motion();
-    let ms = if is_closing { 145 } else { 220 };
-    let travel = if reduced { 0.0 } else { 18.0 };
-    el.shadow(elevated_popover_shadow())
-        .on_scroll(|_: &ScrollEvent, _, cx| cx.stop_propagation())
-        .with_animation(
-            anim_id,
-            Animation::new(motion_duration(ms)).with_easing(ease_out_quint()),
-            move |d, t| {
-                if is_closing {
-                    d.opacity((1.0 - t).max(0.0))
-                        .right(px(target_right_px - travel * t))
-                } else {
-                    d.opacity(t)
-                        .right(px(target_right_px - travel * (1.0 - t)))
-                }
-            },
-        )
-        .into_any_element()
-}
-
-/// Top-anchored card / context menu `panelFadeIn` (`180ms ease_out_quint`: settles `6px` down + fades `0 -> 1`).
-pub fn animate_card_drop(
-    anim_id: impl Into<ElementId>,
-    target_top_px: f32,
-    el: Stateful<Div>,
-) -> AnyElement {
-    animate_card_drop_state(anim_id, target_top_px, false, el)
-}
-
-pub fn animate_card_drop_state(
-    anim_id: impl Into<ElementId>,
-    target_top_px: f32,
-    is_closing: bool,
-    el: Stateful<Div>,
-) -> AnyElement {
-    let reduced = is_reduced_motion();
-    let ms = if is_closing { 135 } else { 180 };
-    let travel = if reduced { 0.0 } else if is_closing { 5.0 } else { 6.0 };
-    el.shadow(elevated_popover_shadow())
-        .on_scroll(|_: &ScrollEvent, _, cx| cx.stop_propagation())
-        .with_animation(
-            anim_id,
-            Animation::new(motion_duration(ms)).with_easing(ease_out_quint()),
-            move |d, t| {
-                if is_closing {
-                    d.opacity((1.0 - t).max(0.0))
-                        .top(px(target_top_px - travel * t))
-                } else {
-                    d.opacity(t)
-                        .top(px(target_top_px - travel * (1.0 - t)))
-                }
-            },
-        )
-        .into_any_element()
-}
-
-/// Sub-tab content `paneReveal` (`150ms ease_out_quint` pure opacity cross-fade — zero `mt` layout shift).
-pub fn animate_pane_reveal(anim_id: impl Into<ElementId>, el: Div) -> AnyElement {
-    el.with_animation(
-        anim_id,
-        Animation::new(motion_duration(150)).with_easing(ease_out_quint()),
-        |d, t| d.opacity(t),
+/// Fast premultiplied RGBA linear interpolation for smooth switch & pill color transitions.
+/// `egui::Color32` stores premultiplied channels, so component-wise lerp is exact without double-premultiplying!
+#[inline]
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color32::from_rgba_premultiplied(
+        (f32::from(a.r()) * inv + f32::from(b.r()) * t).round() as u8,
+        (f32::from(a.g()) * inv + f32::from(b.g()) * t).round() as u8,
+        (f32::from(a.b()) * inv + f32::from(b.b()) * t).round() as u8,
+        (f32::from(a.a()) * inv + f32::from(b.a()) * t).round() as u8,
     )
-    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn easing_curves_are_monotonic_and_bounded() {
+        let mut prev_q = 0.0;
+        let mut prev_c = 0.0;
+        for i in 0..=20 {
+            let t = i as f32 / 20.0;
+            let q = ease_out_quint(t);
+            let c = ease_out_cubic(t);
+            assert!(q >= prev_q && q <= 1.0001);
+            assert!(c >= prev_c && c <= 1.0001);
+            prev_q = q;
+            prev_c = c;
+        }
+        assert!((ease_out_quint(0.0)).abs() < 1e-6);
+        assert!((ease_out_quint(1.0) - 1.0).abs() < 1e-6);
+        assert!((ease_out_cubic(0.0)).abs() < 1e-6);
+        assert!((ease_out_cubic(1.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lerp_color_blends_endpoints_cleanly() {
+        let a = Color32::from_rgba_premultiplied(10, 20, 30, 100);
+        let b = Color32::from_rgba_premultiplied(110, 220, 230, 200);
+        assert_eq!(lerp_color(a, b, 0.0), a);
+        assert_eq!(lerp_color(a, b, 1.0), b);
+        let mid = lerp_color(a, b, 0.5);
+        assert_eq!(mid, Color32::from_rgba_premultiplied(60, 120, 130, 150));
+    }
 }

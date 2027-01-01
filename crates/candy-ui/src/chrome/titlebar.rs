@@ -1,452 +1,430 @@
-//! Top Titlebar (`48px`): pure filename (blank on empty stage!), dedicated drag region, fullscreen battery, specs anchor, pin, and window controls.
+//! 1:1 Top Titlebar (`40px` bar + `14px` smooth vertical fade scrim) matching `candy-ui/src/chrome/titlebar.rs`:
+//! blank filename on empty stage, single unified draggable filename strip, left-to-right ghost specs pill,
+//! fullscreen live Clock & Battery pills, Mini Mode trigger in audio stage, Pin-on-Top (`Pin`/`PinOff`),
+//! Settings, `1×14px` glass divider, and Lucide SVG window caption controls.
 
-use crate::app_shell::PlayerShell;
-use crate::chrome::control_bar::with_tip;
-use crate::components::button::{icon_button, pin_toggle_icon_btn};
-use crate::components::svg_icon::IconKind;
-use candy_core::state::{MediaKind, PinMode};
-use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, linear_color_stop, linear_gradient, px, rgba,
+#[cfg(not(target_os = "macos"))]
+use crate::components::icons::window_caption_button;
+use crate::components::icons::{IconKind, icon_button};
+use crate::components::widgets::show_tooltip_pill;
+use crate::state::{PlayerState, StageMode};
+use crate::theme::tokens::{FONT_BASE, FONT_XS, RADIUS_PILL};
+use candy_core::state::PinMode;
+use egui::{
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
+    Rect, RichText, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
 };
 
-pub fn render_titlebar(
-    shell: &PlayerShell,
-    win_width: f32,
-    cx: &mut Context<PlayerShell>,
-) -> AnyElement {
-    let ctrl = &shell.ctrl;
-    let tokens = ctrl.tokens();
-    let is_empty = ctrl.snapshot.media_kind == MediaKind::Empty;
-    let is_audio_stage =
-        !is_empty && (ctrl.snapshot.media_kind == MediaKind::Audio || ctrl.snapshot.audio_only_mode);
-    let is_mini_width = win_width < 640.0;
-    let battery = &ctrl.cached_battery;
-    let loading_centered = ctrl.snapshot.is_loading;
+pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect, hud_t: f32) {
+    let tokens = state.tokens();
+    let is_empty = state.stage_mode == StageMode::Empty;
+    let is_audio = state.is_audio_stage();
+    let is_mini_width = rect.width() < 640.0;
+    let slide_y = -crate::components::motion::travel_px(4.0) * (1.0 - hud_t);
+    let bar_h = 40.0;
+    let bar_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() + slide_y),
+        Pos2::new(rect.right(), rect.top() + bar_h + slide_y),
+    );
 
-    let title_text = if is_empty {
-        String::new()
+    let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
+
+    // Paint smooth 54px top vertical fade scrim (`#090b0fc2 -> #090b0f00`) on ALL non-empty stages (Video & Audio).
+    if !is_empty {
+        let scrim_total_h = 54.0;
+        let bands = 8usize;
+        let band_h = scrim_total_h / (bands as f32);
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            Order::Middle,
+            Id::unique("candy_titlebar_scrim"),
+        ));
+        for i in 0..bands {
+            let frac = (i as f32 + 0.5) / (bands as f32);
+            let alpha = ((1.0 - frac).powf(1.5) * 194.0 * hud_t).round().clamp(0.0, 255.0) as u8;
+            let y0 = bar_rect.top() + (i as f32) * band_h;
+            let band_rect = Rect::from_min_max(
+                Pos2::new(bar_rect.left(), y0),
+                Pos2::new(bar_rect.right(), y0 + band_h + 0.5),
+            );
+            painter.rect_filled(
+                band_rect,
+                0.0,
+                Color32::from_rgba_unmultiplied(0x09, 0x0B, 0x0F, alpha),
+            );
+        }
+    }
+
+    // Reserve right-side width so long filenames always truncate cleanly before hitting right controls.
+    let specs_w = if !is_empty && !is_mini_width { 174.0 } else { 0.0 };
+    let mini_btn_w = if is_audio { 34.0 } else { 0.0 };
+    let fs_pills_w = if state.is_fullscreen { 126.0 } else { 0.0 };
+    let caption_w = if cfg!(target_os = "macos") {
+        0.0
     } else {
-        ctrl.snapshot.filename.clone()
+        3.0 * 34.0 + 14.0
     };
-
-    let mut right = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
-    if ctrl.is_fullscreen && !ctrl.cached_clock_hhmm.is_empty() {
-        right = right.child(
-            div()
-                .h(px(24.0))
-                .px(px(8.0))
-                .rounded(px(999.0))
-                .border_1()
-                .border_color(tokens.border_subtle)
-                .bg(tokens.control_fill)
-                .flex()
-                .items_center()
-                .font_family(crate::theme::tokens::mono_font_family())
-                .text_size(px(11.0))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(tokens.fg_secondary)
-                .child(ctrl.cached_clock_hhmm.clone()),
-        );
-    }
-
-    if ctrl.is_fullscreen && battery.has_battery {
-        let bat_color = if battery.is_charging {
-            tokens.accent_ok
-        } else if battery.is_low_20_percent {
-            tokens.accent_hdr
-        } else {
-            tokens.fg_secondary
-        };
-        let bat_label = if battery.is_charging {
-            format!("⚡ {}%", battery.percent)
-        } else {
-            format!("{}%", battery.percent)
-        };
-        right = right.child(
-            div()
-                .h(px(24.0))
-                .px(px(8.0))
-                .rounded(px(999.0))
-                .border_1()
-                .border_color(tokens.border_subtle)
-                .bg(tokens.control_fill)
-                .flex()
-                .items_center()
-                .font_family(crate::theme::tokens::mono_font_family())
-                .text_size(px(11.0))
-                .text_color(bat_color)
-                .child(bat_label),
-        );
-    }
-
-    if !is_empty && !is_mini_width {
-        let specs_active = ctrl.specs_card_open;
-        let anchor_label = ctrl.snapshot.specs_anchor_label.clone();
-        // Feather-light ghost pill at rest so cinema chrome stays calm; brightens cleanly on hover or active.
-        let specs_el = div()
-            .id("titlebar-specs-anchor")
-            .h(px(24.0))
-            .px(px(7.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(if specs_active {
-                tokens.selected_row_border
-            } else {
-                rgba(0x00000000)
-            })
-            .bg(if specs_active {
-                tokens.selected_row_bg
-            } else {
-                rgba(0x00000000)
-            })
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .cursor_pointer()
-            .hover(|s| s.bg(tokens.control_fill))
-            .active(|s| {
-                s.bg(tokens.icon_pressed)
-                    .border_color(tokens.border_control_pressed)
-                    .pt(px(1.5))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    if this.ctrl.specs_card_open {
-                        this.ctrl.close_specs_card();
-                    } else {
-                        this.ctrl.specs_card_open = true;
-                    }
-                    cx.notify();
-                }),
-            )
-            .children((!loading_centered).then(|| {
-                let sw_fallback = !is_audio_stage
-                    && !crate::controller_ops::is_hwdec_effectively_active(
-                        &ctrl.snapshot.hwdec_current,
-                        ctrl.snapshot.hwdec_active,
-                    );
-                div()
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .rounded(px(999.0))
-                    .bg(if this_is_hdr(ctrl) || sw_fallback {
-                        tokens.accent_hdr
-                    } else {
-                        tokens.accent_ok
-                    })
-            }))
-            .child(
-                div()
-                    .max_w(px(168.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(if specs_active {
-                        tokens.fg_primary
-                    } else {
-                        tokens.fg_secondary
-                    })
-                    .child(anchor_label),
-            )
-            .into_any_element();
-
-        right = right.child(with_tip(
-            "titlebar-specs-anchor",
-            ctrl.i18n.tr("specs_title").to_string(),
-            Some("Tab"),
-            true,
-            specs_el,
-            cx,
-        ));
-    }
-
-    let pinned = ctrl.is_pinned();
-    if is_audio_stage {
-        right = right.child(with_tip(
-            "titlebar-mini-btn",
-            ctrl.i18n.tr("mini_mode").to_string(),
-            Some(if cfg!(target_os = "macos") { "Cmd+Shift+M" } else { "Ctrl+M" }),
-            true,
-            icon_button(
-                "titlebar-mini-btn",
-                IconKind::MiniPlayer,
-                30.0,
-                15.0,
-                tokens,
-                false,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ctrl.snapshot.mini_audio_mode = true;
-                    cx.notify();
-                }),
-            ),
-            cx,
-        ));
-    }
-    right = right
-        .child(with_tip(
-            "titlebar-pin-btn",
-            if pinned {
-                ctrl.i18n.tr("unpin_window").to_string()
-            } else {
-                ctrl.i18n.tr("pin_window").to_string()
-            },
-            Some(if cfg!(target_os = "macos") { "Cmd+T" } else { "Ctrl+T" }),
-            true,
-            pin_toggle_icon_btn(
-                "titlebar-pin-btn",
-                pinned,
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ctrl.settings.general.pin_mode = if this.ctrl.is_pinned() {
-                        PinMode::Off
-                    } else {
-                        PinMode::Always
-                    };
-                    this.sync_host_pin_state();
-                    let msg = if this.ctrl.is_pinned() {
-                        "窗口已置顶"
-                    } else {
-                        "已取消窗口置顶"
-                    };
-                    this.ctrl.show_hud(msg, None, false);
-                    let _ = this.ctrl.settings.save_atomic(&this.ctrl.paths.config_toml);
-                    cx.notify();
-                }),
-            ),
-            cx,
-        ))
-        .child(with_tip(
-            "titlebar-settings-btn",
-            "偏好设置".into(),
-            Some(if cfg!(target_os = "macos") { "Cmd+," } else { "Ctrl+," }),
-            true,
-            icon_button(
-                "titlebar-settings-btn",
-                IconKind::Settings,
-                30.0,
-                14.5,
-                tokens,
-                ctrl.is_child_window_open(crate::child_window::ChildWindowKind::Settings),
-                false,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ctrl
-                        .toggle_popover(crate::controller::ActivePopover::Settings);
-                    cx.notify();
-                }),
-            ),
-            cx,
-        ));
-
-    #[cfg(target_os = "windows")]
-    {
-        let is_max = shell.video_host.as_ref().is_some_and(|h| h.is_maximized());
-        right = right
-            .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(tokens.border_glass))
-            .child(with_tip(
-                "win-min-btn",
-                "最小化".into(),
-                None,
-                true,
-                win_caption_btn(
-                    "win-min-btn",
-                    IconKind::Minimize,
-                    11.0,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, win, cx| {
-                        cx.stop_propagation();
-                        this.minimize_host(win);
-                    }),
-                ),
-                cx,
-            ))
-            .child(with_tip(
-                "win-max-btn",
-                if is_max { "还原窗口" } else { "最大化" }.into(),
-                None,
-                true,
-                win_caption_btn(
-                    "win-max-btn",
-                    if is_max { IconKind::Restore } else { IconKind::Maximize },
-                    11.0,
-                    false,
-                    tokens,
-                    cx.listener(|this, _, win, cx| {
-                        cx.stop_propagation();
-                        this.maximize_host(win);
-                    }),
-                ),
-                cx,
-            ))
-            .child(with_tip(
-                "win-close-btn",
-                "关闭".into(),
-                Some("Alt+F4"),
-                true,
-                win_caption_btn(
-                    "win-close-btn",
-                    IconKind::Close,
-                    12.0,
-                    true,
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.begin_graceful_window_close(cx);
-                    }),
-                ),
-                cx,
-            ));
-    }
-
-    let drag_region = div()
-        .id("titlebar-drag-region")
-        .flex_1()
-        .h_full()
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, ev: &gpui::MouseDownEvent, win, cx| {
-                cx.stop_propagation();
-                if this.ctrl.context_menu_pos.take().is_some()
-                    || this.ctrl.close_active_popover()
-                {
-                    cx.notify();
-                    return;
-                }
-                if ev.click_count == 2 {
-                    this.ctrl.pending_window_drag = None;
-                    this.maximize_host(win);
-                    cx.notify();
-                } else if !this.ctrl.is_fullscreen {
-                    this.ctrl.pending_window_drag =
-                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                }
-            }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .pr(px(12.0))
-                .text_size(px(13.0))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(tokens.fg_primary)
-                .child(title_text),
-        );
-
-    let mac_traffic_light_pad = if cfg!(target_os = "macos") && !ctrl.is_fullscreen {
+    let mac_traffic_pad = if cfg!(target_os = "macos") && !state.is_fullscreen {
         72.0
     } else {
-        12.0
+        0.0
     };
-    let bar = div()
-        .id("player-titlebar")
-        .w_full()
-        .h(px(40.0))
-        .pl(px(mac_traffic_light_pad))
-        .pr(px(12.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        // Stop clicks/scrolls from leaking into the stage without `.occlude()`, because
-        // `HitboxBehavior::BlockMouse` cuts off ancestor `root`'s `on_mouse_move`/`on_mouse_up`
-        // that drive `pending_window_drag`!
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-            this.ctrl.titlebar_hovered = *hovered;
-            if *hovered {
-                this.ctrl.last_pointer_activity = std::time::Instant::now();
-            }
-            cx.notify();
-        }))
-        .child(drag_region)
-        .child(right);
+    let right_reserved = caption_w + 2.0 * 34.0 + mini_btn_w + specs_w + fs_pills_w + 16.0;
 
-    if is_empty {
-        bar.bg(rgba(0x00000000)).into_any_element()
-    } else {
-        // Cinema-grade borderless top gradient scrim: melts smoothly into the video frame with zero hard seam.
-        div()
-            .w_full()
-            .pb(px(14.0))
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgba(0x090b0fc2), 0.0),
-                linear_color_stop(rgba(0x090b0f00), 1.0),
-            ))
-            .child(bar)
-            .into_any_element()
+    Area::new(Id::unique("candy_titlebar_area"))
+        .order(Order::Middle)
+        .fade_in(false)
+        .fixed_pos(bar_rect.min)
+        .interactable(hud_t > 0.35)
+        .show(ctx, |ui| {
+            ui.multiply_opacity(hud_t);
+            ui.set_min_size(bar_rect.size());
+            ui.set_max_size(bar_rect.size());
+
+            Frame::new()
+                .fill(Color32::TRANSPARENT)
+                .inner_margin(Margin::symmetric(14, 5))
+                .show(ui, |ui| {
+                    let inner_w = (bar_rect.width() - 28.0).max(60.0);
+                    ui.horizontal(|ui| {
+                        if mac_traffic_pad > 0.0 {
+                            ui.add_space(mac_traffic_pad);
+                        }
+                        // Left: Single unified draggable & double-clickable filename region
+                        let drag_w = (inner_w - mac_traffic_pad - right_reserved).max(40.0);
+                        let (drag_rect, drag_resp) =
+                            ui.allocate_exact_size(Vec2::new(drag_w, 30.0), Sense::click_and_drag());
+                        if !is_empty && !state.filename.is_empty() && drag_w > 32.0 {
+                            let clip = Rect::from_min_max(
+                                drag_rect.min,
+                                Pos2::new(drag_rect.right() - 8.0, drag_rect.bottom()),
+                            );
+                            ui.painter().with_clip_rect(clip).text(
+                                Pos2::new(drag_rect.left() + 2.0, drag_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &state.filename,
+                                FontId::proportional(FONT_BASE),
+                                tokens.fg_primary,
+                            );
+                        }
+                        if drag_resp.double_clicked() && !state.is_fullscreen {
+                            state.is_maximized = !state.is_maximized;
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(state.is_maximized));
+                        } else if crate::components::widgets::should_start_window_drag(
+                            ctx,
+                            &drag_resp,
+                            state.is_fullscreen,
+                        ) {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        } else if drag_resp.clicked() {
+                            state.active_popover = None;
+                            state.ui.context_menu = None;
+                        }
+
+                        // Right cluster (right-to-left)
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+
+                            // Native-style Windows/Linux caption controls (`30×30`, `r=8`); hidden on macOS where traffic lights own window controls.
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                let close_r = window_caption_button(
+                                    ui,
+                                    &mut state.icons,
+                                    IconKind::Close,
+                                    true,
+                                    &tokens,
+                                );
+                                if close_r.hovered() {
+                                    hover_tip = Some((
+                                        close_r.rect,
+                                        state.i18n.tr("tip_close").to_string(),
+                                        Some("Alt+F4"),
+                                    ));
+                                }
+                                if close_r.clicked() {
+                                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                                }
+
+                                let max_icon = if state.is_maximized {
+                                    IconKind::Restore
+                                } else {
+                                    IconKind::Maximize
+                                };
+                                let max_r = window_caption_button(
+                                    ui,
+                                    &mut state.icons,
+                                    max_icon,
+                                    false,
+                                    &tokens,
+                                );
+                                if max_r.hovered() {
+                                    hover_tip = Some((
+                                        max_r.rect,
+                                        state
+                                            .i18n
+                                            .tr(if state.is_maximized {
+                                                "tip_restore"
+                                            } else {
+                                                "tip_maximize"
+                                            })
+                                            .to_string(),
+                                        None,
+                                    ));
+                                }
+                                if max_r.clicked() {
+                                    if state.is_fullscreen {
+                                        state.toggle_fullscreen(ctx);
+                                    } else {
+                                        state.is_maximized = !state.is_maximized;
+                                        ctx.send_viewport_cmd(ViewportCommand::Maximized(
+                                            state.is_maximized,
+                                        ));
+                                    }
+                                }
+
+                                let min_r = window_caption_button(
+                                    ui,
+                                    &mut state.icons,
+                                    IconKind::Minimize,
+                                    false,
+                                    &tokens,
+                                );
+                                if min_r.hovered() {
+                                    hover_tip = Some((
+                                        min_r.rect,
+                                        state.i18n.tr("tip_minimize").to_string(),
+                                        None,
+                                    ));
+                                }
+                                if min_r.clicked() {
+                                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                }
+
+                                // `1×14px` vertical `border_glass` divider between caption & tools
+                                let (div_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(7.0, 30.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(div_rect.center().x, div_rect.center().y - 7.0),
+                                        Pos2::new(div_rect.center().x, div_rect.center().y + 7.0),
+                                    ],
+                                    Stroke::new(1.0, tokens.border_glass),
+                                );
+                            }
+
+                            // Settings icon button
+                            let set_r = icon_button(
+                                ui,
+                                &mut state.icons,
+                                IconKind::Settings,
+                                30.0,
+                                15.0,
+                                &tokens,
+                                state.show_settings,
+                                false,
+                            );
+                            if set_r.hovered() {
+                                hover_tip = Some((
+                                    set_r.rect,
+                                    state.i18n.tr("settings_title").to_string(),
+                                    Some(crate::theme::tokens::platform_chord("Ctrl+,", "Cmd+,")),
+                                ));
+                            }
+                            if set_r.clicked() {
+                                state.show_settings = !state.show_settings;
+                            }
+
+                            // Pin-on-top toggle — icon parity: PinOff when pinned, Pin when unpinned!
+                            let pinned = state.pin_mode != PinMode::Off;
+                            let pin_r = icon_button(
+                                ui,
+                                &mut state.icons,
+                                if pinned {
+                                    IconKind::PinOff
+                                } else {
+                                    IconKind::Pin
+                                },
+                                30.0,
+                                15.0,
+                                &tokens,
+                                pinned,
+                                false,
+                            );
+                            if pin_r.hovered() {
+                                let lbl = if pinned {
+                                    state.i18n.tr("unpin_window")
+                                } else {
+                                    state.i18n.tr("pin_window")
+                                };
+                                hover_tip = Some((pin_r.rect, lbl.to_string(), Some(crate::theme::tokens::platform_chord("Ctrl+T", "Cmd+T"))));
+                            }
+                            if pin_r.clicked() {
+                                state.toggle_pin(ctx);
+                            }
+
+                            // Mini Music Mode trigger in audio stage
+                            if is_audio {
+                                let mini_r = icon_button(
+                                    ui,
+                                    &mut state.icons,
+                                    IconKind::MiniPlayer,
+                                    30.0,
+                                    15.0,
+                                    &tokens,
+                                    false,
+                                    false,
+                                );
+                                if mini_r.hovered() {
+                                    hover_tip = Some((
+                                        mini_r.rect,
+                                        state.i18n.tr("mini_mode").to_string(),
+                                        Some(crate::theme::tokens::platform_chord("Ctrl+M", "Cmd+M")),
+                                    ));
+                                }
+                                if mini_r.clicked() {
+                                    state.toggle_mini_mode(ctx);
+                                }
+                            }
+
+                            // Feather-light ghost specs pill (`h: 24, max_w: 168`, explicit LTR `[● text]`)
+                            if !is_empty && !is_mini_width {
+                                let label = state.specs_anchor_label();
+                                let active = state.show_specs_card;
+                                let is_hdr = state
+                                    .track_spec_badge
+                                    .to_ascii_uppercase()
+                                    .contains("HDR")
+                                    || state.hdr_dimmed;
+                                let is_video_sw_fallback = state.stage_mode == StageMode::Video
+                                    && !state.audio_only_mode
+                                    && (state.telemetry.hwdec_current.eq_ignore_ascii_case("no")
+                                        || (state.mpv_opengl.is_none() && !state.has_d3d11_video));
+                                let dot_color = if is_hdr || is_video_sw_fallback {
+                                    tokens.accent_hdr
+                                } else {
+                                    tokens.accent_ok
+                                };
+                                let g = ui.painter().layout_no_wrap(
+                                    label.clone(),
+                                    FontId::proportional(FONT_XS),
+                                    tokens.fg_secondary,
+                                );
+                                let pill_w = (g.size().x + 26.0).clamp(48.0, 168.0).ceil();
+                                let (pill_rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(pill_w, 24.0),
+                                    Sense::click(),
+                                );
+                                let fill = if active {
+                                    tokens.selected_row_bg
+                                } else if resp.is_pointer_button_down_on() {
+                                    tokens.row_pressed
+                                } else if resp.hovered() {
+                                    tokens.control_fill
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                if fill != Color32::TRANSPARENT {
+                                    ui.painter().rect_filled(
+                                        pill_rect,
+                                        CornerRadius::same(6),
+                                        fill,
+                                    );
+                                }
+                                if active {
+                                    ui.painter().rect_stroke(
+                                        pill_rect,
+                                        CornerRadius::same(6),
+                                        Stroke::new(1.0, tokens.selected_row_border),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                // Strictly Left-to-Right `[● label]` so it never reverses inside parent RTL!
+                                ui.painter().circle_filled(
+                                    Pos2::new(pill_rect.left() + 10.0, pill_rect.center().y),
+                                    2.6,
+                                    dot_color,
+                                );
+                                let text_clip = Rect::from_min_max(
+                                    Pos2::new(pill_rect.left() + 17.0, pill_rect.top()),
+                                    Pos2::new(pill_rect.right() - 6.0, pill_rect.bottom()),
+                                );
+                                ui.painter().with_clip_rect(text_clip).text(
+                                    Pos2::new(pill_rect.left() + 17.0, pill_rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &label,
+                                    FontId::proportional(FONT_XS),
+                                    if active || resp.hovered() {
+                                        tokens.fg_primary
+                                    } else {
+                                        tokens.fg_secondary
+                                    },
+                                );
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    hover_tip = Some((
+                                        pill_rect,
+                                        state.i18n.tr("tip_specs").to_string(),
+                                        Some("Tab"),
+                                    ));
+                                }
+                                if resp.clicked() {
+                                    state.show_specs_card = !state.show_specs_card;
+                                }
+                            }
+
+                            // Fullscreen live Clock & Battery pills cleanly integrated inside Titlebar (zero overlap!)
+                            if state.is_fullscreen {
+                                if state.ui.cached_clock_hhmm.is_empty()
+                                    || state.ui.last_clock_poll.elapsed().as_secs() >= 15
+                                {
+                                    state.ui.cached_clock_hhmm = state.platform.local_clock_hhmm();
+                                    state.ui.cached_battery =
+                                        state.platform.read_battery_status();
+                                    state.ui.last_clock_poll = std::time::Instant::now();
+                                }
+                                ctx.request_repaint_after(std::time::Duration::from_secs(15));
+                                let bat = &state.ui.cached_battery;
+                                if bat.has_battery {
+                                    let chg = if bat.is_charging { "⚡" } else { "" };
+                                    let bat_col = if bat.is_charging {
+                                        tokens.accent_ok
+                                    } else if bat.percent <= 20 {
+                                        tokens.accent_hdr
+                                    } else {
+                                        tokens.fg_secondary
+                                    };
+                                    Frame::new()
+                                        .fill(tokens.l_osd_badge)
+                                        .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                        .corner_radius(CornerRadius::same(RADIUS_PILL))
+                                        .inner_margin(Margin::symmetric(8, 3))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(format!("{chg}{}%", bat.percent))
+                                                    .font(FontId::monospace(FONT_XS))
+                                                    .color(bat_col),
+                                            );
+                                        });
+                                }
+                                Frame::new()
+                                    .fill(tokens.l_osd_badge)
+                                    .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                    .corner_radius(CornerRadius::same(RADIUS_PILL))
+                                    .inner_margin(Margin::symmetric(8, 3))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(&state.ui.cached_clock_hhmm)
+                                                .font(FontId::monospace(FONT_XS))
+                                                .color(tokens.fg_secondary),
+                                        );
+                                    });
+                            }
+                        });
+                    });
+                });
+        });
+
+    if let Some((anchor, label, shortcut)) = hover_tip {
+        show_tooltip_pill(ctx, anchor, &label, shortcut, &tokens);
     }
-}
-
-fn this_is_hdr(ctrl: &crate::controller::AppController) -> bool {
-    ctrl.snapshot.certification.is_hdr_active && ctrl.effective_hdr_passthrough()
-}
-
-#[cfg(target_os = "windows")]
-fn win_caption_btn(
-    id: &'static str,
-    icon: IconKind,
-    icon_px: f32,
-    danger: bool,
-    tokens: crate::theme::tokens::ThemeTokens,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let mut btn = div()
-        .id(id)
-        .group(id)
-        .w(px(30.0))
-        .h(px(30.0))
-        .rounded(px(8.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer();
-    btn = if danger {
-        btn.hover(|s| s.bg(tokens.danger_surface)).active(|s| {
-            s.bg(tokens.danger_surface_active)
-                .shadow(crate::components::motion::pressed_inset_shadow())
-                .pt(px(2.5))
-        })
-    } else {
-        btn.border_1()
-            .border_color(rgba(0x00000000))
-            .hover(|s| s.bg(tokens.icon_hover))
-            .active(|s| {
-                s.bg(tokens.icon_pressed)
-                    .border_color(tokens.border_control_pressed)
-                    .shadow(crate::components::motion::pressed_inset_shadow())
-                    .pt(px(2.5))
-            })
-    };
-    btn.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
-        .child(crate::components::svg_icon::render_icon_hoverable(
-            icon,
-            icon_px,
-            tokens.fg_icon,
-            Some(tokens.fg_icon_hover),
-            id,
-        ))
-        .into_any_element()
 }

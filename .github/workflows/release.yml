@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.1.0)"
+        description: "Release tag to build and publish (e.g. v0.2.0)"
         type: string
         required: true
-        default: "v0.1.0"
+        default: "v0.2.0"
 
 permissions:
   contents: write
@@ -22,6 +22,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  WIN7_RUST_NIGHTLY: nightly-2026-12-31
 
 jobs:
   prepare:
@@ -49,15 +50,18 @@ jobs:
           echo "Prepared release ${TAG} (version ${VERSION})"
 
   build-windows:
-    name: Build & Package Windows (x86_64)
+    name: Build & Package Windows (Win7 SP1–11 x86_64)
     needs: prepare
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust nightly toolchain (rust-src for unified Win7-Win11 build)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.WIN7_RUST_NIGHTLY }}
+          components: rust-src
 
       - name: Cache Cargo registry & build artifacts
         uses: actions/cache@v4
@@ -67,14 +71,28 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ env.WIN7_RUST_NIGHTLY }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-${{ env.WIN7_RUST_NIGHTLY }}-cargo-
 
-      - name: Build Windows Release binary
-        run: cargo build --release -p candy-ui
+      - name: Build unified Windows 7 SP1–11 x64 Release binary
+        run: >
+          cargo build --release
+          --target x86_64-win7-windows-msvc
+          "-Zbuild-std=std,panic_abort"
+          -p candy-ui
+          --bin CandyPlayer
 
-      - name: Fetch Windows libmpv-2.dll (prefer repo trimmed build, fallback to upstream)
+      - name: Audit PE Subsystem, Resources & Win7 SP1 Static Import Table (Strict Gate)
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-win7-windows-msvc/release/CandyPlayer.exe"
+          if (-not (Test-Path $exe)) { throw "Built binary missing at $exe" }
+          Get-Item $exe | Format-List Name, Length
+          python scripts/windows/verify_win7_pe.py "$exe" --gui
+          if ($LASTEXITCODE -ne 0) { throw "Win7 SP1 PE compatibility audit failed!" }
+
+      - name: Fetch Windows libmpv-2.dll (prefer repo Win7-universal build, fallback to upstream)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,22 +100,48 @@ jobs:
           $mpvDir = Join-Path $env:RUNNER_TEMP "win-libmpv"
           New-Item -ItemType Directory -Force -Path $mpvDir | Out-Null
           $dllPath = $null
+          $dllSource = "none"
 
-          # 1. Try latest successful trimmed build from this repo's build-libmpv.yml
-          $runId = gh run list --workflow build-libmpv.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if ($LASTEXITCODE -eq 0 -and $runId) {
-            Write-Host "Attempting to download trimmed libmpv-2.dll from build-libmpv run $runId..."
-            gh run download $runId -n libmpv-windows-x86-64 -D $mpvDir
+          # 1. Prefer CandyPlayer's own universal Win7-Win11 libmpv release if published
+          $ownDir = Join-Path $mpvDir "own"
+          New-Item -ItemType Directory -Force -Path $ownDir | Out-Null
+          $libmpvTag = gh release list --repo "${{ github.repository }}" --limit 20 --json tagName --jq '[.[] | select(.tagName | startswith("libmpv-"))][0].tagName' 2>$null
+          if ($LASTEXITCODE -eq 0 -and $libmpvTag -and $libmpvTag -ne "null") {
+            gh release download $libmpvTag --repo "${{ github.repository }}" --pattern "CandyPlayer-libmpv-windows-win7-x86-64.7z" -D $ownDir 2>$null
             if ($LASTEXITCODE -eq 0) {
-              $found = Get-ChildItem -Path $mpvDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
-              if ($found) {
-                $dllPath = $found.FullName
-                Write-Host "Using repo trimmed libmpv-2.dll: $dllPath"
+              $archive = Get-ChildItem -Path $ownDir -Filter "*.7z" | Select-Object -First 1
+              if ($archive) {
+                7z e -y -r "-o$ownDir" $archive.FullName "libmpv-2.dll"
+                $candidate = Join-Path $ownDir "libmpv-2.dll"
+                if (Test-Path $candidate) {
+                  $dllPath = $candidate
+                  $dllSource = "win7-release"
+                }
               }
             }
           }
 
-          # 2. Fallback to zhongfly/mpv-winbuild latest x86_64 release if artifact expired
+          # 2. Prefer latest successful build-libmpv.yml workflow artifact
+          if (-not $dllPath) {
+            $runId = gh run list --repo "${{ github.repository }}" --workflow build-libmpv.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $runId -and $runId -ne "null") {
+              foreach ($artName in @("libmpv-windows-win7-x86-64", "libmpv-windows-x86-64")) {
+                $artDir = Join-Path $mpvDir $artName
+                New-Item -ItemType Directory -Force -Path $artDir | Out-Null
+                gh run download $runId --repo "${{ github.repository }}" -n $artName -D $artDir 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                  $candidate = Get-ChildItem -Path $artDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+                  if ($candidate) {
+                    $dllPath = $candidate.FullName
+                    $dllSource = if ($artName -like "*win7*") { "win7-artifact" } else { "repo-ucrt-artifact" }
+                    break
+                  }
+                }
+              }
+            }
+          }
+
+          # 3. Fallback to zhongfly/mpv-winbuild latest x86_64 release if artifact expired
           if (-not $dllPath) {
             Write-Host "Falling back to zhongfly/mpv-winbuild latest x86_64 release..."
             $dlDir = Join-Path $mpvDir "upstream"
@@ -109,12 +153,24 @@ jobs:
             7z e -y -r "-o$dlDir" $archive.FullName "libmpv-2.dll"
             if ($LASTEXITCODE -ne 0) { throw "Failed to extract libmpv-2.dll from $($archive.Name)" }
             $dllPath = Join-Path $dlDir "libmpv-2.dll"
+            $dllSource = "upstream-ucrt-fallback"
           }
 
           if (-not (Test-Path $dllPath)) { throw "libmpv-2.dll missing at $dllPath" }
           python scripts/libmpv/smoke_test.py "$dllPath" --strict
           if ($LASTEXITCODE -ne 0) { throw "Windows libmpv smoke_test.py --strict failed" }
+
+          if ($dllSource -eq "win7-release" -or $dllSource -eq "win7-artifact") {
+            python scripts/windows/verify_win7_pe.py "$dllPath"
+            if ($LASTEXITCODE -ne 0) { throw "Win7-targeted libmpv-2.dll ($dllSource) failed strict Win7 SP1 PE audit!" }
+          } else {
+            Write-Warning "Using UCRT libmpv-2.dll ($dllSource); dispatch build-libmpv.yml with win7_compat=true for zero-KB Win7 SP1 msvcrt libmpv-2.dll."
+            python scripts/windows/verify_win7_pe.py "$dllPath" --advisory
+            $global:LASTEXITCODE = 0
+          }
+
           "LIBMPV_DLL=$dllPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LIBMPV_SOURCE=$dllSource" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Package Windows portable zip
         shell: pwsh
@@ -125,9 +181,16 @@ jobs:
           $outDir = Join-Path $env:RUNNER_TEMP "release-win"
           New-Item -ItemType Directory -Force -Path $bundleDir, $outDir | Out-Null
 
-          Copy-Item "target/release/CandyPlayer.exe" (Join-Path $bundleDir "CandyPlayer.exe")
+          Copy-Item "target/x86_64-win7-windows-msvc/release/CandyPlayer.exe" (Join-Path $bundleDir "CandyPlayer.exe")
           Copy-Item $env:LIBMPV_DLL (Join-Path $bundleDir "libmpv-2.dll")
           Copy-Item "README.md" (Join-Path $bundleDir "README.md")
+          if ($env:LIBMPV_SOURCE -ne "win7-release" -and $env:LIBMPV_SOURCE -ne "win7-artifact") {
+            @(
+              "CandyPlayer.exe passed the strict Windows 7 SP1 x64 PE compatibility audit (msvcrt + YY-Thunks + VC-LTL5)."
+              "The bundled libmpv-2.dll in this build uses UCRT (works out of the box on Windows 10/11; requires KB2999226 Universal CRT on Windows 7 SP1)."
+              "To build a zero-KB-update msvcrt libmpv-2.dll for stock Win7 SP1, dispatch .github/workflows/build-libmpv.yml with win7_compat=true."
+            ) -join "`r`n" | Out-File -FilePath (Join-Path $bundleDir "LIBMPV-WIN7-NOTICE.txt") -Encoding utf8
+          }
 
           $zipPath = Join-Path $outDir "CandyPlayer-$tag-windows-x86_64.zip"
           Push-Location $stageRoot
@@ -250,15 +313,15 @@ jobs:
           cat > RELEASE_NOTES.md <<EOF
           ## CandyPlayer ${TAG}
 
-          CandyPlayer 跨平台原生媒体播放器，基于 **Rust + GPUI 0.3 + libmpv** 构建，原生支持 **Windows 10 (1903+) / 11 (x86_64)** 与 **macOS 13+ (Apple Silicon arm64 / Intel x86_64)**。
+          CandyPlayer 跨平台统一架构原生媒体播放器，基于 **Rust + winit/egui + 原生 GPU 渲染管线 + libmpv** 构建，单套代码与单构建产物完整支持 **Windows 7 SP1 – Windows 11 (x86_64)** 与 **macOS 13+ (Apple Silicon arm64 / Intel x86_64)**。
 
           ### 下载说明（单层直链，解压即用）
 
           | 平台 | 架构 | 文件 | 视频后端与硬解 |
           | :--- | :--- | :--- | :--- |
-          | **Windows 10 (1903+) / 11** | x86_64 | \`CandyPlayer-${TAG}-windows-x86_64.zip\` | \`vo=gpu-next\`（D3D11 Flip + \`d3d11va\` / 10-bit HDR 直通） |
-          | **macOS 13+** | Apple Silicon (M1–M4) | \`CandyPlayer-${TAG}-macos-arm64.zip\` | \`vo=libmpv\`（\`CAOpenGLLayer\` + \`VideoToolbox\` 硬解） |
-          | **macOS 13+** | Intel (x86_64) | \`CandyPlayer-${TAG}-macos-x86_64.zip\` | \`vo=libmpv\`（\`CAOpenGLLayer\` + \`VideoToolbox\` 硬解） |
+          | **Windows 7 SP1 – 11** | x86_64 | \`CandyPlayer-${TAG}-windows-x86_64.zip\` | Win10/11 自动启用 D3D11 + DirectComposition 双层真 10-bit HDR（\`vo=gpu-next\` + \`d3d11va\`）；Win7/8/8.1 自动回退单窗 OpenGL（\`vo=libmpv\`） |
+          | **macOS 13+** | Apple Silicon (M1–M4) | \`CandyPlayer-${TAG}-macos-arm64.zip\` | 原生 Metal 16-bit 浮点 EDR（\`CAMetalLayer\` + \`RGBA16Float\` + \`ExtendedLinearDisplayP3\`）+ 零拷贝 \`IOSurface\` + \`vo=libmpv\` + \`VideoToolbox\` 硬解 |
+          | **macOS 13+** | Intel (x86_64) | \`CandyPlayer-${TAG}-macos-x86_64.zip\` | 原生 Metal 16-bit 浮点 EDR（\`CAMetalLayer\` + \`RGBA16Float\`）+ 零拷贝 \`IOSurface\` + \`vo=libmpv\` + \`VideoToolbox\` 硬解（OpenGL Core 自动兜底） |
 
           > **macOS 首次打开提示**：当前构建为本地 Ad-hoc 签名（未公证）。如首次启动被 macOS Gatekeeper 拦截，解压后在终端执行一次：
           > \`\`\`bash
@@ -269,8 +332,8 @@ jobs:
           > **Windows 便携模式**：如需便携存储，在 \`CandyPlayer.exe\` 同级目录新建一个空的 \`data\` 文件夹，所有配置、媒体库与缓存将全部保存在该目录中。
 
           ### 主要特性
-          - **Windows 双层零拷贝 10-bit HDR 合成**：支持 HDR10 / Dolby Vision 直通、SDR \`bt.2446a\` 动态色调映射、Windows HDR 桌面 SDR Gamma 2.2 PQ 防发灰修正、140 nits 字幕抑光与多屏/热拔插窗口自愈记忆。
-          - **macOS 原生双窗口渲染**：启用 CoreText（\`font-kit\`）原生中英日字体渲染与 \`vo=libmpv\` + \`CAOpenGLLayer\` + \`VideoToolbox\` 硬解管线，完整适配 Retina 分辨率与无边框窗口。
+          - **Windows 全版本单包自适应渲染**：同一个 \`CandyPlayer.exe\` 在 Win10/11 自动运行 D3D11 + DirectComposition 双层零拷贝 10-bit HDR 合成（HDR10 / Dolby Vision 直通、SDR \`bt.2446a\` 动态色调映射、Windows HDR 桌面 Gamma 2.2 PQ 修正、140 nits 字幕抑光），在 Win7 SP1 / Win8 自动切换 OpenGL + \`vo=libmpv\`，并经过严格 Win7 SP1 PE 导入表审计。
+          - **macOS 原生单窗 Metal EDR 管线**：原生 \`CAMetalLayer\`（\`MTLPixelFormatRGBA16Float\` + \`kCGColorSpaceExtendedLinearDisplayP3\`）配合零拷贝 \`IOSurface\`（\`GL_RGBA16F\` → \`MTLTexture\`）与 \`VideoToolbox\` 硬解，完整支持 ProMotion / XDR 1600-nit EDR 高动态范围输出、Apple Silicon 与 Intel 双架构及原生透明标题栏交通灯布局。
           - **极致性能与低功耗**：SQLite v3 FTS5 映射表与增量撤回、内存 LRU 缓存索引、差量遥测轮询、沉浸播放隐藏控制栏渲染短路与有界 GPU 缩略图回收。
           - **音频、字幕与网络协议**：原生 \`libswresample\` 中置人声 \`+2.5 dB\` 补偿、HDMI AVR 独占源码直通、500% 音量增益、多编码字幕自动修复、双字幕、多格式歌词解析，以及 WebDAV / SMB / NFS / DLNA 局域网直连。
           - **Mineral Cobalt Cinema 界面**：无边框画布、贴边磁吸、进度条缩略图预览、故事板拼接、GIF 截取、迷你音频模式、四语界面与 \`PotPlayer\` / \`IINA\` / \`VLC\` 快捷键预设。

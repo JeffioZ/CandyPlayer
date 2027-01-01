@@ -48,7 +48,7 @@ pub trait VideoHost: Send + Sync {
     fn query_window_origin(&self) -> Option<(i32, i32)> {
         None
     }
-    /// Return logical client `(x, y, width, height)` in GPUI display coordinates for geometry persistence.
+    /// Return logical client `(x, y, width, height)` in display coordinates for geometry persistence.
     /// When the window is maximized, implementations return the normal (restored) geometry clamped to the
     /// current monitor's work area when available, and `None` when minimized.
     fn query_window_geometry(&self) -> Option<(i32, i32, u32, u32)> {
