@@ -33,16 +33,17 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BOX, D3D11_BUFFER_DESC,
     D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID,
-    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_INPUT_ELEMENT_DESC,
-    D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
-    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEX2D_SRV, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR,
-    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
-    D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device,
-    ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
-    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11VertexShader,
+    D3D11_FILTER_MIN_LINEAR_MAG_MIP_POINT, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT,
+    D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAP_WRITE_DISCARD,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_SHADER_RESOURCE_VIEW_DESC,
+    D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_WRAP,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
+    D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
+    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::DirectComposition::{
     IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -56,8 +57,8 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
     IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::core::{GUID, HRESULT, Interface, s, w};
+use windows::Win32::System::LibraryLoader::GetProcAddress;
+use windows::core::{GUID, HRESULT, Interface, s};
 
 static EGUI_VS_DXBC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/egui_vs.dxbc"));
 static EGUI_PS_DXBC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/egui_ps.dxbc"));
@@ -96,20 +97,25 @@ struct TextureShadow {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SamplerKey {
-    linear: bool,
+    min_linear: bool,
+    mag_linear: bool,
     wrap: u8,
 }
 
 impl SamplerKey {
     fn from_options(opts: TextureOptions) -> Self {
-        let linear = matches!(opts.magnification, TextureFilter::Linear)
-            || matches!(opts.minification, TextureFilter::Linear);
+        let min_linear = matches!(opts.minification, TextureFilter::Linear);
+        let mag_linear = matches!(opts.magnification, TextureFilter::Linear);
         let wrap = match opts.wrap_mode {
             TextureWrapMode::ClampToEdge => 0,
             TextureWrapMode::Repeat => 1,
             TextureWrapMode::MirroredRepeat => 2,
         };
-        Self { linear, wrap }
+        Self {
+            min_linear,
+            mag_linear,
+            wrap,
+        }
     }
 }
 
@@ -120,7 +126,7 @@ pub fn is_dcomp_available() -> bool {
 
 fn load_dcomp_create_fn() -> Option<FnDCompositionCreateDevice> {
     *DCOMP_CREATE_FN.get_or_init(|| unsafe {
-        let hmod = LoadLibraryW(w!("dcomp.dll")).ok()?;
+        let hmod = candy_platform::windows::win_compat::load_system32_dll("dcomp.dll")?;
         let proc = GetProcAddress(hmod, s!("DCompositionCreateDevice"))?;
         Some(transmute::<
             unsafe extern "system" fn() -> isize,
@@ -138,7 +144,7 @@ struct D3d11Pipeline {
     swap_chain: IDXGISwapChain1,
     rtv: Option<ID3D11RenderTargetView>,
     dcomp_device: IDCompositionDevice,
-    _dcomp_target: IDCompositionTarget,
+    dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
@@ -155,6 +161,13 @@ struct D3d11Pipeline {
 }
 
 impl D3d11Pipeline {
+    fn detach_dcomp_target(&self) {
+        unsafe {
+            let _ = self.dcomp_target.SetRoot(None);
+            let _ = self.dcomp_device.Commit();
+        }
+    }
+
     fn sampler_for(&mut self, opts: TextureOptions) -> Result<ID3D11SamplerState> {
         let key = SamplerKey::from_options(opts);
         if let Some(s) = self.samplers.get(&key) {
@@ -165,12 +178,14 @@ impl D3d11Pipeline {
             2 => D3D11_TEXTURE_ADDRESS_MIRROR,
             _ => D3D11_TEXTURE_ADDRESS_CLAMP,
         };
+        let filter = match (key.min_linear, key.mag_linear) {
+            (true, true) => D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            (true, false) => D3D11_FILTER_MIN_LINEAR_MAG_MIP_POINT,
+            (false, true) => D3D11_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT,
+            (false, false) => D3D11_FILTER_MIN_MAG_MIP_POINT,
+        };
         let desc = D3D11_SAMPLER_DESC {
-            Filter: if key.linear {
-                D3D11_FILTER_MIN_MAG_MIP_LINEAR
-            } else {
-                D3D11_FILTER_MIN_MAG_MIP_POINT
-            },
+            Filter: filter,
             AddressU: addr,
             AddressV: addr,
             AddressW: addr,
@@ -366,9 +381,11 @@ impl D3d11DcompRenderer {
 
     fn recover_device_lost(&mut self) -> Result<()> {
         tracing::warn!("D3D11 device lost — releasing old DComp target and rebuilding pipeline");
-        // Drop old `IDCompositionTarget` & D3D11 device FIRST; DirectComposition rejects
-        // `CreateTargetForHwnd` with `E_ACCESSDENIED` if an existing target is still bound.
-        self.pipeline = None;
+        // Explicitly clear & commit old DirectComposition root BEFORE releasing target & D3D11
+        // device so `CreateTargetForHwnd` never rejects with `E_ACCESSDENIED`.
+        if let Some(old) = self.pipeline.take() {
+            old.detach_dcomp_target();
+        }
 
         let (mut pipeline, adapter_name, vendor_name, feature_level_label) =
             create_d3d11_dcomp_pipeline(self.hwnd, self.width.max(1), self.height.max(1))?;
@@ -510,10 +527,18 @@ impl UiRenderer for D3d11DcompRenderer {
             let _ = self.recover_device_lost();
             return;
         }
-        if let Ok(rtv) = create_backbuffer_rtv(&pipeline.device, &pipeline.swap_chain) {
-            pipeline.rtv = Some(rtv);
+        match create_backbuffer_rtv(&pipeline.device, &pipeline.swap_chain) {
+            Ok(rtv) => {
+                pipeline.rtv = Some(rtv);
+                let _ = unsafe { pipeline.dcomp_device.Commit() };
+            }
+            Err(err) => {
+                tracing::warn!("create_backbuffer_rtv failed after resize ({err:#}); resetting pipeline");
+                if let Some(old) = self.pipeline.take() {
+                    old.detach_dcomp_target();
+                }
+            }
         }
-        let _ = unsafe { pipeline.dcomp_device.Commit() };
     }
 
     fn paint(
@@ -601,7 +626,9 @@ impl UiRenderer for D3d11DcompRenderer {
     }
 
     fn destroy(&mut self) {
-        self.pipeline = None;
+        if let Some(old) = self.pipeline.take() {
+            old.detach_dcomp_target();
+        }
         self.texture_shadows.clear();
     }
 }
@@ -626,7 +653,7 @@ fn paint_with_pipeline(
     };
     unsafe {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        if pipeline
+        pipeline
             .context
             .Map(
                 &pipeline.uniform_buf,
@@ -635,15 +662,13 @@ fn paint_with_pipeline(
                 0,
                 Some(&mut mapped),
             )
-            .is_ok()
-        {
-            ptr::copy_nonoverlapping(
-                (&uniform as *const ScreenUniform).cast::<u8>(),
-                mapped.pData.cast::<u8>(),
-                size_of::<ScreenUniform>(),
-            );
-            pipeline.context.Unmap(&pipeline.uniform_buf, 0);
-        }
+            .context("Map CB")?;
+        ptr::copy_nonoverlapping(
+            (&uniform as *const ScreenUniform).cast::<u8>(),
+            mapped.pData.cast::<u8>(),
+            size_of::<ScreenUniform>(),
+        );
+        pipeline.context.Unmap(&pipeline.uniform_buf, 0);
     }
 
     // Batch all mesh vertices & indices into single dynamic uploads per frame.
@@ -1030,7 +1055,7 @@ fn create_d3d11_dcomp_pipeline(
             swap_chain,
             rtv: Some(rtv),
             dcomp_device,
-            _dcomp_target: dcomp_target,
+            dcomp_target,
             _dcomp_visual: dcomp_visual,
             vs,
             ps,

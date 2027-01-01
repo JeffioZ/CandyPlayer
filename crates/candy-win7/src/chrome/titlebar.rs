@@ -153,8 +153,14 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 ));
                             }
                             if max_r.clicked() {
-                                state.is_maximized = !state.is_maximized;
-                                ctx.send_viewport_cmd(ViewportCommand::Maximized(state.is_maximized));
+                                if state.is_fullscreen {
+                                    state.toggle_fullscreen(ctx);
+                                } else {
+                                    state.is_maximized = !state.is_maximized;
+                                    ctx.send_viewport_cmd(ViewportCommand::Maximized(
+                                        state.is_maximized,
+                                    ));
+                                }
                             }
 
                             let min_r = window_caption_button(

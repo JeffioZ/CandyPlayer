@@ -35,11 +35,12 @@ pub struct MpvOpenGlContext {
     api: MpvApi,
     ctx: *mut mpv_render_context,
     wake_box: *mut WakeBox,
+    proc_loader: *mut GlProcAddressLoader,
     frame_dirty: Arc<AtomicBool>,
 }
 
 // SAFETY: `MpvOpenGlContext` is only accessed through external synchronization (`Mutex`) on the
-// thread holding the active OpenGL context; `wake_box` only touches `Send + Sync` atomics/closures.
+// thread holding the active OpenGL context; `wake_box` and `proc_loader` only touch `Send + Sync` closures/atomics.
 unsafe impl Send for MpvOpenGlContext {}
 unsafe impl Sync for MpvOpenGlContext {}
 
@@ -76,10 +77,12 @@ impl MpvOpenGlContext {
         get_proc_address: GlProcAddressLoader,
         on_update: RenderWakeCallback,
     ) -> Result<Self> {
-        let mut loader_slot = get_proc_address;
+        // Heap-allocate the proc-address loader so `libmpv` may safely invoke it lazily after
+        // `mpv_render_context_create()` returns (e.g. during first-frame `gpu-hwdec-interop` init).
+        let proc_loader = Box::into_raw(Box::new(get_proc_address));
         let mut gl_init = mpv_opengl_init_params {
             get_proc_address: tramp_get_proc_address,
-            get_proc_address_ctx: (&mut loader_slot as *mut GlProcAddressLoader).cast::<c_void>(),
+            get_proc_address_ctx: proc_loader.cast::<c_void>(),
         };
         let api_type = c"opengl";
         let mut params = [
@@ -99,8 +102,13 @@ impl MpvOpenGlContext {
 
         let mut raw_ctx: *mut mpv_render_context = ptr::null_mut();
         let rc = unsafe { (api.render_context_create)(&mut raw_ctx, handle, params.as_mut_ptr()) };
-        api.check_err(rc, "mpv_render_context_create(opengl)")?;
+        if let Err(err) = api.check_err(rc, "mpv_render_context_create(opengl)") {
+            // SAFETY: Context creation failed so libmpv holds no live reference to `proc_loader`.
+            unsafe { drop(Box::from_raw(proc_loader)) };
+            return Err(err);
+        }
         if raw_ctx.is_null() {
+            unsafe { drop(Box::from_raw(proc_loader)) };
             bail!("mpv_render_context_create(opengl) returned null");
         }
 
@@ -122,6 +130,7 @@ impl MpvOpenGlContext {
             api: api.clone(),
             ctx: raw_ctx,
             wake_box,
+            proc_loader,
             frame_dirty,
         })
     }
@@ -193,6 +202,14 @@ impl Drop for MpvOpenGlContext {
                 drop(Box::from_raw(self.wake_box));
             }
             self.wake_box = ptr::null_mut();
+        }
+        if !self.proc_loader.is_null() {
+            // SAFETY: `mpv_render_context_free` completed above, so libmpv will never call
+            // `tramp_get_proc_address` again.
+            unsafe {
+                drop(Box::from_raw(self.proc_loader));
+            }
+            self.proc_loader = ptr::null_mut();
         }
     }
 }

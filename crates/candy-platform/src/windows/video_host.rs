@@ -225,6 +225,10 @@ impl DualLayerHdrHost {
             return;
         }
         let ui = HWND(self.ui_hwnd as *mut c_void);
+        if fullscreen {
+            // Entering fullscreen supersedes soft work-area maximize so maximize state stays in sync.
+            WORK_MAXIMIZED.store(false, Ordering::Release);
+        }
         unsafe {
             let maximized = WORK_MAXIMIZED.load(Ordering::Acquire) || IsZoomed(ui).as_bool();
             let corner: DWM_WINDOW_CORNER_PREFERENCE = if fullscreen || maximized {
@@ -270,6 +274,28 @@ impl DualLayerHdrHost {
                 0,
                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
+        }
+        sync_video_underlay_to_ui(ui);
+    }
+
+    /// Synchronously clear soft work-area maximize (and OS zoom) before entering Mini Mode so
+    /// no asynchronous `schedule_outer_rect_resize` races with `ViewportCommand::InnerSize`.
+    pub fn clear_maximized_for_mini(&self) {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        WORK_MAXIMIZED.store(false, Ordering::Release);
+        unsafe {
+            if IsZoomed(ui).as_bool() {
+                let _ = ShowWindow(ui, SW_RESTORE);
+            }
+            if is_win11_or_later() {
+                let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(
+                    ui,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                );
+            }
         }
         sync_video_underlay_to_ui(ui);
     }
@@ -335,20 +361,22 @@ impl DualLayerHdrHost {
                         | WS_POPUP.0
                         | WS_VISIBLE.0;
                     let _ = SetWindowLongW(ui, GWL_STYLE, popup_style as i32);
-                    let square: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
-                    let _ = DwmSetWindowAttribute(
-                        ui,
-                        DWMWA_WINDOW_CORNER_PREFERENCE,
-                        (&square as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-                        size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-                    );
-                    let no_border = COLORREF(DWMWA_COLOR_NONE);
-                    let _ = DwmSetWindowAttribute(
-                        ui,
-                        DWMWA_BORDER_COLOR,
-                        (&no_border as *const COLORREF).cast(),
-                        size_of::<COLORREF>() as u32,
-                    );
+                    if is_win11_or_later() {
+                        let square: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+                        let _ = DwmSetWindowAttribute(
+                            ui,
+                            DWMWA_WINDOW_CORNER_PREFERENCE,
+                            (&square as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                        );
+                        let no_border = COLORREF(DWMWA_COLOR_NONE);
+                        let _ = DwmSetWindowAttribute(
+                            ui,
+                            DWMWA_BORDER_COLOR,
+                            (&no_border as *const COLORREF).cast(),
+                            size_of::<COLORREF>() as u32,
+                        );
+                    }
                     let _ = SetWindowPos(
                         ui,
                         None,
@@ -442,25 +470,31 @@ impl DualLayerHdrHost {
                 if saved_style != 0 {
                     let _ = SetWindowLongW(ui, GWL_STYLE, saved_style as i32);
                 }
-                let round: DWM_WINDOW_CORNER_PREFERENCE = if FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed) {
-                    DWMWCP_DONOTROUND
-                } else {
-                    DWMWCP_ROUND
-                };
-                let _ = DwmSetWindowAttribute(
-                    ui,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    (&round as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-                );
-                let border_col = if FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed) {
-                    COLORREF(DWMWA_COLOR_NONE)
-                } else {
-                    COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
-                };
-                let _ = DwmSetWindowAttribute(
-                    ui, DWMWA_BORDER_COLOR, (&border_col as *const COLORREF).cast(), size_of::<COLORREF>() as u32,
-                );
+                if is_win11_or_later() {
+                    let round: DWM_WINDOW_CORNER_PREFERENCE =
+                        if FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed) {
+                            DWMWCP_DONOTROUND
+                        } else {
+                            DWMWCP_ROUND
+                        };
+                    let _ = DwmSetWindowAttribute(
+                        ui,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        (&round as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                        size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                    );
+                    let border_col = if FULLSCREEN_CHROME_ACTIVE.load(Ordering::Relaxed) {
+                        COLORREF(DWMWA_COLOR_NONE)
+                    } else {
+                        COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
+                    };
+                    let _ = DwmSetWindowAttribute(
+                        ui,
+                        DWMWA_BORDER_COLOR,
+                        (&border_col as *const COLORREF).cast(),
+                        size_of::<COLORREF>() as u32,
+                    );
+                }
                 let _ = SetWindowPos(
                     ui,
                     None,
@@ -688,6 +722,101 @@ impl DualLayerHdrHost {
             Some((
                 (cl as f32 / scale).round() as i32,
                 (ct as f32 / scale).round() as i32,
+                (cw as f32 / scale).round().max(480.0) as u32,
+                (ch as f32 / scale).round().max(270.0) as u32,
+            ))
+        }
+    }
+
+    /// Return `(logical_x, logical_y, phys_x, phys_y, logical_w, logical_h)` so mixed-DPI
+    /// multi-monitor setups match exact physical virtual-desktop work areas without primary-DPI drift.
+    pub fn query_window_geometry_with_physical(&self) -> Option<(i32, i32, i32, i32, u32, u32)> {
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        unsafe {
+            if IsIconic(ui).as_bool() {
+                return None;
+            }
+            let dpi = dpi_for_window(ui).max(96);
+            let scale = dpi as f32 / 96.0;
+
+            if !WORK_MAXIMIZED.load(Ordering::Acquire) && !IsZoomed(ui).as_bool() {
+                let mut cr = RECT::default();
+                GetClientRect(ui, &mut cr).ok()?;
+                let mut pt = POINT { x: 0, y: 0 };
+                let (px_l, px_t) = if ClientToScreen(ui, &mut pt).as_bool() {
+                    (pt.x, pt.y)
+                } else {
+                    let mut wr = RECT::default();
+                    GetWindowRect(ui, &mut wr).ok()?;
+                    (wr.left, wr.top)
+                };
+                let cw = (cr.right - cr.left).max(1);
+                let ch = (cr.bottom - cr.top).max(1);
+                let lw = (cw as f32 / scale).round().max(480.0) as u32;
+                let lh = (ch as f32 / scale).round().max(270.0) as u32;
+                return Some((
+                    (px_l as f32 / scale).round() as i32,
+                    (px_t as f32 / scale).round() as i32,
+                    px_l,
+                    px_t,
+                    lw,
+                    lh,
+                ));
+            }
+
+            let hmon = MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return None;
+            }
+            let frame_pad = ui_frame_pad(dpi);
+            let (raw_l, raw_t, raw_r, raw_b) = if WORK_MAXIMIZED.load(Ordering::Acquire) {
+                let sl = SAVED_MAX_L.load(Ordering::Relaxed);
+                let st = SAVED_MAX_T.load(Ordering::Relaxed);
+                let sr = SAVED_MAX_R.load(Ordering::Relaxed);
+                let sb = SAVED_MAX_B.load(Ordering::Relaxed);
+                if sr - sl > frame_pad * 2 + 200 && sb - st > frame_pad + 150 {
+                    (sl + frame_pad, st, sr - frame_pad, sb - frame_pad)
+                } else {
+                    return None;
+                }
+            } else {
+                let mut wp = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                GetWindowPlacement(ui, &mut wp).ok()?;
+                let nr = wp.rcNormalPosition;
+                if nr.right - nr.left > frame_pad * 2 + 200 && nr.bottom - nr.top > frame_pad + 150
+                {
+                    (
+                        nr.left + frame_pad,
+                        nr.top,
+                        nr.right - frame_pad,
+                        nr.bottom - frame_pad,
+                    )
+                } else {
+                    return None;
+                }
+            };
+
+            let min_w = (480.0 * scale).round() as i32;
+            let min_h = (270.0 * scale).round() as i32;
+            let raw_rect = RECT {
+                left: raw_l,
+                top: raw_t,
+                right: raw_r,
+                bottom: raw_b,
+            };
+            let (cl, ct, cw, ch) = clamp_rect_to_work(raw_rect, mi.rcWork, min_w, min_h);
+            Some((
+                (cl as f32 / scale).round() as i32,
+                (ct as f32 / scale).round() as i32,
+                cl,
+                ct,
                 (cw as f32 / scale).round().max(480.0) as u32,
                 (ch as f32 / scale).round().max(270.0) as u32,
             ))
@@ -1042,7 +1171,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
     if msg == WM_ENTERSIZEMOVE {
         LAST_MOVING_X.store(i32::MIN, Ordering::Relaxed);
         LAST_MOVING_Y.store(i32::MIN, Ordering::Relaxed);
-        if WORK_MAXIMIZED.swap(false, Ordering::AcqRel) {
+        if WORK_MAXIMIZED.swap(false, Ordering::AcqRel) && is_win11_or_later() {
             unsafe {
                 let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
                 let _ = DwmSetWindowAttribute(
@@ -1056,72 +1185,7 @@ unsafe extern "system" fn ui_master_subclass_proc(
     }
 
     if msg == WM_MOVING && lparam.0 != 0 && EDGE_SNAP_ENABLED.load(Ordering::Relaxed) {
-        let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
-        let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
-        let scale = (dpi_for_window(hwnd).max(96) as f32) / 96.0;
-        // In Mini Audio Mode, the OS window is a fixed `364x286` canvas clipped by `SetWindowRgn`, so snap
-        // against the TRUE visible capsule bounds rather than the invisible clipped dock slots!
-        // In normal window mode, measure Win11 invisible DWM resize/shadow frame insets instead.
-        let (inset_l, inset_t, inset_r, inset_b) = if AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
-            mini_visible_insets_px(
-                scale,
-                MINI_LYRICS_OPEN.load(Ordering::Relaxed),
-                MINI_PLAYLIST_OPEN.load(Ordering::Relaxed),
-            )
-        } else {
-            unsafe {
-                let mut wr = RECT::default();
-                let mut ext = RECT::default();
-                if GetWindowRect(hwnd, &mut wr).is_ok()
-                    && DwmGetWindowAttribute(
-                        hwnd,
-                        DWMWA_EXTENDED_FRAME_BOUNDS,
-                        (&mut ext as *mut RECT).cast(),
-                        size_of::<RECT>() as u32,
-                    )
-                    .is_ok()
-                {
-                    (
-                        (ext.left - wr.left).max(0),
-                        (ext.top - wr.top).max(0),
-                        (wr.right - ext.right).max(0),
-                        (wr.bottom - ext.bottom).max(0),
-                    )
-                } else {
-                    (0, 0, 0, 0)
-                }
-            }
-        };
-        let vis_l = rc.left + inset_l;
-        let vis_t = rc.top + inset_t;
-        let vis_r = rc.right - inset_r;
-        let vis_b = rc.bottom - inset_b;
-        let cx = (vis_l + vis_r) / 2;
-        let cy = (vis_t + vis_b) / 2;
-        let work = query_work_area_at(cx, cy);
-        let prev_x = LAST_MOVING_X.swap(vis_l, Ordering::Relaxed);
-        let prev_y = LAST_MOVING_Y.swap(vis_t, Ordering::Relaxed);
-        let dx = if prev_x == i32::MIN { 0 } else { vis_l - prev_x };
-        let dy = if prev_y == i32::MIN { 0 } else { vis_t - prev_y };
-        let has_adjacent_monitor = unsafe { GetSystemMetrics(SM_CMONITORS) > 1 };
-        let snapped = compute_magnetic_snap(
-            RectPx {
-                left: vis_l,
-                top: vis_t,
-                right: vis_r,
-                bottom: vis_b,
-            },
-            work,
-            scale,
-            dx,
-            dy,
-            has_adjacent_monitor,
-            alt_down,
-        );
-        rc.left = snapped.left - inset_l;
-        rc.top = snapped.top - inset_t;
-        rc.right = snapped.right + inset_r;
-        rc.bottom = snapped.bottom + inset_b;
+        apply_magnetic_snap_wm_moving(hwnd, lparam);
     }
 
     let orig_raw = ORIG_UI_WNDPROC.load(Ordering::SeqCst);
@@ -1187,6 +1251,130 @@ unsafe extern "system" fn ui_master_subclass_proc(
         _ => {}
     }
     res
+}
+
+/// Install a lightweight single-window Win32 subclass hook (for Windows 7 SP1 / OpenGL single-layer
+/// mode without `DualLayerHdrHost`) so Super Taskbar buttons (`WM_COMMAND` / `TaskbarButtonCreated`),
+/// magnetic edge snap (`WM_MOVING`), and embedded app icons work identically to D3D11 dual-layer mode.
+pub fn install_single_layer_hook(ui_hwnd_raw: isize, edge_snap: bool) {
+    if ui_hwnd_raw == 0 {
+        return;
+    }
+    EDGE_SNAP_ENABLED.store(edge_snap, Ordering::Relaxed);
+    let ui_hwnd = HWND(ui_hwnd_raw as *mut c_void);
+    apply_hwnd_app_icons(ui_hwnd);
+    unsafe {
+        let hook_ptr = single_layer_subclass_proc as *const () as usize as isize;
+        let prev = SetWindowLongPtrW(ui_hwnd, GWLP_WNDPROC, hook_ptr);
+        if prev != 0 && prev != hook_ptr {
+            ORIG_UI_WNDPROC.store(prev, Ordering::SeqCst);
+        }
+    }
+}
+
+unsafe extern "system" fn single_layer_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == taskbar_created_msg_id() && msg != 0 {
+        notify_taskbar_button_created();
+    }
+    if msg == WM_COMMAND && handle_taskbar_wm_command(wparam.0) {
+        return LRESULT(0);
+    }
+    if msg == WM_ENTERSIZEMOVE {
+        LAST_MOVING_X.store(i32::MIN, Ordering::Relaxed);
+        LAST_MOVING_Y.store(i32::MIN, Ordering::Relaxed);
+    }
+    if msg == WM_MOVING && lparam.0 != 0 && EDGE_SNAP_ENABLED.load(Ordering::Relaxed) {
+        apply_magnetic_snap_wm_moving(hwnd, lparam);
+    }
+
+    let orig_raw = ORIG_UI_WNDPROC.load(Ordering::SeqCst);
+    let res = if orig_raw != 0 {
+        let orig_fn: WNDPROC = unsafe { std::mem::transmute(orig_raw) };
+        unsafe { CallWindowProcW(orig_fn, hwnd, msg, wparam, lparam) }
+    } else {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    };
+
+    if msg == WM_DESTROY {
+        let orig = ORIG_UI_WNDPROC.swap(0, Ordering::SeqCst);
+        if orig != 0 {
+            unsafe {
+                let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig);
+            }
+        }
+    }
+    res
+}
+
+fn apply_magnetic_snap_wm_moving(hwnd: HWND, lparam: LPARAM) {
+    let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
+    let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
+    let scale = (dpi_for_window(hwnd).max(96) as f32) / 96.0;
+    let (inset_l, inset_t, inset_r, inset_b) = if AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
+        mini_visible_insets_px(
+            scale,
+            MINI_LYRICS_OPEN.load(Ordering::Relaxed),
+            MINI_PLAYLIST_OPEN.load(Ordering::Relaxed),
+        )
+    } else {
+        unsafe {
+            let mut wr = RECT::default();
+            let mut ext = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_ok()
+                && DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    (&mut ext as *mut RECT).cast(),
+                    size_of::<RECT>() as u32,
+                )
+                .is_ok()
+            {
+                (
+                    (ext.left - wr.left).max(0),
+                    (ext.top - wr.top).max(0),
+                    (wr.right - ext.right).max(0),
+                    (wr.bottom - ext.bottom).max(0),
+                )
+            } else {
+                (0, 0, 0, 0)
+            }
+        }
+    };
+    let vis_l = rc.left + inset_l;
+    let vis_t = rc.top + inset_t;
+    let vis_r = rc.right - inset_r;
+    let vis_b = rc.bottom - inset_b;
+    let cx = (vis_l + vis_r) / 2;
+    let cy = (vis_t + vis_b) / 2;
+    let work = query_work_area_at(cx, cy);
+    let prev_x = LAST_MOVING_X.swap(vis_l, Ordering::Relaxed);
+    let prev_y = LAST_MOVING_Y.swap(vis_t, Ordering::Relaxed);
+    let dx = if prev_x == i32::MIN { 0 } else { vis_l - prev_x };
+    let dy = if prev_y == i32::MIN { 0 } else { vis_t - prev_y };
+    let has_adjacent_monitor = unsafe { GetSystemMetrics(SM_CMONITORS) > 1 };
+    let snapped = compute_magnetic_snap(
+        RectPx {
+            left: vis_l,
+            top: vis_t,
+            right: vis_r,
+            bottom: vis_b,
+        },
+        work,
+        scale,
+        dx,
+        dy,
+        has_adjacent_monitor,
+        alt_down,
+    );
+    rc.left = snapped.left - inset_l;
+    rc.top = snapped.top - inset_t;
+    rc.right = snapped.right + inset_r;
+    rc.bottom = snapped.bottom + inset_b;
 }
 
 unsafe extern "system" fn video_underlay_wndproc(
@@ -1301,13 +1489,15 @@ fn handle_toggle_work_maximize(hwnd: HWND) {
 
         if WORK_MAXIMIZED.load(Ordering::Acquire) {
             WORK_MAXIMIZED.store(false, Ordering::Release);
-            let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-            );
+            if is_win11_or_later() {
+                let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                );
+            }
             let sl = SAVED_MAX_L.load(Ordering::Relaxed);
             let st = SAVED_MAX_T.load(Ordering::Relaxed);
             let sr = SAVED_MAX_R.load(Ordering::Relaxed);
@@ -1366,13 +1556,15 @@ fn handle_toggle_work_maximize(hwnd: HWND) {
             }
             if has_mi {
                 WORK_MAXIMIZED.store(true, Ordering::Release);
-                let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-                );
+                if is_win11_or_later() {
+                    let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                        size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                    );
+                }
                 // Compensate Win11 invisible DWM resize frame so visible edges sit 0px flush with rcWork.
                 let l = mi.rcWork.left - frame_pad;
                 let t = mi.rcWork.top;

@@ -143,6 +143,8 @@ pub struct GeneralSettings {
     pub remember_window_geometry: bool,
     pub saved_window_size: (u32, u32),
     pub saved_window_pos: Option<(i32, i32)>,
+    #[serde(default)]
+    pub saved_window_pos_px: Option<(i32, i32)>,
     pub saved_window_maximized: bool,
     pub pin_mode: PinMode,
     pub edge_snap: bool,
@@ -163,6 +165,7 @@ impl Default for GeneralSettings {
             remember_window_geometry: true,
             saved_window_size: (0, 0),
             saved_window_pos: None,
+            saved_window_pos_px: None,
             saved_window_maximized: false,
             pin_mode: PinMode::Off,
             edge_snap: true,

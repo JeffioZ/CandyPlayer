@@ -20,6 +20,87 @@ IMAGE_FILE_MACHINE_AMD64 = 0x8664
 IMAGE_SUBSYSTEM_WINDOWS_GUI = 2
 IMAGE_SUBSYSTEM_WINDOWS_CUI = 3
 
+# Stock Windows 7 SP1 x64 System32 DLL allowlist (lowercase).
+# Any static import outside this set (e.g. ucrtbase.dll, libwinpthread-1.dll, d3dcompiler_47.dll,
+# vulkan-1.dll, api-ms-win-*) will fail to load on a clean Windows 7 SP1 machine.
+WIN7_SP1_SYSTEM_DLLS = {
+    "advapi32.dll",
+    "avrt.dll",
+    "bcrypt.dll",
+    "cfgmgr32.dll",
+    "clbcatq.dll",
+    "comctl32.dll",
+    "comdlg32.dll",
+    "crypt32.dll",
+    "cryptbase.dll",
+    "cryptsp.dll",
+    "d2d1.dll",
+    "d3d11.dll",
+    "d3d9.dll",
+    "dbghelp.dll",
+    "dnsapi.dll",
+    "dsound.dll",
+    "dwmapi.dll",
+    "dwrite.dll",
+    "dxgi.dll",
+    "dxva2.dll",
+    "gdi32.dll",
+    "gdiplus.dll",
+    "glu32.dll",
+    "hid.dll",
+    "imagehlp.dll",
+    "imm32.dll",
+    "iphlpapi.dll",
+    "kernel32.dll",
+    "kernelbase.dll",
+    "ksuser.dll",
+    "mfplat.dll",
+    "mmdevapi.dll",
+    "mpr.dll",
+    "msacm32.dll",
+    "msimg32.dll",
+    "msvcrt.dll",
+    "mswsock.dll",
+    "ncrypt.dll",
+    "netapi32.dll",
+    "normaliz.dll",
+    "ntdll.dll",
+    "ole32.dll",
+    "oleacc.dll",
+    "oleaut32.dll",
+    "opengl32.dll",
+    "powrprof.dll",
+    "propsys.dll",
+    "psapi.dll",
+    "quartz.dll",
+    "rpcrt4.dll",
+    "secur32.dll",
+    "setupapi.dll",
+    "shell32.dll",
+    "shlwapi.dll",
+    "sspicli.dll",
+    "uiautomationcore.dll",
+    "urlmon.dll",
+    "user32.dll",
+    "userenv.dll",
+    "usp10.dll",
+    "uxtheme.dll",
+    "version.dll",
+    "windowscodecs.dll",
+    "winhttp.dll",
+    "wininet.dll",
+    "winmm.dll",
+    "winspool.drv",
+    "wldap32.dll",
+    "ws2_32.dll",
+    "wtsapi32.dll",
+}
+
+ALLOWED_DELAYLOAD_DLLS = {
+    # Redirected transparently to System32\ole32.dll on Win7 SP1 via combase_compat.rs
+    "combase.dll",
+}
+
 FORBIDDEN_DLL_PREFIXES = (
     "api-ms-win-crt-",
     "api-ms-win-core-synch-l1-2-",
@@ -43,6 +124,9 @@ FORBIDDEN_DLLS = {
     "icuuc.dll",
     "icuin.dll",
     "windows.ui.dll",
+    "d3dcompiler_47.dll",
+    "vulkan-1.dll",
+    "libwinpthread-1.dll",
 }
 
 FORBIDDEN_FUNCTIONS = {
@@ -58,6 +142,7 @@ FORBIDDEN_FUNCTIONS = {
     "GetSystemMetricsForDpi",
     "AdjustWindowRectExForDpi",
     "EnableNonClientDpiScaling",
+    "SetProcessDpiAwareness",
     "SetProcessDpiAwarenessContext",
     "GetThreadDpiAwarenessContext",
     "AreDpiAwarenessContextsEqual",
@@ -69,6 +154,15 @@ FORBIDDEN_FUNCTIONS = {
     "CreateFile2",
     "GetCurrentThreadStackLimits",
     "PathCchCanonicalizeEx",
+    "CreateDXGIFactory2",
+    "SetDefaultDllDirectories",
+    "AddDllDirectory",
+    "RemoveDllDirectory",
+    "BCryptHash",
+    "D3D11On12CreateDevice",
+    "RoInitialize",
+    "CoIncrementMTAUsage",
+    "GetCurrentProcessToken",
 }
 
 
@@ -96,13 +190,17 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
         return 2
 
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[pe_off : pe_off + 4] != b"PE\x00\x00":
-        print(f"ERROR: {path} missing PE signature", file=sys.stderr)
+    if pe_off + 24 > len(data) or data[pe_off : pe_off + 4] != b"PE\x00\x00":
+        print(f"ERROR: {path} missing or out-of-bounds PE signature", file=sys.stderr)
         return 2
 
     coff_off = pe_off + 4
     machine, num_sections, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, coff_off)
     opt_off = coff_off + 20
+    if opt_off + 112 > len(data) or opt_off + opt_size + num_sections * 40 > len(data):
+        print(f"ERROR: {path} truncated optional header or section table", file=sys.stderr)
+        return 2
+
     magic = struct.unpack_from("<H", data, opt_off)[0]
     if magic != 0x20B:
         print(f"ERROR: {path} is not PE32+ (magic=0x{magic:x})", file=sys.stderr)
@@ -113,12 +211,15 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
     subsystem = struct.unpack_from("<H", data, opt_off + 68)[0]
     num_rvas = struct.unpack_from("<I", data, opt_off + 108)[0]
     dd_off = opt_off + 112
-    import_rva, import_size = (
-        struct.unpack_from("<II", data, dd_off + 8) if num_rvas >= 2 else (0, 0)
-    )
-    rsrc_rva, rsrc_size = (
-        struct.unpack_from("<II", data, dd_off + 16) if num_rvas >= 3 else (0, 0)
-    )
+
+    def data_dir(idx: int) -> tuple[int, int]:
+        if num_rvas > idx and dd_off + (idx + 1) * 8 <= len(data):
+            return struct.unpack_from("<II", data, dd_off + idx * 8)
+        return (0, 0)
+
+    import_rva, import_size = data_dir(1)
+    rsrc_rva, rsrc_size = data_dir(2)
+    delay_rva, delay_size = data_dir(13)
 
     sec_off = opt_off + opt_size
     sections: list[tuple[int, int, int, int]] = []
@@ -141,10 +242,13 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
                 if not (name_or_id & 0x80000000):
                     rsrc_types.add(name_or_id)
 
+    violations: list[str] = []
     imports: dict[str, list[str]] = {}
     if import_rva and import_size:
         desc_off = rva_to_offset(import_rva, sections)
-        if desc_off is not None:
+        if desc_off is None:
+            violations.append(f"Unmappable non-zero Import Directory RVA 0x{import_rva:X}")
+        else:
             while desc_off + 20 <= len(data):
                 orig_first_thunk, _, _, name_rva, first_thunk = struct.unpack_from(
                     "<IIIII", data, desc_off
@@ -171,6 +275,22 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
                 imports.setdefault(dll_name.lower(), []).extend(funcs)
                 desc_off += 20
 
+    delay_dlls: list[str] = []
+    if delay_rva and delay_size:
+        d_off = rva_to_offset(delay_rva, sections)
+        if d_off is None:
+            violations.append(f"Unmappable non-zero Delay-Load Directory RVA 0x{delay_rva:X}")
+        else:
+            while d_off + 32 <= len(data):
+                gr_attrs, rva_dll_name, _, _, _, _, _, _ = struct.unpack_from("<IIIIIIII", data, d_off)
+                if gr_attrs == 0 and rva_dll_name == 0:
+                    break
+                if rva_dll_name:
+                    name_off = rva_to_offset(rva_dll_name, sections)
+                    if name_off is not None:
+                        delay_dlls.append(read_cstr(data, name_off).lower())
+                d_off += 32
+
     print(f"=== PE Win7 Compatibility Audit: {path.name} ===")
     print(f"  Machine       : 0x{machine:04X} ({'AMD64' if machine == IMAGE_FILE_MACHINE_AMD64 else 'OTHER'})")
     print(f"  OS Version    : {maj_os}.{min_os:02d}")
@@ -179,8 +299,9 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
     print(f"  Imported DLLs : {len(imports)}")
     for dll in sorted(imports, key=str.lower):
         print(f"    - {dll} ({len(imports[dll])} symbols)")
+    if delay_dlls:
+        print(f"  Delay-Load    : {sorted(set(delay_dlls))}")
 
-    violations: list[str] = []
     if machine != IMAGE_FILE_MACHINE_AMD64:
         violations.append(f"Expected AMD64 (0x8664), got 0x{machine:04X}")
     if expect_gui and subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI:
@@ -196,9 +317,15 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
         low = dll.lower()
         if low in FORBIDDEN_DLLS or any(low.startswith(p) for p in FORBIDDEN_DLL_PREFIXES):
             violations.append(f"Forbidden non-Win7 DLL import: {dll}")
+        elif low not in WIN7_SP1_SYSTEM_DLLS:
+            violations.append(f"Unlisted non-stock Win7 SP1 DLL import: {dll}")
         for fn in funcs:
             if fn in FORBIDDEN_FUNCTIONS:
                 violations.append(f"Forbidden Win8+/Win10+ symbol import: {dll}!{fn}")
+
+    for ddll in sorted(set(delay_dlls)):
+        if ddll not in WIN7_SP1_SYSTEM_DLLS and ddll not in ALLOWED_DELAYLOAD_DLLS:
+            violations.append(f"Unexpected non-Win7 delay-load DLL: {ddll}")
 
     if violations:
         print("\nWin7 Compatibility Violations:")
@@ -206,7 +333,7 @@ def audit_pe(path: Path, expect_gui: bool, strict: bool) -> int:
             print(f"  [!] {v}")
         return 1 if strict else 0
 
-    print("\nPASS: Binary meets Windows 7 SP1 x64 PE subsystem, resources, and static import table rules.")
+    print("\nPASS: Binary meets Windows 7 SP1 x64 PE subsystem, resources, and static/delay import rules.")
     return 0
 
 

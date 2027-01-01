@@ -29,11 +29,13 @@ use candy_platform::windows::taskbar::{
     TaskbarCommand, drain_taskbar_commands, update_taskbar_state,
 };
 #[cfg(target_family = "windows")]
-use candy_platform::windows::video_host::{DualLayerHdrHost, apply_dark_rounded_chrome};
+use candy_platform::windows::video_host::{
+    DualLayerHdrHost, apply_dark_rounded_chrome, install_single_layer_hook,
+};
 use egui::{ViewportCommand, ViewportId, ViewportInfo};
 #[cfg(target_family = "windows")]
 use raw_window_handle::HasWindowHandle;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -72,8 +74,9 @@ pub fn run_shell(initial_files: Vec<PathBuf>) -> Result<()> {
 /// Field declaration order is **load-bearing** for safe teardown on Windows:
 /// 1. `app` drops first (shuts down `libmpv` while `video_hwnd` / OpenGL context are still valid).
 /// 2. `renderer` drops second (releases D3D11/DComp swapchain or OpenGL context while `window` is alive).
-/// 3. `hdr_host` drops third (unsubclasses `ui_hwnd` & destroys `video_hwnd` before `window`).
-/// 4. `egui_state` & `egui_ctx` drop fourth.
+/// 3. `hdr_host` is a `Copy` handle; its subclass & `video_hwnd` are torn down cleanly in `WM_DESTROY`
+///    when `window` drops LAST.
+/// 4. `egui_state` & `egui_ctx` drop next.
 /// 5. `window` drops LAST.
 struct ActiveRuntime {
     app: CandyWin7App,
@@ -117,11 +120,11 @@ impl CandyShellRunner {
         let _ = std::fs::create_dir_all(&data_dir);
         let settings = Settings::load_or_default(&data_dir.join("settings.toml"));
 
-        let geom = compute_safe_initial_geometry(&settings);
+        let geom = compute_safe_initial_geometry(&settings, event_loop);
         let mut base_attrs = WindowAttributes::default()
             .with_title("CandyPlayer")
             .with_decorations(false)
-            .with_min_inner_size(LogicalSize::new(364.0, 88.0))
+            .with_min_inner_size(LogicalSize::new(364.0, 58.0))
             .with_visible(false);
         #[cfg(target_family = "windows")]
         {
@@ -175,20 +178,25 @@ impl CandyShellRunner {
                     let sz = win.inner_size();
                     match D3d11DcompRenderer::new(hwnd_raw, sz.width.max(1), sz.height.max(1)) {
                         Ok(d3d) => {
-                            apply_dark_rounded_chrome(hwnd_raw, false);
                             // `winit` borderless window (`with_decorations(false)`) has NO hidden
                             // Win32 NC resize frame, so pass `has_nc_resize_frame = false`.
+                            // `bind_overlay_ex` also applies dark rounded chrome & embedded icons.
                             match DualLayerHdrHost::bind_overlay_ex(
                                 hwnd_raw,
                                 settings.general.edge_snap,
                                 false,
                             ) {
-                                Ok(host) => hdr_host = Some(host),
+                                Ok(host) => {
+                                    hdr_host = Some(host);
+                                    window_and_renderer = Some((win, Box::new(d3d)));
+                                }
                                 Err(err) => {
-                                    tracing::warn!("DualLayerHdrHost bind failed: {err:#}");
+                                    tracing::warn!(
+                                        "DualLayerHdrHost bind failed ({err:#}); falling back to OpenGL"
+                                    );
+                                    clear_d3d11_probe(&data_dir);
                                 }
                             }
-                            window_and_renderer = Some((win, Box::new(d3d)));
                         }
                         Err(err) => {
                             tracing::warn!(
@@ -215,6 +223,7 @@ impl CandyShellRunner {
                 {
                     let hwnd_raw = extract_hwnd(&win);
                     apply_dark_rounded_chrome(hwnd_raw, false);
+                    install_single_layer_hook(hwnd_raw, settings.general.edge_snap);
                 }
                 (win, Box::new(gl))
             }
@@ -281,14 +290,20 @@ impl CandyShellRunner {
                         });
                         // SAFETY: OpenGL context is current immediately after `OpenGlGlowRenderer::create_with_window`.
                         match unsafe { mpv.attach_opengl_render_context(loader, wake_cb) } {
-                            Ok(()) => mpv_opengl = Some(Arc::clone(&mpv)),
+                            Ok(()) => {
+                                mpv_opengl = Some(Arc::clone(&mpv));
+                                mpv
+                            }
                             Err(err) => {
                                 mpv_init_error =
                                     Some(format!("libmpv OpenGL 渲染上下文挂载失败: {err:#}"));
+                                Arc::new(MockPlaybackEngine::new())
                             }
                         }
+                    } else {
+                        mpv_init_error = Some("OpenGL ProcAddress 加载器不可用".into());
+                        Arc::new(MockPlaybackEngine::new())
                     }
-                    mpv
                 }
                 Err(err) => {
                     mpv_init_error = Some(format!("{err:#}"));
@@ -347,6 +362,13 @@ impl CandyShellRunner {
     fn save_geometry_and_exit(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(rt) = &mut self.runtime {
             persist_window_geometry(rt);
+            // Hide video underlay & UI window BEFORE tearing down libmpv / D3D11 so the user
+            // never sees a raw black/uncomposited frame flash during shutdown.
+            #[cfg(target_family = "windows")]
+            if let Some(host) = &rt.hdr_host {
+                host.set_video_layer_active(false);
+            }
+            rt.window.set_visible(false);
             rt.app.on_exit();
             rt.renderer.destroy();
         }
@@ -371,7 +393,7 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
             UserEvent::RequestRepaint(at) => {
                 if let Some(rt) = &mut self.runtime {
                     let now = Instant::now();
-                    if at <= now {
+                    if at <= now && !rt.window.is_minimized().unwrap_or(false) {
                         rt.next_repaint_at = None;
                         rt.window.request_redraw();
                     } else {
@@ -403,15 +425,15 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     rt.renderer.resize(size.width, size.height);
-                    #[cfg(target_family = "windows")]
-                    let is_max = rt
-                        .hdr_host
-                        .as_ref()
-                        .map_or_else(|| rt.window.is_maximized(), DualLayerHdrHost::is_maximized);
-                    #[cfg(not(target_family = "windows"))]
-                    let is_max = rt.window.is_maximized();
-                    rt.app.sync_window_maximized(is_max);
+                    sync_maximized_state(rt);
+                } else {
+                    // Window just minimized — schedule background tick timer so audio playback,
+                    // EOF advance, sleep timer, and taskbar controls keep running while iconic.
+                    rt.next_repaint_at = Some(Instant::now() + Duration::from_millis(200));
                 }
+            }
+            WindowEvent::Moved(_) => {
+                sync_maximized_state(rt);
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 let sz = rt.window.inner_size();
@@ -439,23 +461,56 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
         let Some(rt) = &mut self.runtime else {
             return;
         };
+        let inner = rt.window.inner_size();
+        let is_iconic = rt.window.is_minimized().unwrap_or(false) || inner.width == 0 || inner.height == 0;
         if let Some(at) = rt.next_repaint_at {
             let now = Instant::now();
             if now >= at {
-                rt.next_repaint_at = None;
-                rt.window.request_redraw();
+                if is_iconic {
+                    // Windows suppresses `WM_PAINT` / `RedrawRequested` on iconic windows; pump
+                    // background audio, EOF auto-next, sleep timers, and Super Taskbar commands directly.
+                    #[cfg(target_family = "windows")]
+                    drain_and_apply_taskbar_commands(rt);
+                    rt.app.tick_while_minimized(&rt.egui_ctx);
+                    #[cfg(target_family = "windows")]
+                    sync_taskbar_throttled(rt);
+                    if rt.app.close_requested() {
+                        self.save_geometry_and_exit(event_loop);
+                        return;
+                    }
+                    let next = Instant::now() + Duration::from_millis(200);
+                    rt.next_repaint_at = Some(next);
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+                } else {
+                    rt.next_repaint_at = None;
+                    rt.window.request_redraw();
+                }
             } else {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(at));
             }
+        } else if is_iconic {
+            let next = Instant::now() + Duration::from_millis(200);
+            rt.next_repaint_at = Some(next);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
 }
 
-fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
-    // Always process Super Taskbar thumbnail toolbar clicks even while minimized.
+fn sync_maximized_state(rt: &mut ActiveRuntime) {
     #[cfg(target_family = "windows")]
+    let is_max = rt
+        .hdr_host
+        .as_ref()
+        .map_or_else(|| rt.window.is_maximized(), DualLayerHdrHost::is_maximized);
+    #[cfg(not(target_family = "windows"))]
+    let is_max = rt.window.is_maximized();
+    rt.app.sync_window_maximized(is_max);
+}
+
+#[cfg(target_family = "windows")]
+fn drain_and_apply_taskbar_commands(rt: &mut ActiveRuntime) {
     for cmd in drain_taskbar_commands() {
         match cmd {
             TaskbarCommand::Prev => rt.app.taskbar_prev(&rt.egui_ctx),
@@ -463,6 +518,12 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
             TaskbarCommand::Next => rt.app.taskbar_next(&rt.egui_ctx),
         }
     }
+}
+
+fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
+    // Always process Super Taskbar thumbnail toolbar clicks even while minimized.
+    #[cfg(target_family = "windows")]
+    drain_and_apply_taskbar_commands(rt);
 
     // Skip GPU rendering while minimized / zero-sized to avoid spinning DXGI Present.
     let inner = rt.window.inner_size();
@@ -473,6 +534,8 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
         rt.next_repaint_at = Some(Instant::now() + Duration::from_millis(200));
         return;
     }
+
+    sync_maximized_state(rt);
 
     #[cfg(target_family = "windows")]
     if let Some(host) = &rt.hdr_host {
@@ -502,7 +565,13 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
                     if let Some(host) = &rt.hdr_host
                         && host.is_maximized() != *want_max
                     {
-                        host.toggle_maximize();
+                        if !*want_max && rt.app.is_mini_mode() {
+                            // Clear soft work-area maximize synchronously so no delayed outer-rect
+                            // restore overwrites the `364×58` Mini Mode inner size!
+                            host.clear_maximized_for_mini();
+                        } else {
+                            host.toggle_maximize();
+                        }
                     }
                 }
                 #[cfg(target_family = "windows")]
@@ -583,10 +652,14 @@ fn persist_window_geometry(rt: &mut ActiveRuntime) {
     #[cfg(target_family = "windows")]
     if let Some(host) = &rt.hdr_host {
         let maximized = host.is_maximized();
-        if let Some((x, y, w, h)) = host.query_window_geometry() {
-            rt.app.update_saved_geometry(Some((x, y)), (w, h), maximized);
-            return;
+        if let Some((lx, ly, px, py, w, h)) = host.query_window_geometry_with_physical() {
+            rt.app
+                .update_saved_geometry(Some((lx, ly)), Some((px, py)), (w, h), maximized);
+        } else if maximized {
+            // Never fall through to `winit.is_maximized()` (which is false under soft work-area maximize).
+            rt.app.update_saved_maximized(true);
         }
+        return;
     }
 
     let sz = rt.window.inner_size();
@@ -597,14 +670,19 @@ fn persist_window_geometry(rt: &mut ActiveRuntime) {
     let maximized = rt.window.is_maximized();
     let lw = (f64::from(sz.width) / scale).round().max(480.0) as u32;
     let lh = (f64::from(sz.height) / scale).round().max(270.0) as u32;
-    let pos = rt.window.outer_position().ok().map(|p: PhysicalPosition<i32>| {
+    let outer_px = rt
+        .window
+        .outer_position()
+        .ok()
+        .map(|p: PhysicalPosition<i32>| (p.x, p.y));
+    let pos = outer_px.map(|(px, py)| {
         (
-            (f64::from(p.x) / scale).round() as i32,
-            (f64::from(p.y) / scale).round() as i32,
+            (f64::from(px) / scale).round() as i32,
+            (f64::from(py) / scale).round() as i32,
         )
     });
     if !maximized {
-        rt.app.update_saved_geometry(pos, (lw, lh), false);
+        rt.app.update_saved_geometry(pos, outer_px, (lw, lh), false);
     } else {
         rt.app.update_saved_maximized(true);
     }
@@ -613,7 +691,10 @@ fn persist_window_geometry(rt: &mut ActiveRuntime) {
 /// Compute safe startup geometry clamped strictly inside a currently connected monitor's work area
 /// so unplugging an external screen never leaves the player off-screen, and mixed-DPI monitors
 /// receive exact physical placement instead of primary-DPI scaling.
-fn compute_safe_initial_geometry(settings: &Settings) -> InitialGeometry {
+fn compute_safe_initial_geometry(
+    settings: &Settings,
+    #[cfg_attr(target_family = "windows", allow(unused_variables))] event_loop: &ActiveEventLoop,
+) -> InitialGeometry {
     let default_w = 1120u32;
     let default_h = 680u32;
     if !settings.general.remember_window_geometry {
@@ -630,34 +711,53 @@ fn compute_safe_initial_geometry(settings: &Settings) -> InitialGeometry {
         };
     }
     let (sw, sh) = settings.general.saved_window_size;
-    #[cfg_attr(not(target_family = "windows"), allow(unused_mut))]
     let mut w = if sw >= 480 { sw } else { default_w };
-    #[cfg_attr(not(target_family = "windows"), allow(unused_mut))]
     let mut h = if sh >= 270 { sh } else { default_h };
     let max_flag = settings.general.saved_window_maximized;
 
     #[cfg(target_family = "windows")]
     {
         let monitors = enumerate_win32_monitors();
-        if let Some(pos) = settings.general.saved_window_pos
-            && !monitors.is_empty()
+        if !monitors.is_empty()
+            && (settings.general.saved_window_pos_px.is_some()
+                || settings.general.saved_window_pos.is_some())
         {
-            // Match monitor whose work area contains the saved window center (using that monitor's DPI),
-            // falling back to the primary monitor when the external display was unplugged.
-            let target = monitors
-                .iter()
-                .find(|m| {
-                    let s = m.scale_factor.max(0.5);
-                    let wl = (m.work_area.left as f32 / s).round() as i32;
-                    let wt = (m.work_area.top as f32 / s).round() as i32;
-                    let wr = (m.work_area.right as f32 / s).round() as i32;
-                    let wb = (m.work_area.bottom as f32 / s).round() as i32;
-                    let cx = pos.0 + (w as i32) / 2;
-                    let cy = pos.1 + (h as i32) / 2;
-                    cx >= wl && cx < wr && cy >= wt && cy < wb
-                })
-                .or_else(|| monitors.iter().find(|m| m.is_primary))
-                .or_else(|| monitors.first());
+            // Prefer exact physical virtual-desktop coordinates (`saved_window_pos_px`) so
+            // mixed-DPI multi-monitor layouts never suffer logical-space overlap ambiguity.
+            let target = if let Some((px, py)) = settings.general.saved_window_pos_px {
+                monitors
+                    .iter()
+                    .find(|m| {
+                        let s = m.scale_factor.max(0.5);
+                        let est_pw = ((w as f32) * s).round() as i32;
+                        let est_ph = ((h as f32) * s).round() as i32;
+                        let cx = px + est_pw / 2;
+                        let cy = py + est_ph / 2;
+                        cx >= m.work_area.left
+                            && cx < m.work_area.right
+                            && cy >= m.work_area.top
+                            && cy < m.work_area.bottom
+                    })
+                    .or_else(|| monitors.iter().find(|m| m.is_primary))
+                    .or_else(|| monitors.first())
+            } else if let Some(pos) = settings.general.saved_window_pos {
+                monitors
+                    .iter()
+                    .find(|m| {
+                        let s = m.scale_factor.max(0.5);
+                        let wl = (m.work_area.left as f32 / s).round() as i32;
+                        let wt = (m.work_area.top as f32 / s).round() as i32;
+                        let wr = (m.work_area.right as f32 / s).round() as i32;
+                        let wb = (m.work_area.bottom as f32 / s).round() as i32;
+                        let cx = pos.0 + (w as i32) / 2;
+                        let cy = pos.1 + (h as i32) / 2;
+                        cx >= wl && cx < wr && cy >= wt && cy < wb
+                    })
+                    .or_else(|| monitors.iter().find(|m| m.is_primary))
+                    .or_else(|| monitors.first())
+            } else {
+                None
+            };
 
             if let Some(mon) = target {
                 let s = mon.scale_factor.max(0.5);
@@ -667,8 +767,12 @@ fn compute_safe_initial_geometry(settings: &Settings) -> InitialGeometry {
                 let ph = ((h as f32) * s).round().clamp(270.0, work_h_px as f32) as u32;
                 w = (pw as f32 / s).round().max(480.0) as u32;
                 h = (ph as f32 / s).round().max(270.0) as u32;
-                let raw_px = (pos.0 as f32 * s).round() as i32;
-                let raw_py = (pos.1 as f32 * s).round() as i32;
+                let (raw_px, raw_py) = if let Some((px, py)) = settings.general.saved_window_pos_px {
+                    (px, py)
+                } else {
+                    let pos = settings.general.saved_window_pos.unwrap_or((0, 0));
+                    ((pos.0 as f32 * s).round() as i32, (pos.1 as f32 * s).round() as i32)
+                };
                 let max_x = mon.work_area.left + (work_w_px - pw as i32).max(0);
                 let max_y = mon.work_area.top + (work_h_px - ph as i32).max(0);
                 let clamped_x = raw_px.clamp(mon.work_area.left, max_x);
@@ -692,11 +796,51 @@ fn compute_safe_initial_geometry(settings: &Settings) -> InitialGeometry {
     }
 
     #[cfg(not(target_family = "windows"))]
-    InitialGeometry {
-        logical_w: w,
-        logical_h: h,
-        logical_pos: settings.general.saved_window_pos,
-        start_maximized: max_flag,
+    {
+        let monitors: Vec<_> = event_loop.available_monitors().collect();
+        let clamped_pos = if let Some((lx, ly)) = settings.general.saved_window_pos
+            && !monitors.is_empty()
+        {
+            let target = monitors
+                .iter()
+                .find(|m| {
+                    let s = m.scale_factor().max(0.5);
+                    let pos = m.position();
+                    let sz = m.size();
+                    let ml = (f64::from(pos.x) / s).round() as i32;
+                    let mt = (f64::from(pos.y) / s).round() as i32;
+                    let mw = (f64::from(sz.width) / s).round() as i32;
+                    let mh = (f64::from(sz.height) / s).round() as i32;
+                    let cx = lx + (w as i32) / 2;
+                    let cy = ly + (h as i32) / 2;
+                    cx >= ml && cx < ml + mw && cy >= mt && cy < mt + mh
+                })
+                .or_else(|| event_loop.primary_monitor().as_ref().and_then(|pm| monitors.iter().find(|m| m.name() == pm.name())))
+                .or_else(|| monitors.first());
+            target.map(|m| {
+                let s = m.scale_factor().max(0.5);
+                let pos = m.position();
+                let sz = m.size();
+                let ml = (f64::from(pos.x) / s).round() as i32;
+                let mt = (f64::from(pos.y) / s).round() as i32;
+                let mw = ((f64::from(sz.width) / s).round() as i32).max(480);
+                let mh = ((f64::from(sz.height) / s).round() as i32).max(270);
+                w = w.min(mw as u32).max(480);
+                h = h.min(mh as u32).max(270);
+                (
+                    lx.clamp(ml, ml + (mw - w as i32).max(0)),
+                    ly.clamp(mt, mt + (mh - h as i32).max(0)),
+                )
+            })
+        } else {
+            settings.general.saved_window_pos
+        };
+        InitialGeometry {
+            logical_w: w,
+            logical_h: h,
+            logical_pos: clamped_pos,
+            start_maximized: max_flag,
+        }
     }
 }
 
@@ -708,6 +852,3 @@ fn extract_hwnd(window: &Window) -> isize {
         _ => 0,
     }
 }
-
-#[allow(dead_code)]
-fn _ensure_path_ref(_p: &Path) {}

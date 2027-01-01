@@ -176,18 +176,22 @@ jobs:
           cp "${DLL_PATH}" "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
           mpv-winbuild/build64/install/bin/x86_64-w64-mingw32-strip --strip-unneeded "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll" || true
           ls -lh "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
+          SUFFIX=""
+          if [[ "${{ inputs.win7_compat }}" == "true" ]]; then
+            SUFFIX="win7-"
+          fi
           7z a -t7z -mx=9 -m0=BCJ2 -m1=LZMA2:d64m -m2=LZMA2:d19 -m3=LZMA2:d19 -mb0:1 -mb0s1:2 -mb0s2:3 \
-            "dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z" \
+            "dist/CandyPlayer-libmpv-windows-${SUFFIX}${{ matrix.gcc_arch }}.7z" \
             "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
-          ls -lh "dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z"
+          ls -lh "dist/CandyPlayer-libmpv-windows-${SUFFIX}${{ matrix.gcc_arch }}.7z"
 
       - name: Upload Windows raw build for smoke test
         uses: actions/upload-artifact@v4
         with:
-          name: libmpv-windows-${{ matrix.gcc_arch }}
+          name: libmpv-windows-${{ inputs.win7_compat == true && 'win7-' || '' }}${{ matrix.gcc_arch }}
           path: |
             dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll
-            dist/CandyPlayer-libmpv-windows-${{ matrix.gcc_arch }}.7z
+            dist/CandyPlayer-libmpv-windows-*${{ matrix.gcc_arch }}.7z
 
   smoke-test-windows:
     needs: [plan, build-windows]
@@ -203,7 +207,7 @@ jobs:
       - name: Download Windows libmpv artifact
         uses: actions/download-artifact@v4
         with:
-          name: libmpv-windows-${{ matrix.gcc_arch }}
+          name: libmpv-windows-${{ inputs.win7_compat == true && 'win7-' || '' }}${{ matrix.gcc_arch }}
           path: dist/test-win
 
       - name: Run Windows libmpv Smoke Test & Win7 PE Audit

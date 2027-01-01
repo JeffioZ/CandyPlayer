@@ -351,15 +351,27 @@ def patch_shaderc_cmake(path: Path, dry_run: bool) -> None:
 def patch_win7_toolchain(repo_dir: Path, dry_run: bool) -> None:
     """Switch MinGW-w64 cross toolchain from UCRT/Win10 to Win7 SP1 msvcrt + _WIN32_WINNT=0x0601."""
     patched_files: list[str] = []
-    for cmake_file in sorted(repo_dir.rglob("*.cmake")):
-        original = cmake_file.read_text(encoding="utf-8")
+    candidate_paths: set[Path] = set(repo_dir.rglob("*.cmake"))
+    root_cmake = repo_dir / "CMakeLists.txt"
+    if root_cmake.exists():
+        candidate_paths.add(root_cmake)
+    for sub in ("toolchain", "cmake"):
+        sub_dir = repo_dir / sub
+        if sub_dir.is_dir():
+            for ext in ("*.txt", "*.in", "*.meson"):
+                candidate_paths.update(sub_dir.rglob(ext))
+
+    msvcrt_hits = 0
+    for target_file in sorted(candidate_paths):
+        original = target_file.read_text(encoding="utf-8")
         text = original
-        # Force stock Windows 7 msvcrt.dll instead of ucrtbase.dll / api-ms-win-crt-*
-        text = re.sub(
-            r"--with-default-msvcrt=ucrt\b",
+        # Force stock Windows 7 msvcrt.dll instead of ucrt / ucrtbase / api-ms-win-crt-*
+        text, n_crt = re.subn(
+            r"--with-default-msvcrt=ucrt(?:base)?\b",
             "--with-default-msvcrt=msvcrt",
             text,
         )
+        msvcrt_hits += n_crt
         # Force Win7 SP1 default API surface (0x0601) in mingw-w64 headers
         text = re.sub(
             r"--with-default-win32-winnt=0x[0-9A-Fa-f]+",
@@ -377,23 +389,19 @@ def patch_win7_toolchain(repo_dir: Path, dry_run: bool) -> None:
             text,
         )
         if text != original:
-            patched_files.append(str(cmake_file.relative_to(repo_dir)))
+            patched_files.append(str(target_file.relative_to(repo_dir)))
             if not dry_run:
-                cmake_file.write_text(text, encoding="utf-8")
+                target_file.write_text(text, encoding="utf-8")
 
-    # Also patch root CMakeLists.txt if it pins default _WIN32_WINNT or UCRT
-    root_cmake = repo_dir / "CMakeLists.txt"
-    if root_cmake.exists():
-        original = root_cmake.read_text(encoding="utf-8")
-        text = re.sub(r"-D_WIN32_WINNT=0x[0-9A-Fa-f]+", "-D_WIN32_WINNT=0x0601", original)
-        text = re.sub(r"-DWINVER=0x[0-9A-Fa-f]+", "-DWINVER=0x0601", text)
-        text = re.sub(r"--with-default-msvcrt=ucrt\b", "--with-default-msvcrt=msvcrt", text)
-        if text != original:
-            patched_files.append("CMakeLists.txt")
-            if not dry_run:
-                root_cmake.write_text(text, encoding="utf-8")
+    if not patched_files or msvcrt_hits == 0:
+        raise RuntimeError(
+            "patch_win7_toolchain matched 0 UCRT/Win7 occurrences; upstream mpv-winbuild layout changed!"
+        )
 
-    print(f"[win7-compat] patched msvcrt + 0x0601 in {len(patched_files)} file(s): {patched_files}")
+    print(
+        f"[win7-compat] patched msvcrt ({msvcrt_hits} hit(s)) + 0x0601 in "
+        f"{len(patched_files)} file(s): {patched_files}"
+    )
 
 
 def main() -> int:

@@ -10,15 +10,19 @@ fn main() {
     #[cfg(target_family = "windows")]
     {
         // Configure Windows 7-compatible PE subsystem (/SUBSYSTEM:WINDOWS,6.0 + /ENTRY:mainCRTStartup)
-        // and link YY-Thunks (Win7 API polyfills) + VC-LTL5 (system msvcrt.dll CRT redirection).
-        oldwin::overwrite_subsystem(oldwin::Subsystem::Windows);
+        // in release builds only (keep console subsystem for debug/test runs), and link YY-Thunks
+        // (Win7 API polyfills) + VC-LTL5 (system msvcrt.dll CRT redirection).
+        let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
+        if is_release {
+            oldwin::overwrite_subsystem(oldwin::Subsystem::Windows);
+        }
         oldwin::inject();
 
         // Delay-load combase.dll so combase_compat.rs transparently redirects it to ole32.dll on Win7 SP1.
         println!("cargo:rustc-link-lib=delayimp");
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:combase.dll");
 
-        if std::env::var("PROFILE").as_deref() == Ok("release") {
+        if is_release {
             println!("cargo:rustc-link-arg-bins=/OPT:REF");
             println!("cargo:rustc-link-arg-bins=/OPT:ICF");
         }
@@ -36,10 +40,12 @@ mod windows_resources {
 
     const ICON_SIZES: &[u32] = &[16, 24, 32, 48, 64, 128, 256];
 
-    const APP_MANIFEST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    fn render_app_manifest_xml(v0: u16, v1: u16, v2: u16, v3: u16) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity
-    version="0.2.0.0"
+    version="{v0}.{v1}.{v2}.{v3}"
     processorArchitecture="amd64"
     name="CandyPlayer.Desktop"
     type="win32"
@@ -67,13 +73,13 @@ mod windows_resources {
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- Windows 10 and Windows 11 -->
-      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}"/>
       <!-- Windows 8.1 -->
-      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <supportedOS Id="{{1f676c76-80e1-4239-95bb-83d0f6d0da78}}"/>
       <!-- Windows 8 -->
-      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+      <supportedOS Id="{{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}}"/>
       <!-- Windows 7 -->
-      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/>
+      <supportedOS Id="{{35138b9a-5d96-4fbd-8e2d-a2440225f93a}}"/>
     </application>
   </compatibility>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -84,12 +90,26 @@ mod windows_resources {
     </windowsSettings>
   </application>
 </assembly>
-"#;
+"#
+        )
+    }
 
     pub fn embed_icons_manifest_and_version() {
         let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
         let icons_dir = manifest_dir.join("../../assets/icons");
         let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+
+        let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.2.0".into());
+        let ver_parts: Vec<u16> = pkg_ver
+            .split('.')
+            .filter_map(|p| p.parse::<u16>().ok())
+            .collect();
+        let (v0, v1, v2, v3) = (
+            ver_parts.first().copied().unwrap_or(0),
+            ver_parts.get(1).copied().unwrap_or(2),
+            ver_parts.get(2).copied().unwrap_or(0),
+            ver_parts.get(3).copied().unwrap_or(0),
+        );
 
         let svg_bytes = fs::read(icons_dir.join("logo-dark.svg"))
             .expect("failed to read assets/icons/logo-dark.svg");
@@ -98,7 +118,7 @@ mod windows_resources {
         fs::write(&out_ico, &app_ico_bytes).expect("failed to write OUT_DIR/CandyPlayer.ico");
 
         let manifest_path = out_dir.join("CandyPlayer.manifest");
-        fs::write(&manifest_path, APP_MANIFEST_XML)
+        fs::write(&manifest_path, render_app_manifest_xml(v0, v1, v2, v3))
             .expect("failed to write OUT_DIR/CandyPlayer.manifest");
 
         let mut rc_content = format!(
@@ -127,18 +147,6 @@ mod windows_resources {
             ));
         }
 
-        let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.2.0".into());
-        let ver_parts: Vec<u16> = pkg_ver
-            .split('.')
-            .filter_map(|p| p.parse::<u16>().ok())
-            .collect();
-        let (v0, v1, v2, v3) = (
-            ver_parts.first().copied().unwrap_or(0),
-            ver_parts.get(1).copied().unwrap_or(2),
-            ver_parts.get(2).copied().unwrap_or(0),
-            ver_parts.get(3).copied().unwrap_or(0),
-        );
-
         rc_content.push_str(&format!(
             r#"
 1 VERSIONINFO
@@ -157,9 +165,9 @@ BEGIN
             VALUE "CompanyName", "CandyPlayer\0"
             VALUE "FileDescription", "CandyPlayer — High-Performance Media Player\0"
             VALUE "FileVersion", "{v0}.{v1}.{v2}.{v3}\0"
-            VALUE "InternalName", "CandyPlayer\0"
+            VALUE "InternalName", "CandyPlayer-Win7\0"
             VALUE "LegalCopyright", "Copyright (C) CandyPlayer Contributors (Apache-2.0)\0"
-            VALUE "OriginalFilename", "CandyPlayer.exe\0"
+            VALUE "OriginalFilename", "CandyPlayer-Win7.exe\0"
             VALUE "ProductName", "CandyPlayer\0"
             VALUE "ProductVersion", "{pkg_ver}\0"
         END

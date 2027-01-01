@@ -172,6 +172,11 @@ impl CandyWin7App {
         self.state.is_fullscreen
     }
 
+    #[cfg(target_family = "windows")]
+    pub fn is_mini_mode(&self) -> bool {
+        self.state.mini_mode
+    }
+
     pub fn is_mini_or_fullscreen(&self) -> bool {
         self.state.mini_mode || self.state.is_fullscreen
     }
@@ -187,10 +192,12 @@ impl CandyWin7App {
     pub fn update_saved_geometry(
         &mut self,
         pos: Option<(i32, i32)>,
+        pos_px: Option<(i32, i32)>,
         size: (u32, u32),
         maximized: bool,
     ) {
         self.state.settings.general.saved_window_pos = pos;
+        self.state.settings.general.saved_window_pos_px = pos_px;
         self.state.settings.general.saved_window_size = size;
         self.state.settings.general.saved_window_maximized = maximized;
     }

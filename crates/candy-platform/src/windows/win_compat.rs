@@ -87,12 +87,36 @@ fn system_gdi_dpi() -> u32 {
     }
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+}
+
+/// Load a Windows inbox DLL strictly from `%SystemRoot%\System32\` (Win7 SP1-safe without
+/// KB2533623's `LOAD_LIBRARY_SEARCH_SYSTEM32`), preventing DLL search-order hijacking when the
+/// optional DLL (`shcore.dll`, `dcomp.dll`, etc.) does not exist on stock Windows 7 SP1.
+pub fn load_system32_dll(dll_name: &str) -> Option<windows::Win32::Foundation::HMODULE> {
+    let mut buf = [0u16; 320];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), 260) } as usize;
+    if len == 0 || len >= 260 {
+        return None;
+    }
+    let mut full: Vec<u16> = Vec::with_capacity(len + 1 + dll_name.len() + 1);
+    full.extend_from_slice(&buf[..len]);
+    if full.last().copied() != Some(b'\\' as u16) {
+        full.push(b'\\' as u16);
+    }
+    full.extend(dll_name.encode_utf16());
+    full.push(0);
+    unsafe { LoadLibraryW(windows::core::PCWSTR(full.as_ptr())).ok() }
+}
+
 /// Win7-safe `GetDpiForMonitor`: dynamically calls `shcore.dll!GetDpiForMonitor` on Win8.1+,
 /// falling back cleanly to system GDI DPI on Windows 7 SP1.
 pub fn dpi_for_monitor(hmon: HMONITOR) -> u32 {
     static FN_PTR: OnceLock<Option<FnGetDpiForMonitor>> = OnceLock::new();
     let func = *FN_PTR.get_or_init(|| unsafe {
-        let hmod = LoadLibraryW(w!("shcore.dll")).ok()?;
+        let hmod = load_system32_dll("shcore.dll")?;
         let proc = GetProcAddress(hmod, s!("GetDpiForMonitor"))?;
         Some(transmute::<
             unsafe extern "system" fn() -> isize,
