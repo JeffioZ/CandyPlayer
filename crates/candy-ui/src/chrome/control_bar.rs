@@ -29,7 +29,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
 
     let capsule_w = (win_w - 36.0).clamp(320.0, 800.0);
     let capsule_h = 72.0;
-    let slide_y = crate::components::motion::travel_px(6.0) * (1.0 - hud_t);
+    let slide_y = crate::components::motion::travel_px(10.0) * (1.0 - hud_t);
     let pos = Pos2::new(
         rect.center().x - capsule_w * 0.5,
         rect.bottom() - capsule_h - 12.0 + slide_y,
@@ -807,11 +807,12 @@ fn render_timeline_row(
             },
         );
         let expanded = !is_empty && (resp.hovered() || resp.dragged());
-        let hover_t = ui.ctx().animate_bool_with_time_and_easing(
-            Id::unique("candy_timeline_rail_hover"),
+        let hover_t = crate::components::motion::animate_presence_cubic(
+            ui.ctx(),
+            "candy_timeline_rail_hover",
             expanded,
-            crate::components::motion::motion_secs(130.0),
-            crate::components::motion::ease_out_cubic,
+            130.0,
+            130.0,
         );
         let track_h = 3.0 + 2.5 * hover_t;
         let track_rect =

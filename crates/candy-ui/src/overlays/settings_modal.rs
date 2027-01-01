@@ -42,8 +42,8 @@ pub fn render_settings_modal(
     tokens: &ThemeTokens,
 ) {
     let mut close = false;
-    let total_w = 780.0f32.min((stage_rect.width() - 32.0).max(280.0));
-    let total_h = 540.0f32.min((stage_rect.height() - 32.0).max(180.0));
+    let total_w = 780.0f32.min((stage_rect.width() - 32.0).max(280.0)).round();
+    let total_h = 540.0f32.min((stage_rect.height() - 32.0).max(180.0)).round();
 
     let (scrim_clicked, _) = show_modal_dialog(
         ctx,
@@ -318,6 +318,8 @@ pub fn render_settings_modal(
                         |ui| {
                             ui.set_min_width(right_w);
                             ui.set_max_width(right_w);
+                            ui.set_min_height(total_h);
+                            ui.set_max_height(total_h);
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
                             let title = match state.settings_tab {
                                 SettingsTab::General => state.i18n.tr("tab_general").to_string(),
@@ -333,6 +335,7 @@ pub fn render_settings_modal(
 
                             ScrollArea::vertical()
                                 .id_salt(format!("candy_settings_scroll_{:?}", state.settings_tab))
+                                .max_width(right_w)
                                 .max_height(total_h - 48.0)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {

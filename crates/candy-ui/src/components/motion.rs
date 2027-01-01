@@ -52,9 +52,65 @@ pub fn travel_px(px: f32) -> f32 {
     if is_reduced_motion() { 0.0 } else { px }
 }
 
+#[derive(Clone, Copy)]
+struct PresenceTrack {
+    from: f32,
+    target: f32,
+    started_at: Instant,
+    duration_secs: f32,
+}
+
+fn animate_presence_inner(
+    ctx: &egui::Context,
+    id: Id,
+    open: bool,
+    open_ms: f32,
+    close_ms: f32,
+    ease: fn(f32) -> f32,
+) -> f32 {
+    let desired = if open { 1.0 } else { 0.0 };
+    let now = Instant::now();
+    let (value, animating) = ctx.data_mut(|d| {
+        let track = d.get_temp_mut_or_insert_with(id, || PresenceTrack {
+            from: desired,
+            target: desired,
+            started_at: now - Duration::from_secs(10),
+            duration_secs: 0.001,
+        });
+
+        let eval = |tr: &PresenceTrack| -> (f32, f32) {
+            let raw = (now.saturating_duration_since(tr.started_at).as_secs_f32()
+                / tr.duration_secs.max(0.001))
+            .clamp(0.0, 1.0);
+            let eased = ease(raw);
+            (tr.from + (tr.target - tr.from) * eased, raw)
+        };
+
+        if (track.target - desired).abs() > 0.001 {
+            let (cur, _) = eval(track);
+            let full_dur = motion_secs(if open { open_ms } else { close_ms });
+            let remain_frac = (desired - cur).abs().clamp(0.25, 1.0);
+            track.from = cur;
+            track.target = desired;
+            track.started_at = now;
+            track.duration_secs = (full_dur * remain_frac).max(0.001);
+            return (cur, true);
+        }
+
+        let (val, raw) = eval(track);
+        (val, raw < 1.0)
+    });
+
+    if animating {
+        ctx.request_repaint();
+    }
+    value.clamp(0.0, 1.0)
+}
+
 /// Smooth two-way presence animation (`0.0 = hidden`, `1.0 = visible`) with distinct open/close timings.
-/// Call once per frame for persistent toggleable surfaces (HUD chrome, Playlist Drawer, Specs Card,
-/// Split Dropdown). Drops cleanly to 0 FPS once settled at `0.0` or `1.0`.
+/// Uses exact wall-clock `Instant` tracking so waking from 0-FPS idle or 4-FPS playback never jumps
+/// on Frame 1 (`egui`'s `AnimationManager` clamps elapsed time to `stable_dt`, completing 99% in 1 frame).
+/// Drops strictly to 0 FPS once settled at `0.0` or `1.0`.
 pub fn animate_presence(
     ctx: &egui::Context,
     key: &str,
@@ -62,8 +118,29 @@ pub fn animate_presence(
     open_ms: f32,
     close_ms: f32,
 ) -> f32 {
-    let dur = motion_secs(if open { open_ms } else { close_ms });
-    ctx.animate_bool_with_time_and_easing(Id::unique(key), open, dur, ease_out_quint)
+    animate_presence_inner(ctx, Id::unique(key), open, open_ms, close_ms, ease_out_quint)
+}
+
+/// Crisp `ease_out_cubic` two-way presence animation for tactile micro-controls (timeline hover rail, etc.).
+pub fn animate_presence_cubic(
+    ctx: &egui::Context,
+    key: &str,
+    open: bool,
+    open_ms: f32,
+    close_ms: f32,
+) -> f32 {
+    animate_presence_inner(ctx, Id::unique(key), open, open_ms, close_ms, ease_out_cubic)
+}
+
+/// Crisp `ease_out_cubic` two-way presence animation keyed by an arbitrary `egui::Id` (e.g. `toggle_switch_ex`).
+pub fn animate_presence_id_cubic(
+    ctx: &egui::Context,
+    id: Id,
+    open: bool,
+    open_ms: f32,
+    close_ms: f32,
+) -> f32 {
+    animate_presence_inner(ctx, id, open, open_ms, close_ms, ease_out_cubic)
 }
 
 #[derive(Clone, Copy)]

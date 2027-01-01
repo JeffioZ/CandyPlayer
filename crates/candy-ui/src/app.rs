@@ -351,8 +351,16 @@ impl CandyApp {
             && !self.state.stealth_hidden
     }
 
+    /// True when Mini Mode is active on a per-pixel alpha compositor (`D3D11 + DirectComposition`),
+    /// so the area outside the floating rounded capsule and docks clears crystal transparent.
+    pub fn is_transparent_mini_mode(&self) -> bool {
+        self.state.mini_mode
+            && !self.state.stealth_hidden
+            && self.state.renderer_diag.kind == RendererKind::D3d11Dcomp
+    }
+
     pub fn frame_clear_rgba(&self) -> [f32; 4] {
-        if self.is_active_d3d11_video() {
+        if self.is_active_d3d11_video() || self.is_transparent_mini_mode() {
             [0.0, 0.0, 0.0, 0.0]
         } else {
             let bg = self.state.tokens().l0_stage;
@@ -966,7 +974,10 @@ impl CandyApp {
         }
         self.handle_shortcuts_and_drops(&ctx);
 
-        let stage_bg = if self.is_active_d3d11_video() || self.state.is_active_metal_video() {
+        let stage_bg = if self.is_active_d3d11_video()
+            || self.state.is_active_metal_video()
+            || self.is_transparent_mini_mode()
+        {
             Color32::TRANSPARENT
         } else {
             self.state.tokens().l0_stage
@@ -983,12 +994,11 @@ impl CandyApp {
                         .rect_filled(rect, 0.0, self.state.tokens().l0_stage);
                     return;
                 }
-                self.draw_window_resize_borders(&ctx, rect);
-
                 if self.state.mini_mode {
                     render_mini_bar(&mut self.state, ui, &ctx, rect);
                     return;
                 }
+                self.draw_window_resize_borders(&ctx, rect);
 
                 if self.state.stage_mode == StageMode::Empty {
                     let bg_sense = ui.interact(
@@ -1052,8 +1062,8 @@ impl CandyApp {
                     &ctx,
                     "candy_hud_chrome_presence",
                     show_hud,
-                    160.0,
-                    220.0,
+                    180.0,
+                    240.0,
                 );
                 self.state.ui.chrome_visible = hud_t > 0.005;
                 if hud_t > 0.005 {

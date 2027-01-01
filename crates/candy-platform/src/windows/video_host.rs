@@ -27,10 +27,11 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering}
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMNCRP_DISABLED,
-    DWMSBT_TRANSIENTWINDOW, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_BORDER_COLOR,
-    DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS,
-    DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DwmGetWindowAttribute, DwmSetWindowAttribute,
+    DWMNCRP_USEWINDOWSTYLE, DWMSBT_TRANSIENTWINDOW, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmGetWindowAttribute,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
@@ -70,6 +71,7 @@ static AUDIO_MIN_SIZE_MODE: AtomicBool = AtomicBool::new(false);
 static MINI_LYRICS_OPEN: AtomicBool = AtomicBool::new(true);
 static MINI_PLAYLIST_OPEN: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
+static MINI_TRANSPARENT_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WORK_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 static STEALTH_CLOAKED: AtomicBool = AtomicBool::new(false);
 static VID_RGN_W: AtomicI32 = AtomicI32::new(-1);
@@ -276,6 +278,65 @@ impl DualLayerHdrHost {
             );
         }
         sync_video_underlay_to_ui(ui);
+    }
+
+    /// Strip Win10/11 DWM non-client border, drop shadow, and rectangular corner clip while in
+    /// Mini Music Mode so DirectComposition per-pixel alpha floats ONLY the rounded capsules & docks;
+    /// restore standard dark rounded chrome when returning to the main player window.
+    pub fn set_mini_transparent_chrome(&self, active: bool) {
+        if MINI_TRANSPARENT_CHROME_ACTIVE.swap(active, Ordering::AcqRel) == active {
+            return;
+        }
+        let ui = HWND(self.ui_hwnd as *mut c_void);
+        unsafe {
+            let nc_policy: u32 = if active {
+                DWMNCRP_DISABLED.0 as u32
+            } else {
+                DWMNCRP_USEWINDOWSTYLE.0 as u32
+            };
+            let _ = DwmSetWindowAttribute(
+                ui,
+                DWMWA_NCRENDERING_POLICY,
+                (&nc_policy as *const u32).cast(),
+                size_of::<u32>() as u32,
+            );
+            if is_win11_or_later() {
+                let fullscreen = FULLSCREEN_CHROME_ACTIVE.load(Ordering::Acquire);
+                let maximized = WORK_MAXIMIZED.load(Ordering::Acquire) || IsZoomed(ui).as_bool();
+                let corner: DWM_WINDOW_CORNER_PREFERENCE = if active || fullscreen || maximized {
+                    DWMWCP_DONOTROUND
+                } else {
+                    DWMWCP_ROUND
+                };
+                let _ = DwmSetWindowAttribute(
+                    ui,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                );
+                let border_col = if active || fullscreen || AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed)
+                {
+                    COLORREF(DWMWA_COLOR_NONE)
+                } else {
+                    COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
+                };
+                let _ = DwmSetWindowAttribute(
+                    ui,
+                    DWMWA_BORDER_COLOR,
+                    (&border_col as *const COLORREF).cast(),
+                    size_of::<COLORREF>() as u32,
+                );
+            }
+            let _ = SetWindowPos(
+                ui,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
     }
 
     /// Synchronously clear soft work-area maximize (and OS zoom) before entering Mini Mode so

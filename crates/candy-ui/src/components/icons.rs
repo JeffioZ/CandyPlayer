@@ -437,11 +437,12 @@ pub fn toggle_switch_ex(
     if !disabled && resp.clicked() {
         *checked = !*checked;
     }
-    let t = ui.ctx().animate_bool_with_time_and_easing(
-        resp.id,
+    let t = crate::components::motion::animate_presence_id_cubic(
+        ui.ctx(),
+        resp.id.with("switch_motion"),
         *checked,
-        crate::components::motion::motion_secs(145.0),
-        crate::components::motion::ease_out_cubic,
+        145.0,
+        145.0,
     );
     let alpha_scale = if disabled {
         0.35

@@ -459,8 +459,12 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
 ///   double-click restore, mouse-wheel ±5% volume)
 /// - Optional `172px` lower Mini Playlist Dock (`播放列表 · N 项` + Loop Mode popover + audio-only filter).
 pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context, rect: Rect) {
-    paint_audio_backdrop(state, ui.painter(), rect);
     let tokens = state.tokens();
+    let transparent_host =
+        state.renderer_diag.kind == crate::renderer::RendererKind::D3d11Dcomp;
+    if !transparent_host {
+        ui.painter().rect_filled(rect, 0.0, tokens.l0_stage);
+    }
     let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
     let mut loop_trigger_rect = Rect::NOTHING;
 
@@ -480,7 +484,7 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
         let mut do_toggle_playlist = false;
 
         Frame::new()
-            .fill(tokens.l1_chrome)
+            .fill(tokens.l2_popover)
             .stroke(Stroke::new(1.0, tokens.border_glass))
             .corner_radius(CornerRadius::same(14))
             .inner_margin(Margin {

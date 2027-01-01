@@ -1694,7 +1694,7 @@ fn render_tools_popover(
         });
 }
 
-/// Top-Left Media Specs Card.
+/// Top-Left Media Specs Card (`400px` locked width, Overview + Details).
 pub fn render_specs_card(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -1702,16 +1702,17 @@ pub fn render_specs_card(
     tokens: &ThemeTokens,
     specs_t: f32,
 ) {
-    let w = 400.0f32.min((stage_rect.width() - 36.0).max(300.0));
+    let w = 400.0f32.min((stage_rect.width() - 36.0).max(300.0)).round();
     let drop_y = -crate::components::motion::travel_px(6.0) * (1.0 - specs_t);
     let title = state.i18n.tr("specs_title").to_string();
     let tab_ov = state.i18n.tr("specs_tab_overview").to_string();
     let tab_det = state.i18n.tr("specs_tab_details").to_string();
 
     let area_resp = Area::new(Id::unique("candy_specs_card"))
+        .default_width(w)
         .fixed_pos(Pos2::new(
-            stage_rect.left() + 18.0,
-            stage_rect.top() + 56.0 + drop_y,
+            (stage_rect.left() + 18.0).round(),
+            (stage_rect.top() + 56.0 + drop_y).round(),
         ))
         .constrain_to(stage_rect.shrink(6.0))
         .order(Order::Middle)
@@ -1723,18 +1724,21 @@ pub fn render_specs_card(
                 let inner_w = (w - 28.0).max(260.0);
                 ui.set_min_width(inner_w);
                 ui.set_max_width(inner_w);
-                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.spacing_mut().item_spacing.y = 0.0;
 
-                // Header (`pb: 8, border_b: border_subtle`, left title + right `[概览 | 详细信息]` + Close)
+                // Header (`h: 30`, left title + right `[概览 | 详细信息]` + Close)
                 ui.allocate_ui_with_layout(
                     Vec2::new(inner_w, 30.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        ui.label(
-                            egui::RichText::new(&title)
-                                .size(FONT_MD)
-                                .strong()
-                                .color(tokens.fg_primary),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&title)
+                                    .size(FONT_MD)
+                                    .strong()
+                                    .color(tokens.fg_primary),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1763,6 +1767,8 @@ pub fn render_specs_card(
                         });
                     },
                 );
+
+                ui.add_space(8.0);
                 let div_y = ui.cursor().top();
                 ui.painter().line_segment(
                     [
@@ -1771,14 +1777,15 @@ pub fn render_specs_card(
                     ],
                     Stroke::new(1.0, tokens.border_subtle),
                 );
+                ui.add_space(10.0);
 
                 let active_source = state
                     .current_index
                     .and_then(|i| state.playlist.get(i))
                     .map(|e| e.source.clone());
+                let is_audio = state.is_audio_stage();
 
                 if state.ui.specs_tab == 0 {
-                    let is_audio = state.is_audio_stage();
                     let lbl_name = state.i18n.tr("spec_filename").to_string();
                     let lbl_loc = state.i18n.tr("spec_location").to_string();
                     let lbl_engine = state.i18n.tr("spec_engine").to_string();
@@ -1797,148 +1804,184 @@ pub fn render_specs_card(
                         None => "—".into(),
                     };
 
-                    let overview_max_h = (stage_rect.height() - 190.0).clamp(110.0, 260.0);
-                    ScrollArea::vertical()
-                        .id_salt("specs_overview_scroll")
-                        .max_height(overview_max_h)
-                        .auto_shrink([false, true])
+                    let rows_natural_h = if is_audio { 150.0 } else { 182.0 };
+                    let overview_max_h = (stage_rect.height() - 210.0).clamp(110.0, 260.0);
+                    let needs_scroll = rows_natural_h > overview_max_h;
+
+                    let box_inner_w = (inner_w - 24.0).max(200.0);
+                    Frame::new()
+                        .fill(tokens.pill_track)
+                        .stroke(Stroke::new(1.0, tokens.border_subtle))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(12, 4))
                         .show(ui, |ui| {
-                            Frame::new()
-                                .fill(tokens.pill_track)
-                                .stroke(Stroke::new(1.0, tokens.border_subtle))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::symmetric(12, 4))
-                                .show(ui, |ui| {
-                                    ui.set_min_width((inner_w - 24.0).max(200.0));
-                                    ui.set_max_width((inner_w - 24.0).max(200.0));
-                                    ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.set_min_width(box_inner_w);
+                            ui.set_max_width(box_inner_w);
+                            ui.spacing_mut().item_spacing.y = 0.0;
 
-                                    kv_sheet_row(ui, &lbl_name, &file_lbl, false, false, tokens);
+                            let mut paint_rows = |ui: &mut egui::Ui| {
+                                ui.set_min_width(box_inner_w);
+                                ui.set_max_width(box_inner_w);
+                                ui.spacing_mut().item_spacing.y = 0.0;
 
-                                    // Clickable `文件位置` row (reveal in Explorer or copy remote URL)
-                                    let loc_clickable = matches!(
-                                        active_source,
-                                        Some(PlaylistSource::LocalFile(_) | PlaylistSource::RemoteUri(_))
-                                    );
-                                    if kv_sheet_row(ui, &lbl_loc, &loc_lbl, loc_clickable, false, tokens)
-                                        .clicked()
-                                    {
-                                        match &active_source {
-                                            Some(PlaylistSource::LocalFile(p)) => {
-                                                if state.platform.reveal_in_file_manager(p).is_ok() {
-                                                    let msg =
-                                                        state.i18n.tr("hud_revealed_folder").to_string();
-                                                    state.show_toast(msg);
-                                                } else {
-                                                    let msg =
-                                                        state.i18n.tr("hud_reveal_failed").to_string();
-                                                    state.show_toast_kind(msg, crate::state::ToastKind::Warning, None);
-                                                }
-                                            }
-                                            Some(PlaylistSource::RemoteUri(u)) => {
-                                                ctx.copy_text(u.clone());
-                                                let msg = state.i18n.tr("hud_copied_url").to_string();
+                                kv_sheet_row(ui, &lbl_name, &file_lbl, false, false, tokens);
+
+                                let loc_clickable = matches!(
+                                    active_source,
+                                    Some(
+                                        PlaylistSource::LocalFile(_) | PlaylistSource::RemoteUri(_)
+                                    )
+                                );
+                                if kv_sheet_row(
+                                    ui,
+                                    &lbl_loc,
+                                    &loc_lbl,
+                                    loc_clickable,
+                                    false,
+                                    tokens,
+                                )
+                                .clicked()
+                                {
+                                    match &active_source {
+                                        Some(PlaylistSource::LocalFile(p)) => {
+                                            if state.platform.reveal_in_file_manager(p).is_ok() {
+                                                let msg = state
+                                                    .i18n
+                                                    .tr("hud_revealed_folder")
+                                                    .to_string();
                                                 state.show_toast(msg);
+                                            } else {
+                                                let msg = state
+                                                    .i18n
+                                                    .tr("hud_reveal_failed")
+                                                    .to_string();
+                                                state.show_toast_kind(
+                                                    msg,
+                                                    crate::state::ToastKind::Warning,
+                                                    None,
+                                                );
                                             }
-                                            _ => {}
                                         }
+                                        Some(PlaylistSource::RemoteUri(u)) => {
+                                            ctx.copy_text(u.clone());
+                                            let msg =
+                                                state.i18n.tr("hud_copied_url").to_string();
+                                            state.show_toast(msg);
+                                        }
+                                        _ => {}
                                     }
+                                }
 
-                                    if is_audio {
-                                        let lbl_afmt = state.i18n.tr("spec_audio_fmt").to_string();
-                                        let lbl_chain = state.i18n.tr("spec_output_chain").to_string();
-                                        let afmt = if !state.track_spec_badge.is_empty() {
-                                            state.track_spec_badge.clone()
-                                        } else if !state.telemetry.audio_codec.is_empty() {
-                                            state.telemetry.audio_codec.to_uppercase()
-                                        } else {
-                                            "—".into()
-                                        };
-                                        let chain = if state.settings.av.exclusive_bit_perfect {
-                                            state.i18n.tr("specs_chain_bit_perfect").to_string()
-                                        } else {
-                                            state.i18n.tr("specs_chain_sox_float").to_string()
-                                        };
-                                        kv_sheet_row(ui, &lbl_afmt, &afmt, false, false, tokens);
-                                        kv_sheet_row(ui, &lbl_chain, &chain, false, false, tokens);
-                                        kv_sheet_row(
-                                            ui,
-                                            &lbl_engine,
-                                            &format!("libmpv · {}", state.renderer_diag.backend_label),
-                                            false,
-                                            true,
-                                            tokens,
-                                        );
+                                if is_audio {
+                                    let lbl_afmt = state.i18n.tr("spec_audio_fmt").to_string();
+                                    let lbl_chain = state.i18n.tr("spec_output_chain").to_string();
+                                    let afmt = if !state.track_spec_badge.is_empty() {
+                                        state.track_spec_badge.clone()
+                                    } else if !state.telemetry.audio_codec.is_empty() {
+                                        state.telemetry.audio_codec.to_uppercase()
                                     } else {
-                                        let lbl_codec = state.i18n.tr("spec_codec").to_string();
-                                        let lbl_vfmt = state.i18n.tr("spec_video_fmt").to_string();
-                                        let lbl_sync = state.i18n.tr("spec_av_sync").to_string();
-                                        let hw_on = !state.telemetry.hwdec_current.is_empty()
-                                            && state.telemetry.hwdec_current != "no";
+                                        "—".into()
+                                    };
+                                    let chain = if state.settings.av.exclusive_bit_perfect {
+                                        state.i18n.tr("specs_chain_bit_perfect").to_string()
+                                    } else {
+                                        state.i18n.tr("specs_chain_sox_float").to_string()
+                                    };
+                                    kv_sheet_row(ui, &lbl_afmt, &afmt, false, false, tokens);
+                                    kv_sheet_row(ui, &lbl_chain, &chain, false, false, tokens);
+                                    kv_sheet_row(
+                                        ui,
+                                        &lbl_engine,
+                                        &format!("libmpv · {}", state.renderer_diag.backend_label),
+                                        false,
+                                        true,
+                                        tokens,
+                                    );
+                                } else {
+                                    let lbl_codec = state.i18n.tr("spec_codec").to_string();
+                                    let lbl_vfmt = state.i18n.tr("spec_video_fmt").to_string();
+                                    let lbl_sync = state.i18n.tr("spec_av_sync").to_string();
+                                    let hw_on = !state.telemetry.hwdec_current.is_empty()
+                                        && state.telemetry.hwdec_current != "no";
 
-                                        // Inline codec badge strip (emitted right-to-left -> visually L→R: [H/W] [VIDEO] [HDR] [AUDIO])
-                                        kv_badge_row(ui, &lbl_codec, tokens, |ui| {
-                                            if !state.telemetry.audio_codec.is_empty() {
-                                                tech_badge(
-                                                    ui,
-                                                    &state.telemetry.audio_codec.to_uppercase(),
-                                                    tokens.fg_secondary,
-                                                    tokens,
-                                                );
-                                            }
-                                            if state.telemetry.certification.is_hdr_active
-                                                && !state.force_sdr_map_override
-                                                && state.display_hdr_enabled
-                                            {
-                                                tech_badge(ui, "HDR", tokens.accent_hdr, tokens);
-                                            }
-                                            if !state.telemetry.video_codec.is_empty() {
-                                                tech_badge(
-                                                    ui,
-                                                    &state.telemetry.video_codec.to_uppercase(),
-                                                    tokens.fg_secondary,
-                                                    tokens,
-                                                );
-                                            }
+                                    // Inline codec badge strip (emitted right-to-left -> visually L→R: [H/W] [VIDEO] [HDR] [AUDIO])
+                                    kv_badge_row(ui, &lbl_codec, tokens, |ui| {
+                                        if !state.telemetry.audio_codec.is_empty() {
                                             tech_badge(
                                                 ui,
-                                                if hw_on { "H/W" } else { "S/W" },
-                                                if hw_on {
-                                                    tokens.accent_ok
-                                                } else {
-                                                    tokens.accent_hdr
-                                                },
+                                                &state.telemetry.audio_codec.to_uppercase(),
+                                                tokens.fg_secondary,
                                                 tokens,
                                             );
-                                        });
-
-                                        let vfmt = if state.telemetry.video_width > 0 {
-                                            format!(
-                                                "{}×{} · {:.2} fps",
-                                                state.telemetry.video_width,
-                                                state.telemetry.video_height,
-                                                state.telemetry.fps.max(0.0)
-                                            )
-                                        } else {
-                                            "—".into()
-                                        };
-                                        let sync_lbl = format!("{:+.1} ms", state.telemetry.av_sync_ms);
-                                        kv_sheet_row(ui, &lbl_vfmt, &vfmt, false, false, tokens);
-                                        kv_sheet_row(ui, &lbl_sync, &sync_lbl, false, false, tokens);
-                                        kv_sheet_row(
+                                        }
+                                        if state.telemetry.certification.is_hdr_active
+                                            && !state.force_sdr_map_override
+                                            && state.display_hdr_enabled
+                                        {
+                                            tech_badge(ui, "HDR", tokens.accent_hdr, tokens);
+                                        }
+                                        if !state.telemetry.video_codec.is_empty() {
+                                            tech_badge(
+                                                ui,
+                                                &state.telemetry.video_codec.to_uppercase(),
+                                                tokens.fg_secondary,
+                                                tokens,
+                                            );
+                                        }
+                                        tech_badge(
                                             ui,
-                                            &lbl_engine,
-                                            &format!("{} · {}", state.renderer_diag.backend_label, state.renderer_diag.renderer),
-                                            false,
-                                            true,
+                                            if hw_on { "H/W" } else { "S/W" },
+                                            if hw_on {
+                                                tokens.accent_ok
+                                            } else {
+                                                tokens.accent_hdr
+                                            },
                                             tokens,
                                         );
-                                    }
-                                });
+                                    });
+
+                                    let vfmt = if state.telemetry.video_width > 0 {
+                                        format!(
+                                            "{}×{} · {:.2} fps",
+                                            state.telemetry.video_width,
+                                            state.telemetry.video_height,
+                                            state.telemetry.fps.max(0.0)
+                                        )
+                                    } else {
+                                        "—".into()
+                                    };
+                                    let sync_lbl = format!("{:+.1} ms", state.telemetry.av_sync_ms);
+                                    kv_sheet_row(ui, &lbl_vfmt, &vfmt, false, false, tokens);
+                                    kv_sheet_row(ui, &lbl_sync, &sync_lbl, false, false, tokens);
+                                    kv_sheet_row(
+                                        ui,
+                                        &lbl_engine,
+                                        &format!(
+                                            "{} · {}",
+                                            state.renderer_diag.backend_label,
+                                            state.renderer_diag.renderer
+                                        ),
+                                        false,
+                                        true,
+                                        tokens,
+                                    );
+                                }
+                            };
+
+                            if needs_scroll {
+                                ScrollArea::vertical()
+                                    .id_salt("specs_overview_scroll")
+                                    .max_width(box_inner_w)
+                                    .max_height(overview_max_h)
+                                    .auto_shrink([false, true])
+                                    .show(ui, paint_rows);
+                            } else {
+                                paint_rows(ui);
+                            }
                         });
 
                     // Interactive Footer (Audio reveal button / Video HW+HDR toggles + drop counter)
-                    ui.add_space(2.0);
+                    ui.add_space(10.0);
                     let fy = ui.cursor().top();
                     ui.painter().line_segment(
                         [
@@ -1947,31 +1990,61 @@ pub fn render_specs_card(
                         ],
                         Stroke::new(1.0, tokens.border_subtle),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(inner_w, 30.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             if is_audio {
                                 let anchor_lbl = state.specs_anchor_label();
-                                ui.label(
-                                    egui::RichText::new(anchor_lbl)
-                                        .size(FONT_XS)
-                                        .monospace()
-                                        .color(tokens.fg_muted),
+                                let reveal_lbl = state.i18n.tr("action_reveal_folder").to_string();
+                                let is_local = matches!(
+                                    active_source,
+                                    Some(PlaylistSource::LocalFile(_))
+                                );
+                                let anchor_w = (inner_w - 132.0).max(80.0);
+                                let (ar, _) = ui.allocate_exact_size(
+                                    Vec2::new(anchor_w, 24.0),
+                                    Sense::hover(),
+                                );
+                                let truncated = truncate_text_to_width(
+                                    ui,
+                                    &anchor_lbl,
+                                    FontId::monospace(FONT_XS),
+                                    anchor_w,
+                                );
+                                ui.painter().with_clip_rect(ar).text(
+                                    Pos2::new(ar.left(), ar.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &truncated,
+                                    FontId::monospace(FONT_XS),
+                                    tokens.fg_muted,
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let reveal_lbl = state.i18n.tr("action_reveal_folder").to_string();
-                                    let is_local = matches!(active_source, Some(PlaylistSource::LocalFile(_)));
-                                    if secondary_button(ui, &reveal_lbl, ButtonTone::Normal, !is_local, tokens).clicked()
+                                    if secondary_button(
+                                        ui,
+                                        &reveal_lbl,
+                                        ButtonTone::Normal,
+                                        !is_local,
+                                        tokens,
+                                    )
+                                    .clicked()
                                         && let Some(PlaylistSource::LocalFile(p)) = &active_source
                                     {
                                         if state.platform.reveal_in_file_manager(p).is_ok() {
-                                            let msg = state.i18n.tr("hud_revealed_folder").to_string();
+                                            let msg = state
+                                                .i18n
+                                                .tr("hud_revealed_folder")
+                                                .to_string();
                                             state.show_toast(msg);
                                         } else {
-                                            let msg = state.i18n.tr("hud_reveal_failed").to_string();
-                                            state.show_toast_kind(msg, crate::state::ToastKind::Warning, None);
+                                            let msg =
+                                                state.i18n.tr("hud_reveal_failed").to_string();
+                                            state.show_toast_kind(
+                                                msg,
+                                                crate::state::ToastKind::Warning,
+                                                None,
+                                            );
                                         }
                                     }
                                 });
@@ -2006,7 +2079,11 @@ pub fn render_specs_card(
                                     state.save_settings();
                                     let msg = state
                                         .i18n
-                                        .tr(if hw_pref { "hud_swdec_on" } else { "hud_hwdec_on" })
+                                        .tr(if hw_pref {
+                                            "hud_swdec_on"
+                                        } else {
+                                            "hud_hwdec_on"
+                                        })
                                         .to_string();
                                     state.show_toast(msg);
                                 }
@@ -2024,7 +2101,8 @@ pub fn render_specs_card(
                                     } else {
                                         state.i18n.tr("specs_sdr_tonemap").to_string()
                                     }
-                                } else if can_toggle_sdr_fix && state.settings.av.sdr_gamma_fix_on_hdr
+                                } else if can_toggle_sdr_fix
+                                    && state.settings.av.sdr_gamma_fix_on_hdr
                                 {
                                     state.i18n.tr("specs_sdr_gamma_fix").to_string()
                                 } else {
@@ -2085,71 +2163,178 @@ pub fn render_specs_card(
                                     let drop_txt = state
                                         .i18n
                                         .tr_fmt("specs_dropped_fmt", &[("n", &n_str)]);
-                                    ui.label(
-                                        egui::RichText::new(drop_txt)
-                                            .size(FONT_XS)
-                                            .monospace()
-                                            .color(if state.telemetry.dropped_frames > 0 {
-                                                tokens.accent_hdr
-                                            } else {
-                                                tokens.fg_muted
-                                            }),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(drop_txt)
+                                                .size(FONT_XS)
+                                                .monospace()
+                                                .color(if state.telemetry.dropped_frames > 0 {
+                                                    tokens.accent_hdr
+                                                } else {
+                                                    tokens.fg_muted
+                                                }),
+                                        )
+                                        .wrap_mode(egui::TextWrapMode::Extend),
                                     );
                                 });
                             }
                         },
                     );
                 } else {
-                    // Details tab: scrollable technical report + PINNED footer with `完整媒体参数` + `复制文本`!
-                    let report = format!(
-                        "File        : {}\nDuration    : {}\nVideo       : {} ({}x{} @ {:.2} fps)\nAudio       : {}\nHW Decode   : {}\nA/V Sync    : {:+.1} ms\nDropped     : {}\nRenderer    : {} ({})\nHDR Output  : {}\nGPU         : {} ({})\nOS          : {}\nUI Font     : {}\nEngine      : {}\nData Dir    : {}",
-                        state.filename,
-                        format_timecode(state.active_duration_sec(), false),
-                        state.telemetry.video_codec,
-                        state.telemetry.video_width,
-                        state.telemetry.video_height,
-                        state.telemetry.fps.max(0.0),
-                        state.telemetry.audio_codec,
-                        state.telemetry.hwdec_current,
-                        state.telemetry.av_sync_ms,
-                        state.telemetry.dropped_frames,
-                        state.renderer_diag.backend_label,
-                        state.renderer_diag.version,
-                        if state.renderer_diag.hdr_passthrough_active {
-                            "HDR Passthrough"
+                    // Details tab: stationary rounded Frame with bounded internal ScrollArea + pinned footer
+                    let non_empty = |s: &str| -> String {
+                        if s.trim().is_empty() {
+                            "—".into()
                         } else {
-                            "SDR"
+                            s.to_owned()
+                        }
+                    };
+                    let mut detail_rows: Vec<(&'static str, String)> = Vec::with_capacity(14);
+                    detail_rows.push(("File", non_empty(&state.filename)));
+                    detail_rows.push((
+                        "Duration",
+                        format_timecode(state.active_duration_sec(), false),
+                    ));
+                    if !is_audio {
+                        let v_str = if state.telemetry.video_width > 0 {
+                            format!(
+                                "{} ({}×{} @ {:.2} fps)",
+                                non_empty(&state.telemetry.video_codec),
+                                state.telemetry.video_width,
+                                state.telemetry.video_height,
+                                state.telemetry.fps.max(0.0)
+                            )
+                        } else {
+                            non_empty(&state.telemetry.video_codec)
+                        };
+                        detail_rows.push(("Video", v_str));
+                        detail_rows.push(("HW Decode", non_empty(&state.telemetry.hwdec_current)));
+                        detail_rows
+                            .push(("A/V Sync", format!("{:+.1} ms", state.telemetry.av_sync_ms)));
+                        detail_rows
+                            .push(("Dropped", state.telemetry.dropped_frames.to_string()));
+                    }
+                    let a_str = if !state.track_spec_badge.is_empty() && is_audio {
+                        state.track_spec_badge.clone()
+                    } else {
+                        non_empty(&state.telemetry.audio_codec)
+                    };
+                    detail_rows.push(("Audio", a_str));
+                    detail_rows.push((
+                        "Renderer",
+                        format!(
+                            "{} ({})",
+                            state.renderer_diag.backend_label, state.renderer_diag.version
+                        ),
+                    ));
+                    detail_rows.push((
+                        "HDR Output",
+                        if state.renderer_diag.hdr_passthrough_active {
+                            "HDR Passthrough".into()
+                        } else {
+                            "SDR".into()
                         },
-                        state.renderer_diag.renderer,
-                        state.renderer_diag.vendor,
-                        state.renderer_diag.os_label,
-                        state.loaded_cjk_font.as_deref().unwrap_or("System Default"),
-                        state.mpv_init_error.as_deref().unwrap_or("libmpv Ready"),
-                        state.data_dir.display(),
-                    );
-                    let details_max_h = (stage_rect.height() - 190.0).clamp(110.0, 220.0);
-                    ScrollArea::vertical()
-                        .id_salt("specs_details_scroll")
-                        .min_scrolled_height(details_max_h)
-                        .max_height(details_max_h)
-                        .auto_shrink([false, false])
+                    ));
+                    detail_rows.push((
+                        "GPU",
+                        if state.renderer_diag.vendor.is_empty() {
+                            non_empty(&state.renderer_diag.renderer)
+                        } else {
+                            format!(
+                                "{} ({})",
+                                non_empty(&state.renderer_diag.renderer),
+                                state.renderer_diag.vendor
+                            )
+                        },
+                    ));
+                    detail_rows.push(("OS", non_empty(&state.renderer_diag.os_label)));
+                    detail_rows.push((
+                        "UI Font",
+                        state
+                            .loaded_cjk_font
+                            .as_deref()
+                            .unwrap_or("System Default")
+                            .to_owned(),
+                    ));
+                    detail_rows.push((
+                        "Engine",
+                        state
+                            .mpv_init_error
+                            .as_deref()
+                            .unwrap_or("libmpv Ready")
+                            .to_owned(),
+                    ));
+                    detail_rows.push(("Data Dir", state.data_dir.display().to_string()));
+
+                    let report = detail_rows
+                        .iter()
+                        .map(|(k, v)| format!("{k:<11}: {v}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+
+                    let details_body_h = (stage_rect.height() - 220.0).clamp(110.0, 214.0);
+                    let box_inner_w = (inner_w - 20.0).max(200.0);
+                    Frame::new()
+                        .fill(tokens.pill_track)
+                        .stroke(Stroke::new(1.0, tokens.border_subtle))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
-                            Frame::new()
-                                .fill(tokens.pill_track)
-                                .stroke(Stroke::new(1.0, tokens.border_subtle))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::same(10))
+                            ui.set_min_width(box_inner_w);
+                            ui.set_max_width(box_inner_w);
+                            ScrollArea::vertical()
+                                .id_salt("specs_details_scroll")
+                                .max_width(box_inner_w)
+                                .min_scrolled_height(details_body_h)
+                                .max_height(details_body_h)
+                                .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    ui.set_min_width((inner_w - 20.0).max(200.0));
-                                    ui.label(
-                                        egui::RichText::new(&report)
-                                            .size(FONT_XS)
-                                            .monospace()
-                                            .color(tokens.fg_secondary),
-                                    );
+                                    let content_w = (box_inner_w - 8.0).max(180.0);
+                                    let key_w = 78.0;
+                                    let val_w = (content_w - key_w - 6.0).max(90.0);
+                                    ui.set_min_width(content_w);
+                                    ui.set_max_width(content_w);
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    for (k, v) in &detail_rows {
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(key_w, 16.0),
+                                                Layout::left_to_right(Align::Min),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(*k)
+                                                                .size(FONT_XS)
+                                                                .monospace()
+                                                                .color(tokens.fg_muted),
+                                                        )
+                                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                                    );
+                                                },
+                                            );
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(val_w, 16.0),
+                                                Layout::top_down(Align::Min),
+                                                |ui| {
+                                                    ui.set_max_width(val_w);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(v)
+                                                                .size(FONT_XS)
+                                                                .monospace()
+                                                                .color(tokens.fg_secondary),
+                                                        )
+                                                        .wrap_mode(egui::TextWrapMode::Wrap),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    }
                                 });
                         });
 
+                    ui.add_space(10.0);
                     let fy = ui.cursor().top();
                     ui.painter().line_segment(
                         [
@@ -2158,21 +2343,30 @@ pub fn render_specs_card(
                         ],
                         Stroke::new(1.0, tokens.border_subtle),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     let full_lbl = state.i18n.tr("specs_full_params").to_string();
                     let copy_lbl = state.i18n.tr("action_copy_text").to_string();
                     ui.allocate_ui_with_layout(
                         Vec2::new(inner_w, 30.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label(
-                                egui::RichText::new(&full_lbl)
-                                    .size(FONT_XS)
-                                    .color(tokens.fg_muted),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&full_lbl)
+                                        .size(FONT_XS)
+                                        .color(tokens.fg_muted),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if secondary_button(ui, &copy_lbl, ButtonTone::Normal, false, tokens)
-                                    .clicked()
+                                if secondary_button(
+                                    ui,
+                                    &copy_lbl,
+                                    ButtonTone::Normal,
+                                    false,
+                                    tokens,
+                                )
+                                .clicked()
                                 {
                                     ctx.copy_text(report);
                                     let msg = state.i18n.tr("hud_copied_specs").to_string();
@@ -2199,6 +2393,38 @@ pub fn render_specs_card(
     }
 }
 
+fn truncate_text_to_width(ui: &egui::Ui, text: &str, font: FontId, max_w: f32) -> String {
+    let full = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
+    if full.size().x <= max_w {
+        return text.to_owned();
+    }
+    let ellipsis = "…";
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push_str(ellipsis);
+        let w = ui
+            .painter()
+            .layout_no_wrap(candidate, font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        if w <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars.truncate(lo);
+    let mut out: String = chars.into_iter().collect();
+    out.push_str(ellipsis);
+    out
+}
+
 fn kv_sheet_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -2208,7 +2434,11 @@ fn kv_sheet_row(
     tokens: &ThemeTokens,
 ) -> egui::Response {
     let w = ui.available_width();
-    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), sense);
     if clickable && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2221,11 +2451,19 @@ fn kv_sheet_row(
         FontId::proportional(FONT_SM),
         tokens.fg_muted,
     );
-    // Left-aligned inside right value zone so long paths/names truncate cleanly on the RIGHT (never cutting off the start!).
     let val_clip = Rect::from_min_max(Pos2::new(rect.left() + 98.0, rect.top()), rect.max);
-    let val_g = ui
-        .painter()
-        .layout_no_wrap(val.to_owned(), FontId::proportional(FONT_SM), tokens.fg_primary);
+    let display_val = truncate_text_to_width(
+        ui,
+        val,
+        FontId::proportional(FONT_SM),
+        val_clip.width().max(24.0),
+    );
+    let was_truncated = display_val != val;
+    let val_g = ui.painter().layout_no_wrap(
+        display_val.clone(),
+        FontId::proportional(FONT_SM),
+        tokens.fg_primary,
+    );
     let val_x = if val_g.size().x <= val_clip.width() {
         rect.right() - val_g.size().x
     } else {
@@ -2239,7 +2477,7 @@ fn kv_sheet_row(
     ui.painter().with_clip_rect(val_clip).text(
         Pos2::new(val_x, rect.center().y),
         Align2::LEFT_CENTER,
-        val,
+        &display_val,
         FontId::proportional(FONT_SM),
         val_color,
     );
@@ -2250,6 +2488,15 @@ fn kv_sheet_row(
                 Pos2::new(rect.right(), rect.bottom() - 0.5),
             ],
             Stroke::new(1.0, tokens.row_divider),
+        );
+    }
+    if was_truncated && resp.hovered() {
+        crate::components::widgets::show_tooltip_pill(
+            ui.ctx(),
+            rect,
+            val,
+            None,
+            tokens,
         );
     }
     resp
@@ -2293,7 +2540,8 @@ fn tech_badge(ui: &mut egui::Ui, txt: &str, fg: Color32, tokens: &ThemeTokens) {
     let g = ui
         .painter()
         .layout_no_wrap(txt.to_owned(), FontId::monospace(FONT_XS), fg);
-    let (r, _) = ui.allocate_exact_size(Vec2::new((g.size().x + 12.0).ceil(), 20.0), Sense::hover());
+    let (r, _) =
+        ui.allocate_exact_size(Vec2::new((g.size().x + 12.0).ceil(), 20.0), Sense::hover());
     ui.painter()
         .rect_filled(r, CornerRadius::same(5), tokens.control_fill);
     ui.painter().rect_stroke(

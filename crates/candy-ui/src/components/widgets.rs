@@ -170,24 +170,51 @@ pub fn show_modal_dialog<R>(
             }
         });
 
-    let clamped_w = width.min((stage_rect.width() - 32.0).max(280.0));
-    let clamped_h = height.min((stage_rect.height() - 32.0).max(180.0));
+    let clamped_w = width.min((stage_rect.width() - 32.0).max(280.0)).round();
+    let clamped_h = height.min((stage_rect.height() - 32.0).max(180.0)).round();
+    let card_pos = Pos2::new(
+        (stage_rect.center().x - clamped_w * 0.5).round(),
+        (stage_rect.center().y - clamped_h * 0.5 + rise_y).round(),
+    );
+    let card_rect = Rect::from_min_size(card_pos, Vec2::new(clamped_w, clamped_h));
     let mut inner_ret = None;
 
     let card_resp = Area::new(Id::unique(format!("{id}_card")))
-        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, rise_y))
+        .fixed_pos(card_pos)
+        .default_size(card_rect.size())
         .order(Order::Foreground)
         .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
+            ui.set_min_size(card_rect.size());
+            ui.set_max_size(card_rect.size());
             ui.multiply_opacity(t);
-            modal_card_frame(tokens).show(ui, |ui| {
-                ui.set_width(clamped_w);
-                ui.set_min_height(clamped_h);
-                ui.set_max_height(clamped_h);
+            let modal_shadow = Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_black_alpha(132),
+            };
+            ui.painter()
+                .add(modal_shadow.as_shape(card_rect, CornerRadius::same(RADIUS_MODAL)));
+            ui.painter().rect_filled(
+                card_rect,
+                CornerRadius::same(RADIUS_MODAL),
+                tokens.l3_modal,
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
+                ui.set_clip_rect(card_rect);
+                ui.set_min_size(card_rect.size());
+                ui.set_max_size(card_rect.size());
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 inner_ret = Some(add_contents(ui));
             });
+            ui.painter().rect_stroke(
+                card_rect,
+                CornerRadius::same(RADIUS_MODAL),
+                Stroke::new(1.0, tokens.border_modal),
+                StrokeKind::Inside,
+            );
         });
     ctx.move_to_top(card_resp.response.layer_id);
 
@@ -1559,15 +1586,15 @@ pub fn menu_item_row_ex(
 ) -> Response {
     let w = ui.available_width();
     let sense = if disabled { Sense::hover() } else { Sense::click() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), sense);
     let pressed = !disabled && resp.is_pointer_button_down_on();
     if !disabled {
         if pressed {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(7), tokens.row_pressed);
+                .rect_filled(rect, CornerRadius::same(6), tokens.row_pressed);
         } else if resp.hovered() {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(7), tokens.control_hover);
+                .rect_filled(rect, CornerRadius::same(6), tokens.control_hover);
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1610,7 +1637,7 @@ pub fn menu_item_row_ex(
 
 pub fn menu_separator(ui: &mut Ui, tokens: &ThemeTokens) {
     let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 9.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), Sense::hover());
     ui.painter().line_segment(
         [
             Pos2::new(rect.left() + 6.0, rect.center().y),

@@ -551,7 +551,24 @@ fn render_hold_speed_pill(
         });
 }
 
+#[derive(Clone, Copy)]
+struct CertOsdTrack {
+    key: u64,
+    started_at: Instant,
+}
+
+impl Default for CertOsdTrack {
+    fn default() -> Self {
+        Self {
+            key: 0,
+            started_at: Instant::now(),
+        }
+    }
+}
+
 /// Top-Right Format Certification OSD (`h: 48, px: 14, r: 12, l_osd_badge, border_osd`).
+/// Plays a restrained `220ms` right-slide + fade-in on media/format change, holds `4.0s` at 0 FPS,
+/// then fades + slides out over `280ms` cleanly.
 fn render_format_certification_osd(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -569,47 +586,98 @@ fn render_format_certification_osd(
     let is_hdr = badge_upper.contains("HDR") || badge_upper.contains("DV");
     let is_dolby = badge_upper.contains("DOLBY") || badge_upper.contains("ATMOS");
     let is_dts = badge_upper.contains("DTS");
-    let idle_sec = state.hud_last_activity.elapsed().as_secs_f32();
 
-    let (kind, title, sub): (IconKind, &str, String) = if is_dolby {
+    let (badge_tag, kind, title, sub): (u8, IconKind, &str, String) = if is_dolby {
         (
+            1,
             IconKind::DolbyDoubleD,
             "Dolby Vision / Atmos",
             state.i18n.tr("osd_bitstream").to_string(),
         )
     } else if is_hdr {
         (
+            2,
             IconKind::Hdr10Badge,
             "HDR10",
             state.i18n.tr("specs_hdr_passthrough").to_string(),
         )
     } else if is_dts {
         (
+            3,
             IconKind::DtsBadge,
             "DTS-HD MA",
             state.i18n.tr("osd_bitstream").to_string(),
         )
-    } else if is_hires && state.stage_mode == StageMode::Audio && idle_sec < 3.5 {
-        let rem = (3.5 - idle_sec).max(0.05);
-        ctx.request_repaint_after(Duration::from_secs_f32(rem));
+    } else if is_hires && state.stage_mode == StageMode::Audio {
         (
+            4,
             IconKind::HiResWave,
             "Hi-Res Audio",
             state.i18n.tr("osd_lossless").to_string(),
         )
     } else {
+        ctx.data_mut(|d| d.remove_temp::<CertOsdTrack>(Id::unique("candy_format_cert_track")));
         return;
     };
+
+    let track_key = crate::components::motion::hash_key(&(
+        state.current_index,
+        &state.filename,
+        badge_tag,
+    ));
+    let now = Instant::now();
+    let started_at = ctx.data_mut(|d| {
+        let track = d.get_temp_mut_or_insert_with(Id::unique("candy_format_cert_track"), || {
+            CertOsdTrack {
+                key: track_key,
+                started_at: now,
+            }
+        });
+        if track.key != track_key {
+            track.key = track_key;
+            track.started_at = now;
+        }
+        track.started_at
+    });
+
+    let in_dur = crate::components::motion::motion_secs(220.0);
+    let out_dur = crate::components::motion::motion_secs(280.0);
+    let hold_until = 4.0f32;
+    let total_dur = hold_until + out_dur;
+    let elapsed = now.saturating_duration_since(started_at).as_secs_f32();
+    if elapsed >= total_dur {
+        return;
+    }
+
+    let (alpha, slide_x) = if elapsed < in_dur {
+        let p = crate::components::motion::ease_out_quint((elapsed / in_dur).clamp(0.0, 1.0));
+        ctx.request_repaint();
+        (p, crate::components::motion::travel_px(12.0) * (1.0 - p))
+    } else if elapsed < hold_until {
+        let wait = (hold_until - elapsed).max(0.016);
+        ctx.request_repaint_after(Duration::from_secs_f32(wait));
+        (1.0, 0.0)
+    } else {
+        let p = crate::components::motion::ease_out_quint(
+            ((elapsed - hold_until) / out_dur).clamp(0.0, 1.0),
+        );
+        ctx.request_repaint();
+        (1.0 - p, crate::components::motion::travel_px(6.0) * p)
+    };
+    if alpha <= 0.005 {
+        return;
+    }
 
     let top_y = stage_rect.top() + if state.chrome_visible() { 54.0 } else { 18.0 };
     let icon_w = (22.0 * kind.aspect_ratio()).ceil().max(24.0);
     Area::new(Id::unique("candy_format_cert_osd"))
-        .fixed_pos(Pos2::new(stage_rect.right() - 22.0, top_y))
+        .fixed_pos(Pos2::new(stage_rect.right() - 22.0 + slide_x, top_y))
         .pivot(Align2::RIGHT_TOP)
         .order(Order::Middle)
         .fade_in(false)
         .interactable(false)
         .show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
             Frame::new()
                 .fill(tokens.l_osd_badge)
                 .stroke(Stroke::new(1.0, tokens.border_osd))
@@ -1038,7 +1106,7 @@ fn render_error_recovery_card(
     }
 }
 
-/// Right-Click Context Menus (`p: 6, r: 12, l3_modal, border_modal`, `h: 30` rows + scrollable clamp).
+/// Right-Click Context Menus (`p: 6, r: 12, l3_modal, border_modal`, `h: 26` rows, scroll only on tiny windows).
 fn render_context_menu(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -1046,12 +1114,14 @@ fn render_context_menu(
     menu: ContextMenuKind,
     tokens: &ThemeTokens,
 ) {
-    let max_menu_h = (stage_rect.height() - 24.0).max(120.0);
-    let (raw_pos, width, est_h, anchor_above) = match &menu {
-        ContextMenuKind::Canvas { pos } => (*pos, 264.0, 560.0f32.min(max_menu_h), false),
-        ContextMenuKind::PlaylistRow { pos, .. } => (*pos, 224.0, 210.0f32.min(max_menu_h), false),
-        ContextMenuKind::Timeline { pos, .. } => (*pos, 232.0, 264.0f32.min(max_menu_h), true),
+    let max_menu_h = (stage_rect.height() - 20.0).max(120.0);
+    let (raw_pos, width, natural_h, anchor_above) = match &menu {
+        ContextMenuKind::Canvas { pos } => (*pos, 252.0, 496.0f32, false),
+        ContextMenuKind::PlaylistRow { pos, .. } => (*pos, 214.0, 180.0f32, false),
+        ContextMenuKind::Timeline { pos, .. } => (*pos, 224.0, 226.0f32, true),
     };
+    let needs_scroll = natural_h > max_menu_h;
+    let est_h = natural_h.min(max_menu_h);
     let pos_x = raw_pos.x.clamp(
         stage_rect.left() + 8.0,
         (stage_rect.right() - width - 8.0).max(stage_rect.left() + 8.0),
@@ -1101,14 +1171,12 @@ fn render_context_menu(
                     color: Color32::from_black_alpha(150),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(width - 12.0);
-                    ScrollArea::vertical()
-                        .id_salt("candy_ctx_menu_scroll")
-                        .max_height((max_menu_h - 12.0).max(100.0))
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            match &menu {
+                    let inner_w = width - 12.0;
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    let mut render_items = |ui: &mut egui::Ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        match &menu {
                                 ContextMenuKind::Canvas { .. } => {
                                     let play_lbl = if state.active_paused() {
                                         state.i18n.tr("tip_play").to_string()
@@ -1241,7 +1309,7 @@ fn render_context_menu(
                                     // inline Window Size preset chip row (`0.5x | 1.0x | 1.5x | 2.0x`), disabled on Empty/Mini
                                     let scale_disabled = is_empty || state.mini_mode;
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new(ui.available_width(), 30.0),
+                                        Vec2::new(ui.available_width(), 28.0),
                                         Layout::right_to_left(Align::Center),
                                         |ui| {
                                             let presets = ["0.5x", "1.0x", "1.5x", "2.0x"];
@@ -1683,7 +1751,16 @@ fn render_context_menu(
                                     }
                                 }
                             }
-                        });
+                    };
+                    if needs_scroll {
+                        ScrollArea::vertical()
+                            .id_salt("candy_ctx_menu_scroll")
+                            .max_height((max_menu_h - 12.0).max(100.0))
+                            .auto_shrink([false, true])
+                            .show(ui, render_items);
+                    } else {
+                        render_items(ui);
+                    }
                 });
         });
 

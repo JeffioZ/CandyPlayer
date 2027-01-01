@@ -20,7 +20,7 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
     let is_empty = state.stage_mode == StageMode::Empty;
     let is_audio = state.is_audio_stage();
     let is_mini_width = rect.width() < 640.0;
-    let slide_y = -crate::components::motion::travel_px(4.0) * (1.0 - hud_t);
+    let slide_y = -crate::components::motion::travel_px(8.0) * (1.0 - hud_t);
     let bar_h = 40.0;
     let bar_rect = Rect::from_min_max(
         Pos2::new(rect.left(), rect.top() + slide_y),
@@ -29,29 +29,49 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
 
     let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
 
-    // Paint smooth 54px top vertical fade scrim (`#090b0fc2 -> #090b0f00`) on ALL non-empty stages (Video & Audio).
+    // Paint continuous GPU-interpolated 68px top vertical fade scrim (`#090B0F` smooth cubic-like ease to exact 0)
+    // using a single vertex-colored `egui::epaint::Mesh` (zero staircase banding, zero overlap seams).
     if !is_empty {
-        let scrim_total_h = 54.0;
-        let bands = 8usize;
-        let band_h = scrim_total_h / (bands as f32);
+        let scrim_total_h = 68.0;
+        let segments = 24usize;
         let painter = ctx.layer_painter(egui::LayerId::new(
             Order::Middle,
             Id::unique("candy_titlebar_scrim"),
         ));
-        for i in 0..bands {
-            let frac = (i as f32 + 0.5) / (bands as f32);
-            let alpha = ((1.0 - frac).powf(1.5) * 194.0 * hud_t).round().clamp(0.0, 255.0) as u8;
-            let y0 = bar_rect.top() + (i as f32) * band_h;
-            let band_rect = Rect::from_min_max(
-                Pos2::new(bar_rect.left(), y0),
-                Pos2::new(bar_rect.right(), y0 + band_h + 0.5),
-            );
-            painter.rect_filled(
-                band_rect,
-                0.0,
-                Color32::from_rgba_unmultiplied(0x09, 0x0B, 0x0F, alpha),
-            );
+        let mut mesh = egui::epaint::Mesh::default();
+        mesh.vertices.reserve((segments + 1) * 2);
+        mesh.indices.reserve(segments * 6);
+        let left = bar_rect.left();
+        let right = bar_rect.right();
+        let top = bar_rect.top();
+        for i in 0..=segments {
+            let u = (i as f32) / (segments as f32);
+            let alpha = if i == segments {
+                0
+            } else {
+                ((1.0 - u).powf(2.2) * 188.0 * hud_t)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            let color = Color32::from_rgba_unmultiplied(0x09, 0x0B, 0x0F, alpha);
+            let y = top + u * scrim_total_h;
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(left, y),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(right, y),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+            if i < segments {
+                let base = (i * 2) as u32;
+                mesh.indices
+                    .extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+            }
         }
+        painter.add(egui::Shape::mesh(mesh));
     }
 
     // Reserve right-side width so long filenames always truncate cleanly before hitting right controls.

@@ -180,6 +180,9 @@ struct ActiveRuntime {
     last_taskbar_sync: Instant,
     #[cfg(target_family = "windows")]
     audio_watchdog: AudioEndpointWatchdog,
+    os_drag_in_progress: bool,
+    clear_primary_button_next_frame: bool,
+    last_pointer_pos: egui::Pos2,
     next_repaint_at: Option<Instant>,
 }
 
@@ -503,6 +506,9 @@ impl CandyShellRunner {
             last_taskbar_sync: Instant::now(),
             #[cfg(target_family = "windows")]
             audio_watchdog: AudioEndpointWatchdog::new(),
+            os_drag_in_progress: false,
+            clear_primary_button_next_frame: false,
+            last_pointer_pos: egui::Pos2::ZERO,
             next_repaint_at: None,
         });
         Ok(())
@@ -625,13 +631,40 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
                     rt.next_repaint_at = Some(Instant::now() + Duration::from_millis(200));
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = rt.window.scale_factor().max(0.5);
+                rt.last_pointer_pos =
+                    egui::Pos2::new((position.x / scale) as f32, (position.y / scale) as f32);
+                if rt.os_drag_in_progress {
+                    rt.os_drag_in_progress = false;
+                    rt.clear_primary_button_next_frame = true;
+                    rt.window.request_redraw();
+                }
+            }
             WindowEvent::CursorEntered { .. } => {
                 rt.app.on_cursor_entered();
                 rt.window.request_redraw();
             }
             WindowEvent::CursorLeft { .. } => {
+                if rt.os_drag_in_progress {
+                    rt.os_drag_in_progress = false;
+                    rt.clear_primary_button_next_frame = true;
+                }
                 rt.app.on_cursor_left();
                 rt.window.request_redraw();
+            }
+            WindowEvent::Focused(false) => {
+                if rt.os_drag_in_progress {
+                    rt.os_drag_in_progress = false;
+                    rt.clear_primary_button_next_frame = true;
+                    rt.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Released,
+                ..
+            } => {
+                rt.os_drag_in_progress = false;
             }
             WindowEvent::Moved(_) => {
                 sync_window_chrome_state(rt);
@@ -860,6 +893,7 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
         let video_active = rt.app.is_active_d3d11_video();
         host.set_video_layer_active(video_active);
         host.set_fullscreen_chrome(rt.app.is_fullscreen());
+        host.set_mini_transparent_chrome(rt.app.is_mini_mode());
         host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
     }
     #[cfg(target_os = "macos")]
@@ -867,7 +901,19 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
         host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
     }
 
-    let raw_input = rt.egui_state.take_egui_input(&rt.window);
+    let mut raw_input = rt.egui_state.take_egui_input(&rt.window);
+    if rt.clear_primary_button_next_frame {
+        rt.clear_primary_button_next_frame = false;
+        raw_input.events.push(egui::Event::PointerButton {
+            pos: rt.last_pointer_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        raw_input
+            .events
+            .push(egui::Event::PointerMoved(rt.last_pointer_pos));
+    }
     let full_output = rt.egui_ctx.run_ui(raw_input, |ui| {
         rt.app.ui(ui);
     });
@@ -876,6 +922,7 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
         .handle_platform_output(&rt.window, full_output.platform_output);
 
     let mut actions = Vec::new();
+    let mut started_os_drag = false;
     if let Some(vp_out) = full_output.viewport_output.get(&ViewportId::ROOT) {
         let mut forward_cmds = Vec::with_capacity(vp_out.commands.len());
         for cmd in &vp_out.commands {
@@ -898,8 +945,13 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
                 #[cfg(target_family = "windows")]
                 ViewportCommand::StartDrag if rt.hdr_host.is_some() => {
                     if let Some(host) = &rt.hdr_host {
+                        started_os_drag = true;
                         host.begin_synchronized_drag();
                     }
+                }
+                ViewportCommand::StartDrag | ViewportCommand::BeginResize(_) => {
+                    started_os_drag = true;
+                    forward_cmds.push(cmd.clone());
                 }
                 other => forward_cmds.push(other.clone()),
             }
@@ -911,6 +963,11 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
             &rt.window,
             &mut actions,
         );
+        if started_os_drag {
+            rt.os_drag_in_progress = true;
+            rt.clear_primary_button_next_frame = true;
+            rt.window.request_redraw();
+        }
         rt.next_repaint_at = if vp_out.repaint_delay.is_zero() {
             Some(Instant::now())
         } else if vp_out.repaint_delay < Duration::from_secs(3600) {
