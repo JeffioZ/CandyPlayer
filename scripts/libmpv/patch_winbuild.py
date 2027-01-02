@@ -335,7 +335,9 @@ def patch_libplacebo_cmake(path: Path, dry_run: bool, win7_compat: bool) -> None
     if not win7_compat or not path.exists():
         return
     original = path.read_text(encoding="utf-8")
-    text, removed_deps = strip_depends_block(original, {"vulkan"})
+    # Keep header-only `vulkan-header` (needed by libplacebo's `vulkan_stubs.c` even with `-Dvulkan=disabled`),
+    # while dropping the `vulkan` loader package so `vulkan-1.dll` is never linked.
+    text = re.sub(r"^([ \t]+)vulkan\s*$", r"\1vulkan-header", original, flags=re.MULTILINE)
     text = re.sub(
         r"^[ \t]*-Dvulkan-registry=[^\n]*$",
         "        -Dvulkan=disabled",
@@ -345,7 +347,7 @@ def patch_libplacebo_cmake(path: Path, dry_run: bool, win7_compat: bool) -> None
     if "-Dvulkan=disabled" not in text:
         text = text.replace("-Dd3d11=enabled", "-Dd3d11=enabled\n        -Dvulkan=disabled", 1)
     if text != original:
-        print(f"[libplacebo.cmake] disabled vulkan for Win7 SP1 (removed deps: {removed_deps})")
+        print("[libplacebo.cmake] swapped vulkan -> vulkan-header + -Dvulkan=disabled for Win7 SP1")
         if not dry_run:
             path.write_text(text, encoding="utf-8")
 
