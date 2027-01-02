@@ -1023,10 +1023,12 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
 
     #[cfg(target_family = "windows")]
     {
-        if candy_platform::windows::window_anim::take_user_manual_resized() {
+        let resized = candy_platform::windows::window_anim::take_user_manual_resized().is_some();
+        let moved = candy_platform::windows::window_anim::take_user_manual_moved().is_some();
+        if resized {
             rt.app.on_manual_window_resized();
             persist_window_geometry(rt);
-        } else if candy_platform::windows::window_anim::take_user_manual_moved() {
+        } else if moved {
             persist_window_geometry(rt);
         }
     }
