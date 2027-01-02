@@ -8,14 +8,17 @@
 //! - right-side order: `[Speed] [Video] [Audio] [Sub/Lyrics] | [Playlist] [MoreDots] [Fullscreen]`
 
 use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect, primary_play_button};
-use crate::components::widgets::show_tooltip_pill;
+use crate::components::widgets::{
+    paint_galley_centered_y, paint_text_centered_y, paint_top_specular_line, show_tooltip_pill,
+};
 use crate::state::{ActivePopover, ContextMenuKind, PlayerState, StageMode};
 use crate::theme::tokens::{
-    FONT_XS, RADIUS_PILL, RADIUS_POPOVER, RADIUS_SM, ThemeTokens, format_timecode,
+    FONT_SM, FONT_XS, RADIUS_PILL, RADIUS_POPOVER, RADIUS_SM, ThemeTokens, font_mono_semibold,
+    format_timecode,
 };
 use egui::{
     Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, RichText, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2,
+    Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use std::time::{Duration, Instant};
 
@@ -50,19 +53,15 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
             ui.set_min_size(Vec2::new(capsule_w, capsule_h));
             ui.set_max_size(Vec2::new(capsule_w, capsule_h));
 
-            Frame::new()
+            let cap_resp = Frame::new()
                 .fill(tokens.l1_chrome)
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
                 .corner_radius(CornerRadius::same(RADIUS_POPOVER))
                 .inner_margin(Margin::symmetric(12, 6))
-                .shadow(Shadow {
-                    offset: [0, 8],
-                    blur: 24,
-                    spread: 0,
-                    color: Color32::from_black_alpha(128),
-                })
+                .shadow(tokens.shadow_chrome())
                 .show(ui, |ui| {
-                    // Row 1: Timeline rail + 58px/64px monospace timecodes
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    // Row 1: Timeline rail + 58px/64px monospace timecodes (`20px`)
                     render_timeline_row(
                         state,
                         ui,
@@ -73,9 +72,9 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                         &mut timeline_preview,
                     );
 
-                    ui.add_space(3.0);
+                    ui.add_space(4.0);
 
-                    // Row 2: Left transport | Volume   ||   Right [Speed] [Video] [Audio] [Sub/Lyrics] | [Playlist] [MoreDots] [Fullscreen]
+                    // Row 2: Left transport | Volume   ||   Right [Speed] [Video] [Audio] [Sub/Lyrics] | [Playlist] [MoreDots] [Fullscreen] (`34px`)
                     ui.allocate_ui_with_layout(
                         Vec2::new(capsule_w - 24.0, 34.0),
                         Layout::left_to_right(Align::Center),
@@ -437,20 +436,21 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 }
                             }
 
-                            // 7. Speed pill (`h: 32px`, `12px` mono, borderless, shows hold_speed when active)
+                            // 7. Speed pill (`h: 32px`, `12px` mono semibold, borderless, shows hold_speed when active)
                             let display_speed = state.ui.hold_speed_active.unwrap_or(state.speed);
                             let speed_open = state.active_popover == Some(ActivePopover::Speed);
-                            let speed_modified =
-                                (display_speed - 1.0).abs() > 0.02 || state.ui.hold_speed_active.is_some();
+                            let speed_modified = (display_speed - 1.0).abs() > 0.02
+                                || state.ui.hold_speed_active.is_some();
                             let speed_label =
                                 if (display_speed - display_speed.round()).abs() < 0.01 {
                                     format!("{:.1}x", display_speed)
                                 } else {
                                     format!("{:.2}x", display_speed)
                                 };
+                            let speed_font = font_mono_semibold(FONT_SM);
                             let sg = ui.painter().layout_no_wrap(
                                 speed_label.clone(),
-                                FontId::monospace(12.0),
+                                speed_font.clone(),
                                 tokens.fg_secondary,
                             );
                             let sp_w = (sg.size().x + 14.0).max(40.0).ceil();
@@ -499,11 +499,14 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             } else {
                                 tokens.fg_secondary
                             };
-                            ui.painter().text(
-                                sp_rect.center(),
-                                Align2::CENTER_CENTER,
+                            paint_text_centered_y(
+                                ui,
+                                ui.painter(),
+                                sp_rect.center().x,
+                                sp_rect.center().y,
+                                Align::Center,
                                 &speed_label,
-                                FontId::monospace(12.0),
+                                speed_font,
                                 sp_col,
                             );
                             if !is_empty && speed_resp.hovered() {
@@ -520,9 +523,16 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                         });
                     });
                 });
+            paint_top_specular_line(
+                ui.painter(),
+                cap_resp.response.rect,
+                f32::from(RADIUS_POPOVER),
+                hud_t,
+                ctx.pixels_per_point(),
+            );
         });
 
-    // Floating vertical Volume micro-popover (`44×148px`, `Order::Tooltip`, `140ms` leave grace, 0-FPS idle while hovered)
+    // Floating vertical Volume micro-popover (`44×152px`, `Order::Tooltip`, `140ms` leave grace, 0-FPS idle while hovered)
     let now = Instant::now();
     if vol_btn_hovered
         && hud_t > 0.35
@@ -579,12 +589,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                     .stroke(Stroke::new(1.0, tokens.border_osd))
                     .corner_radius(CornerRadius::same(7))
                     .inner_margin(Margin::symmetric(8, 4))
-                    .shadow(Shadow {
-                        offset: [0, 4],
-                        blur: 14,
-                        spread: 0,
-                        color: Color32::from_black_alpha(130),
-                    })
+                    .shadow(tokens.shadow_tooltip())
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
@@ -593,7 +598,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(title)
-                                            .size(10.5)
+                                            .size(FONT_XS)
                                             .color(tokens.fg_secondary),
                                     )
                                     .truncate(),
@@ -602,8 +607,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(tc)
-                                        .font(FontId::monospace(FONT_XS))
-                                        .strong()
+                                        .font(font_mono_semibold(FONT_XS))
                                         .color(tokens.fg_primary),
                                 )
                                 .wrap_mode(egui::TextWrapMode::Extend),
@@ -645,26 +649,31 @@ fn tagged_icon_button(
 ) -> egui::Response {
     let resp = icon_button(ui, atlas, kind, 32.0, 16.0, tokens, active, disabled);
     if let Some(tag) = badge {
-        let font = FontId::monospace(8.5);
+        let font = font_mono_semibold(10.0);
         let disp = crate::components::widgets::truncate_text_to_width(ui, tag, font.clone(), 22.0);
-        let text_w = ui
+        let galley = ui
             .painter()
-            .layout_no_wrap(disp.clone(), font.clone(), tokens.accent_primary_hover)
-            .size()
-            .x
-            .ceil();
-        let pill_w = (text_w + 5.0).clamp(12.0, 26.0);
+            .layout_no_wrap(disp.clone(), font.clone(), tokens.accent_primary_hover);
+        let pill_w = (galley.size().x + 5.0).clamp(13.0, 26.0).ceil();
         let br = Rect::from_min_size(
-            Pos2::new((resp.rect.right() - pill_w - 1.0).max(resp.rect.left() + 1.0), resp.rect.top() + 1.0),
-            Vec2::new(pill_w, 11.0),
+            Pos2::new(
+                (resp.rect.right() - pill_w - 1.0).max(resp.rect.left() + 1.0),
+                resp.rect.top() + 1.0,
+            ),
+            Vec2::new(pill_w, 12.0),
         );
         ui.painter()
             .rect_filled(br, CornerRadius::same(3), tokens.selected_row_bg);
-        ui.painter().with_clip_rect(br).text(
-            br.center(),
-            Align2::CENTER_CENTER,
+        let clipped = ui.painter().with_clip_rect(br);
+        paint_galley_centered_y(
+            ui,
+            &clipped,
+            br.center().x,
+            br.center().y,
+            Align::Center,
             &disp,
-            font,
+            &font,
+            galley,
             tokens.accent_primary_hover,
         );
     }
@@ -694,17 +703,12 @@ fn render_vertical_volume_popover(
         .interactable(interactable)
         .show(ctx, |ui| {
             ui.multiply_opacity(alpha);
-            Frame::new()
+            let frame_resp = Frame::new()
                 .fill(tokens.l2_popover)
                 .stroke(Stroke::new(1.0, tokens.border_glass))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::symmetric(6, 10))
-                .shadow(Shadow {
-                    offset: [0, 8],
-                    blur: 22,
-                    spread: 0,
-                    color: Color32::from_black_alpha(150),
-                })
+                .shadow(tokens.shadow_dropdown())
                 .show(ui, |ui| {
                     ui.set_min_size(Vec2::new(pop_w - 12.0, pop_h - 20.0));
                     ui.set_max_size(Vec2::new(pop_w - 12.0, pop_h - 20.0));
@@ -722,7 +726,7 @@ fn render_vertical_volume_popover(
                                     "{}%",
                                     if state.muted { 0 } else { state.volume }
                                 ))
-                                .font(FontId::monospace(10.5))
+                                .font(font_mono_semibold(FONT_XS))
                                 .color(vol_col),
                             )
                             .wrap_mode(egui::TextWrapMode::Extend),
@@ -783,6 +787,13 @@ fn render_vertical_volume_popover(
                         }
                     });
                 });
+            paint_top_specular_line(
+                ui.painter(),
+                frame_resp.response.rect,
+                12.0,
+                alpha,
+                ctx.pixels_per_point(),
+            );
         });
 
     let pop_rect = resp.response.rect.expand(6.0);
@@ -835,195 +846,205 @@ fn render_timeline_row(
     let mut seek_target: Option<f64> = None;
     let mut ctx_menu_target: Option<(Pos2, f64)> = None;
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (lr, _) = ui.allocate_exact_size(Vec2::new(58.0, 18.0), Sense::hover());
-        ui.painter().text(
-            Pos2::new(lr.left() + 2.0, lr.center().y),
-            Align2::LEFT_CENTER,
-            &left_label,
-            FontId::monospace(FONT_XS),
-            tokens.fg_secondary.gamma_multiply(tc_alpha),
-        );
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, 20.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (lr, _) = ui.allocate_exact_size(Vec2::new(58.0, 20.0), Sense::hover());
+            paint_text_centered_y(
+                ui,
+                ui.painter(),
+                lr.left() + 2.0,
+                lr.center().y,
+                Align::Min,
+                &left_label,
+                FontId::monospace(FONT_XS),
+                tokens.fg_secondary.gamma_multiply(tc_alpha),
+            );
 
-        let reserved = if show_right_time {
-            58.0 + 64.0 + 16.0
-        } else {
-            58.0 + 8.0
-        };
-        let rail_w = (row_w - reserved).max(60.0);
-        let (rail_rect, resp) = ui.allocate_exact_size(
-            Vec2::new(rail_w, 18.0),
-            if is_empty {
-                Sense::hover()
+            let reserved = if show_right_time {
+                58.0 + 64.0 + 16.0
             } else {
-                Sense::click_and_drag()
-            },
-        );
-        let expanded = !is_empty && (resp.hovered() || resp.dragged());
-        let hover_t = crate::components::motion::animate_presence_cubic(
-            ui.ctx(),
-            "candy_timeline_rail_hover",
-            expanded,
-            130.0,
-            130.0,
-        );
-        let track_h = 3.0 + 2.5 * hover_t;
-        let track_rect =
-            Rect::from_center_size(rail_rect.center(), Vec2::new(rail_rect.width(), track_h));
-        let ratio = if dur > 0.1 {
-            (pos / dur).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-
-        let painter = ui.painter();
-        painter.rect_filled(
-            track_rect,
-            CornerRadius::same(RADIUS_PILL),
-            tokens.slider_track.gamma_multiply(tc_alpha),
-        );
-
-        // Filled progress (painted BEFORE A-B highlight so A-B loop range stays visible on top!)
-        let fill_w = track_rect.width() * ratio;
-        if fill_w > 0.5 && !is_empty {
-            painter.rect_filled(
-                Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_h)),
-                CornerRadius::same(RADIUS_PILL),
-                tokens.accent_primary,
-            );
-        }
-
-        // A-B loop highlight range painted AFTER progress fill
-        if !is_empty
-            && dur > 0.1
-            && let Some(a) = state.ab_loop_a
-        {
-            let ar = (a / dur).clamp(0.0, 1.0) as f32;
-            let br = state
-                .ab_loop_b
-                .map(|b| (b / dur).clamp(0.0, 1.0) as f32)
-                .unwrap_or((ar + 0.015).min(1.0));
-            let ab_rect = Rect::from_min_max(
-                Pos2::new(track_rect.left() + track_rect.width() * ar, track_rect.top()),
-                Pos2::new(
-                    track_rect.left() + track_rect.width() * br.max(ar + 0.008),
-                    track_rect.bottom(),
-                ),
-            );
-            painter.rect_filled(ab_rect, CornerRadius::same(RADIUS_PILL), tokens.accent_hdr);
-        }
-
-        // Chapter tick markers
-        if !is_empty && dur > 1.0 && !state.telemetry.chapters.is_empty() {
-            for ch in &state.telemetry.chapters {
-                let cr = (ch.start_sec / dur).clamp(0.0, 1.0) as f32;
-                if cr > 0.01 && cr < 0.99 {
-                    let cx = track_rect.left() + track_rect.width() * cr;
-                    painter.rect_filled(
-                        Rect::from_center_size(
-                            Pos2::new(cx, track_rect.center().y),
-                            Vec2::new(1.5, track_h + 2.0),
-                        ),
-                        0.0,
-                        Color32::from_white_alpha(150),
-                    );
-                }
-            }
-        }
-
-        // Smoothly scaling glowing playhead thumb on hover/drag
-        if hover_t > 0.01 && !is_empty {
-            let tx = track_rect.left() + fill_w;
-            let center = Pos2::new(tx, track_rect.center().y);
-            painter.circle_filled(
-                center,
-                8.5 * hover_t,
-                tokens.accent_primary.gamma_multiply(0.32 * hover_t),
-            );
-            painter.circle_filled(
-                center,
-                5.5 * hover_t,
-                tokens.playhead_thumb.gamma_multiply(hover_t),
-            );
-        }
-        if expanded {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-
-        // Export hover scrub preview coordinates to top-level Tooltip Area (zero clipping!)
-        if expanded
-            && dur > 0.1
-            && let Some(pointer) = resp.hover_pos().or_else(|| resp.interact_pointer_pos())
-        {
-            let hr = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
-            let preview_sec = f64::from(hr) * dur;
-            let preview_tc = format_timecode(preview_sec, false);
-            let ch_title = state
-                .telemetry
-                .chapters
-                .iter()
-                .rposition(|c| preview_sec + 0.25 >= c.start_sec)
-                .and_then(|i| state.telemetry.chapters.get(i))
-                .map(|c| c.title.clone());
-            let anchor = Pos2::new(
-                pointer
-                    .x
-                    .clamp(track_rect.left() + 26.0, track_rect.right() - 26.0),
-                track_rect.top()
-                    - 10.0
-                    + crate::components::motion::travel_px(3.0) * (1.0 - hover_t),
-            );
-            *timeline_preview = Some((anchor, preview_tc, ch_title, hover_t));
-        }
-
-        if !is_empty && dur > 0.1 {
-            if resp.secondary_clicked()
-                && let Some(pointer) = resp.interact_pointer_pos()
-            {
-                let r = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
-                ctx_menu_target = Some((pointer, f64::from(r) * dur));
-            } else if (resp.clicked() || resp.dragged())
-                && let Some(pointer) = resp.interact_pointer_pos()
-            {
-                let r = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
-                seek_target = Some(f64::from(r) * dur);
-            }
-        }
-
-        if show_right_time {
-            let (rr, right_resp) = ui.allocate_exact_size(
-                Vec2::new(64.0, 18.0),
+                58.0 + 8.0
+            };
+            let rail_w = (row_w - reserved).max(60.0);
+            let (rail_rect, resp) = ui.allocate_exact_size(
+                Vec2::new(rail_w, 20.0),
                 if is_empty {
                     Sense::hover()
                 } else {
-                    Sense::click()
+                    Sense::click_and_drag()
                 },
             );
-            ui.painter().text(
-                Pos2::new(rr.right() - 2.0, rr.center().y),
-                Align2::RIGHT_CENTER,
-                &right_label,
-                FontId::monospace(FONT_XS),
-                if !is_empty && right_resp.hovered() {
-                    tokens.fg_primary
-                } else {
-                    tokens.fg_muted.gamma_multiply(tc_alpha)
-                },
+            let expanded = !is_empty && (resp.hovered() || resp.dragged());
+            let hover_t = crate::components::motion::animate_presence_cubic(
+                ui.ctx(),
+                "candy_timeline_rail_hover",
+                expanded,
+                130.0,
+                130.0,
             );
-            if !is_empty && right_resp.hovered() {
+            let track_h = 3.0 + 2.5 * hover_t;
+            let track_rect =
+                Rect::from_center_size(rail_rect.center(), Vec2::new(rail_rect.width(), track_h));
+            let ratio = if dur > 0.1 {
+                (pos / dur).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+
+            let painter = ui.painter();
+            painter.rect_filled(
+                track_rect,
+                CornerRadius::same(RADIUS_PILL),
+                tokens.slider_track.gamma_multiply(tc_alpha),
+            );
+
+            // Filled progress (painted BEFORE A-B highlight so A-B loop range stays visible on top!)
+            let fill_w = track_rect.width() * ratio;
+            if fill_w > 0.5 && !is_empty {
+                painter.rect_filled(
+                    Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_h)),
+                    CornerRadius::same(RADIUS_PILL),
+                    tokens.accent_primary,
+                );
+            }
+
+            // A-B loop highlight range painted AFTER progress fill
+            if !is_empty
+                && dur > 0.1
+                && let Some(a) = state.ab_loop_a
+            {
+                let ar = (a / dur).clamp(0.0, 1.0) as f32;
+                let br = state
+                    .ab_loop_b
+                    .map(|b| (b / dur).clamp(0.0, 1.0) as f32)
+                    .unwrap_or((ar + 0.015).min(1.0));
+                let ab_rect = Rect::from_min_max(
+                    Pos2::new(track_rect.left() + track_rect.width() * ar, track_rect.top()),
+                    Pos2::new(
+                        track_rect.left() + track_rect.width() * br.max(ar + 0.008),
+                        track_rect.bottom(),
+                    ),
+                );
+                painter.rect_filled(ab_rect, CornerRadius::same(RADIUS_PILL), tokens.accent_hdr);
+            }
+
+            // Chapter tick markers
+            if !is_empty && dur > 1.0 && !state.telemetry.chapters.is_empty() {
+                for ch in &state.telemetry.chapters {
+                    let cr = (ch.start_sec / dur).clamp(0.0, 1.0) as f32;
+                    if cr > 0.01 && cr < 0.99 {
+                        let cx = track_rect.left() + track_rect.width() * cr;
+                        painter.rect_filled(
+                            Rect::from_center_size(
+                                Pos2::new(cx, track_rect.center().y),
+                                Vec2::new(1.5, track_h + 2.0),
+                            ),
+                            0.0,
+                            Color32::from_white_alpha(150),
+                        );
+                    }
+                }
+            }
+
+            // Smoothly scaling glowing playhead thumb on hover/drag
+            if hover_t > 0.01 && !is_empty {
+                let tx = track_rect.left() + fill_w;
+                let center = Pos2::new(tx, track_rect.center().y);
+                painter.circle_filled(
+                    center,
+                    8.5 * hover_t,
+                    tokens.accent_primary.gamma_multiply(0.32 * hover_t),
+                );
+                painter.circle_filled(
+                    center,
+                    5.5 * hover_t,
+                    tokens.playhead_thumb.gamma_multiply(hover_t),
+                );
+            }
+            if expanded {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                *hover_tip = Some((
-                    rr,
-                    state.i18n.tr("tip_toggle_total_remaining").to_string(),
-                    None,
-                ));
             }
-            if !is_empty && right_resp.clicked() {
-                state.show_remaining_time = !state.show_remaining_time;
+
+            // Export hover scrub preview coordinates to top-level Tooltip Area (zero clipping!)
+            if expanded
+                && dur > 0.1
+                && let Some(pointer) = resp.hover_pos().or_else(|| resp.interact_pointer_pos())
+            {
+                let hr = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
+                let preview_sec = f64::from(hr) * dur;
+                let preview_tc = format_timecode(preview_sec, false);
+                let ch_title = state
+                    .telemetry
+                    .chapters
+                    .iter()
+                    .rposition(|c| preview_sec + 0.25 >= c.start_sec)
+                    .and_then(|i| state.telemetry.chapters.get(i))
+                    .map(|c| c.title.clone());
+                let anchor = Pos2::new(
+                    pointer
+                        .x
+                        .clamp(track_rect.left() + 26.0, track_rect.right() - 26.0),
+                    track_rect.top()
+                        - 10.0
+                        + crate::components::motion::travel_px(3.0) * (1.0 - hover_t),
+                );
+                *timeline_preview = Some((anchor, preview_tc, ch_title, hover_t));
             }
-        }
-    });
+
+            if !is_empty && dur > 0.1 {
+                if resp.secondary_clicked()
+                    && let Some(pointer) = resp.interact_pointer_pos()
+                {
+                    let r = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
+                    ctx_menu_target = Some((pointer, f64::from(r) * dur));
+                } else if (resp.clicked() || resp.dragged())
+                    && let Some(pointer) = resp.interact_pointer_pos()
+                {
+                    let r = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
+                    seek_target = Some(f64::from(r) * dur);
+                }
+            }
+
+            if show_right_time {
+                let (rr, right_resp) = ui.allocate_exact_size(
+                    Vec2::new(64.0, 20.0),
+                    if is_empty {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    },
+                );
+                paint_text_centered_y(
+                    ui,
+                    ui.painter(),
+                    rr.right() - 2.0,
+                    rr.center().y,
+                    Align::Max,
+                    &right_label,
+                    FontId::monospace(FONT_XS),
+                    if !is_empty && right_resp.hovered() {
+                        tokens.fg_primary
+                    } else {
+                        tokens.fg_muted.gamma_multiply(tc_alpha)
+                    },
+                );
+                if !is_empty && right_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    *hover_tip = Some((
+                        rr,
+                        state.i18n.tr("tip_toggle_total_remaining").to_string(),
+                        None,
+                    ));
+                }
+                if !is_empty && right_resp.clicked() {
+                    state.show_remaining_time = !state.show_remaining_time;
+                }
+            }
+        },
+    );
 
     if let Some((pos, sec)) = ctx_menu_target {
         state.ui.context_menu = Some(ContextMenuKind::Timeline { pos, sec });

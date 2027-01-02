@@ -93,6 +93,13 @@ pub trait UiRenderer {
     fn update_scale_factor(&mut self, width_px: u32, height_px: u32, _scale: f32) {
         self.resize(width_px, height_px);
     }
+    /// Safe upper bound for `egui` font/image atlas textures (guards legacy Win7/GL 2048px GPUs).
+    fn max_texture_side(&self) -> usize {
+        4096
+    }
+    /// Clear any latched video frame surface when switching tracks or leaving Video mode
+    /// (prevents stale PQ-as-sRGB flashes on macOS Metal IOSurface transitions).
+    fn reset_video_surface(&mut self) {}
     /// Toggle per-pixel transparent floating window chrome (used by macOS Metal in Mini Mode).
     fn set_mini_transparent(&mut self, _enabled: bool) {}
     fn paint(

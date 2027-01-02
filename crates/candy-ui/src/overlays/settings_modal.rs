@@ -7,13 +7,13 @@
 
 use crate::components::icons::{IconKind, paint_icon_in_rect, toggle_switch, toggle_switch_ex};
 use crate::components::widgets::{
-    ButtonTone, dropdown_select, modal_header_bar, paint_candy_checkbox_in, pill_group,
-    primary_button, secondary_button, settings_group, settings_row, settings_row_ex,
-    show_modal_dialog,
+    ButtonTone, dropdown_select, modal_header_bar, paint_candy_checkbox_in,
+    paint_galley_centered_y, paint_text_centered_y, pill_group, primary_button, secondary_button,
+    settings_group, settings_row, settings_row_ex, show_modal_dialog,
 };
 use crate::state::{PlayerState, SettingsTab, middle_elide_path};
 use crate::theme::loader::I18nDict;
-use crate::theme::tokens::{FONT_LG, FONT_MD, FONT_SM, FONT_XS, ThemeTokens};
+use crate::theme::tokens::{FONT_LG, FONT_MD, FONT_SM, FONT_XS, ThemeTokens, font_semibold};
 use candy_core::associations::{AssocCategory, ExtensionMediaRole, FORMAT_CATALOG};
 use candy_core::config::keymaps::{KeymapPreset, SHORTCUT_ACTIONS};
 use candy_core::config::settings::{
@@ -23,8 +23,8 @@ use candy_core::config::settings::{
 use candy_core::state::{AfterPlayAction, OsdStyle, PinMode};
 use candy_network::updater::UpdateStage;
 use egui::{
-    Align, Align2, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Pos2, Rect, ScrollArea,
-    Sense, Stroke, StrokeKind, Vec2,
+    Align, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
+    Stroke, StrokeKind, Vec2,
 };
 use std::time::{Duration, Instant};
 
@@ -98,11 +98,15 @@ pub fn render_settings_modal(
                                         Vec2::new(inner_w, 22.0),
                                         Sense::hover(),
                                     );
-                                    ui.painter().with_clip_rect(title_r).text(
-                                        Pos2::new(title_r.left() + 10.0, title_r.center().y),
-                                        Align2::LEFT_CENTER,
+                                    let clipped = ui.painter().with_clip_rect(title_r);
+                                    paint_text_centered_y(
+                                        ui,
+                                        &clipped,
+                                        title_r.left() + 10.0,
+                                        title_r.center().y,
+                                        Align::Min,
                                         state.i18n.tr("settings_title"),
-                                        FontId::proportional(FONT_LG),
+                                        font_semibold(FONT_LG),
                                         tokens.fg_primary,
                                     );
                                     ui.add_space(10.0);
@@ -215,19 +219,32 @@ pub fn render_settings_modal(
                                             );
                                             let lbl_clip = Rect::from_min_max(
                                                 Pos2::new(r.left() + 35.0, r.top()),
-                                                Pos2::new((r.right() - 6.0).max(r.left() + 40.0), r.bottom()),
+                                                Pos2::new(
+                                                    (r.right() - 6.0).max(r.left() + 40.0),
+                                                    r.bottom(),
+                                                ),
                                             );
-                                            let disp = crate::components::widgets::truncate_text_to_width(
+                                            let nav_font = if active {
+                                                font_semibold(FONT_MD)
+                                            } else {
+                                                FontId::proportional(FONT_MD)
+                                            };
+                                            let disp =
+                                                crate::components::widgets::truncate_text_to_width(
+                                                    ui,
+                                                    label,
+                                                    nav_font.clone(),
+                                                    lbl_clip.width(),
+                                                );
+                                            let clipped = ui.painter().with_clip_rect(lbl_clip);
+                                            paint_text_centered_y(
                                                 ui,
-                                                label,
-                                                FontId::proportional(FONT_MD),
-                                                lbl_clip.width(),
-                                            );
-                                            ui.painter().with_clip_rect(lbl_clip).text(
-                                                Pos2::new(r.left() + 35.0, r.center().y),
-                                                Align2::LEFT_CENTER,
+                                                &clipped,
+                                                r.left() + 35.0,
+                                                r.center().y,
+                                                Align::Min,
                                                 &disp,
-                                                FontId::proportional(FONT_MD),
+                                                nav_font,
                                                 fg,
                                             );
                                             if resp.hovered() {
@@ -258,7 +275,7 @@ pub fn render_settings_modal(
                                         draw_nav(ui);
                                     }
 
-                                    // Bottom sidebar footer (`border_t`, `vX.Y.Z · 便携版` + optional update pill)
+                                    // Bottom sidebar footer (`border_t`, `vX.Y.Z` or `vX.Y.Z · 便携版` + optional update pill)
                                     let rem_h = (ui.available_height() - footer_h).max(6.0);
                                     ui.add_space(rem_h);
                                     let (foot_r, _) = ui.allocate_exact_size(
@@ -272,15 +289,15 @@ pub fn render_settings_modal(
                                         ],
                                         Stroke::new(1.0, tokens.border_subtle),
                                     );
-                                    let mode_tag = format!(
-                                        "v{} · {}",
-                                        env!("CARGO_PKG_VERSION"),
-                                        state.i18n.tr(if state.is_portable {
-                                            "portable_badge"
-                                        } else {
-                                            "standard_badge"
-                                        })
-                                    );
+                                    let mode_tag = if state.is_portable {
+                                        format!(
+                                            "v{} · {}",
+                                            env!("CARGO_PKG_VERSION"),
+                                            state.i18n.tr("portable_badge")
+                                        )
+                                    } else {
+                                        format!("v{}", env!("CARGO_PKG_VERSION"))
+                                    };
                                     let foot_cy = foot_r.top() + 18.0;
                                     let update_pill = match &state.ui.update_stage {
                                         UpdateStage::UpToDate { .. } => Some((
@@ -298,9 +315,10 @@ pub fn render_settings_modal(
                                     };
                                     let mut tag_right_lim = foot_r.right() - 6.0;
                                     if let Some((bg, fg, lbl)) = update_pill {
+                                        let pill_font = FontId::proportional(FONT_XS);
                                         let g = ui.painter().layout_no_wrap(
                                             lbl.clone(),
-                                            FontId::proportional(FONT_XS),
+                                            pill_font.clone(),
                                             fg,
                                         );
                                         let pw = (g.size().x + 12.0).ceil();
@@ -313,11 +331,15 @@ pub fn render_settings_modal(
                                             CornerRadius::same(99),
                                             bg,
                                         );
-                                        ui.painter().text(
-                                            pr.center(),
-                                            Align2::CENTER_CENTER,
-                                            lbl,
-                                            FontId::proportional(FONT_XS),
+                                        paint_galley_centered_y(
+                                            ui,
+                                            ui.painter(),
+                                            pr.center().x,
+                                            pr.center().y,
+                                            Align::Center,
+                                            &lbl,
+                                            &pill_font,
+                                            g,
                                             fg,
                                         );
                                         tag_right_lim = (pr.left() - 6.0).max(foot_r.left() + 24.0);
@@ -326,17 +348,22 @@ pub fn render_settings_modal(
                                         Pos2::new(foot_r.left() + 8.0, foot_r.top()),
                                         Pos2::new(tag_right_lim, foot_r.bottom()),
                                     );
+                                    let tag_font = FontId::proportional(FONT_XS);
                                     let disp_tag = crate::components::widgets::truncate_text_to_width(
                                         ui,
                                         &mode_tag,
-                                        FontId::proportional(FONT_XS),
+                                        tag_font.clone(),
                                         tag_clip.width(),
                                     );
-                                    ui.painter().with_clip_rect(tag_clip).text(
-                                        Pos2::new(foot_r.left() + 8.0, foot_cy),
-                                        Align2::LEFT_CENTER,
+                                    let clipped = ui.painter().with_clip_rect(tag_clip);
+                                    paint_text_centered_y(
+                                        ui,
+                                        &clipped,
+                                        foot_r.left() + 8.0,
+                                        foot_cy,
+                                        Align::Min,
                                         &disp_tag,
-                                        FontId::proportional(FONT_XS),
+                                        tag_font,
                                         tokens.fg_muted,
                                     );
                                 });
@@ -376,12 +403,20 @@ pub fn render_settings_modal(
                                 close = true;
                             }
 
+                            let tab_alpha = crate::components::motion::animate_tab_reveal(
+                                ctx,
+                                "candy_settings_tab_reveal",
+                                state.settings_tab as u64,
+                                150.0,
+                            );
+
                             ScrollArea::vertical()
                                 .id_salt(format!("candy_settings_scroll_{:?}", state.settings_tab))
                                 .max_width(right_w)
                                 .max_height(total_h - 48.0)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    ui.multiply_opacity(tab_alpha);
                                     Frame::new()
                                         .inner_margin(Margin {
                                             left: 20,
@@ -390,7 +425,7 @@ pub fn render_settings_modal(
                                             bottom: 22,
                                         })
                                         .show(ui, |ui| {
-                                            let body_w = (right_w - 40.0).max(260.0);
+                                            let body_w = (right_w - 40.0).max(120.0);
                                             ui.set_min_width(body_w);
                                             ui.set_max_width(body_w);
                                             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -1472,11 +1507,16 @@ fn render_tab_hotkeys(
                         ),
                         StrokeKind::Inside,
                     );
-                    ui.painter().with_clip_rect(r.shrink(4.0)).text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
+                    let hk_font = FontId::proportional(FONT_SM);
+                    let clipped = ui.painter().with_clip_rect(r.shrink(4.0));
+                    paint_text_centered_y(
+                        ui,
+                        &clipped,
+                        r.center().x,
+                        r.center().y,
+                        Align::Center,
                         &disp,
-                        FontId::proportional(FONT_SM),
+                        hk_font,
                         if recording {
                             tokens.accent_hdr
                         } else if is_unbound {
@@ -1646,6 +1686,13 @@ fn render_tab_associations(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &
             .count();
         let all_selected = checked_n == entries.len() && !entries.is_empty();
         let expanded = state.ui.assoc_expanded[cat_idx];
+        let exp_t = crate::components::motion::animate_presence_id_cubic(
+            ui.ctx(),
+            Id::unique(("candy_assoc_accordion", cat_idx)),
+            expanded,
+            160.0,
+            130.0,
+        );
 
         ui.add_space(10.0);
         let card_w = ui.available_width().max(120.0);
@@ -1702,7 +1749,7 @@ fn render_tab_associations(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &
                     );
                 }
 
-                // Category label + inline rounded count pill badge 
+                // Category label + inline rounded count pill badge (clamped cleanly on narrow widths)
                 let cat_lbl = state
                     .i18n
                     .tr(match cat {
@@ -1713,30 +1760,48 @@ fn render_tab_associations(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &
                         AssocCategory::LegacyVideoAndPlaylist => "assoc_cat_legacy_pl",
                     })
                     .to_string();
-                let lbl_galley = ui.painter().layout_no_wrap(
-                    cat_lbl,
-                    FontId::proportional(FONT_MD),
-                    tokens.fg_primary,
-                );
-                let lbl_w = lbl_galley.size().x;
-                ui.painter().galley(
-                    Pos2::new(hdr.left() + 14.0, (hdr.center().y - lbl_galley.size().y * 0.5).round()),
-                    lbl_galley,
-                    tokens.fg_primary,
-                );
-
                 let badge_txt = format!("{checked_n} / {}", entries.len());
                 let badge_fg = if all_selected {
                     tokens.accent_primary_hover
                 } else {
                     tokens.fg_muted
                 };
+                let badge_font = FontId::proportional(FONT_XS);
                 let badge_g = ui.painter().layout_no_wrap(
                     badge_txt.clone(),
-                    FontId::proportional(FONT_XS),
+                    badge_font.clone(),
                     badge_fg,
                 );
                 let badge_w = (badge_g.size().x + 14.0).ceil();
+                let max_lbl_w = (card_w - 14.0 - 8.0 - badge_w - 36.0).max(40.0);
+                let lbl_font = FontId::proportional(FONT_MD);
+                let disp_cat = crate::components::widgets::truncate_text_to_width(
+                    ui,
+                    &cat_lbl,
+                    lbl_font.clone(),
+                    max_lbl_w,
+                );
+                let lbl_galley =
+                    ui.painter()
+                        .layout_no_wrap(disp_cat.clone(), lbl_font.clone(), tokens.fg_primary);
+                let lbl_w = lbl_galley.size().x;
+                let lbl_clip = Rect::from_min_max(
+                    Pos2::new(hdr.left() + 14.0, hdr.top()),
+                    Pos2::new(hdr.left() + 14.0 + max_lbl_w, hdr.bottom()),
+                );
+                let clipped_lbl = ui.painter().with_clip_rect(lbl_clip);
+                paint_galley_centered_y(
+                    ui,
+                    &clipped_lbl,
+                    hdr.left() + 14.0,
+                    hdr.center().y,
+                    Align::Min,
+                    &disp_cat,
+                    &lbl_font,
+                    lbl_galley,
+                    tokens.fg_primary,
+                );
+
                 let badge_rect = Rect::from_center_size(
                     Pos2::new(hdr.left() + 14.0 + lbl_w + 8.0 + badge_w * 0.5, hdr.center().y),
                     Vec2::new(badge_w, 18.0),
@@ -1750,30 +1815,37 @@ fn render_tab_associations(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &
                         tokens.control_fill
                     },
                 );
-                ui.painter().text(
-                    badge_rect.center(),
-                    Align2::CENTER_CENTER,
-                    badge_txt,
-                    FontId::proportional(FONT_XS),
+                paint_galley_centered_y(
+                    ui,
+                    ui.painter(),
+                    badge_rect.center().x,
+                    badge_rect.center().y,
+                    Align::Center,
+                    &badge_txt,
+                    &badge_font,
+                    badge_g,
                     badge_fg,
                 );
 
-                let chev = Rect::from_center_size(
-                    Pos2::new(hdr.right() - 20.0, hdr.center().y),
-                    Vec2::splat(14.0),
-                );
-                paint_icon_in_rect(
-                    ui,
-                    &mut state.icons,
-                    if expanded {
-                        IconKind::ChevronUp
-                    } else {
-                        IconKind::ChevronDown
-                    },
-                    chev,
-                    13.0,
-                    tokens.fg_muted,
-                );
+                // Smoothly rotating vector chevron (`0deg -> 180deg`) synced to `exp_t`
+                let chev_center = Pos2::new(hdr.right() - 20.0, hdr.center().y);
+                let angle = exp_t * std::f32::consts::PI;
+                let (sin_a, cos_a) = angle.sin_cos();
+                let rot = |dx: f32, dy: f32| -> Pos2 {
+                    Pos2::new(
+                        chev_center.x + dx * cos_a - dy * sin_a,
+                        chev_center.y + dx * sin_a + dy * cos_a,
+                    )
+                };
+                let chev_col = if hdr_resp.hovered() {
+                    tokens.fg_primary
+                } else {
+                    tokens.fg_muted
+                };
+                ui.painter().add(egui::Shape::line(
+                    vec![rot(-4.0, -1.8), rot(0.0, 2.2), rot(4.0, -1.8)],
+                    Stroke::new(1.5, chev_col),
+                ));
                 if hdr_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -1785,7 +1857,8 @@ fn render_tab_associations(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &
                     Frame::new()
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
-                            let grid_w = (card_w - 24.0).max(200.0);
+                            ui.multiply_opacity(0.25 + 0.75 * exp_t);
+                            let grid_w = (card_w - 24.0).max(100.0);
                             ui.set_min_width(grid_w);
                             ui.set_max_width(grid_w);
                             ui.spacing_mut().item_spacing = Vec2::new(6.5, 6.5);
@@ -1843,10 +1916,14 @@ fn render_tab_associations(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &
                                             is_sel,
                                             tokens,
                                         );
-                                        ui.painter().text(
-                                            Pos2::new(cr.left() + 31.0, cr.center().y),
-                                            Align2::LEFT_CENTER,
-                                            format!(".{ext}"),
+                                        let ext_txt = format!(".{ext}");
+                                        paint_text_centered_y(
+                                            ui,
+                                            ui.painter(),
+                                            cr.left() + 31.0,
+                                            cr.center().y,
+                                            Align::Min,
+                                            &ext_txt,
                                             FontId::proportional(FONT_SM),
                                             if is_sel || cresp.hovered() {
                                                 tokens.fg_primary

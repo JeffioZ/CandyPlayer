@@ -730,7 +730,20 @@ int candy_macos_metal_present(
         rpd.colorAttachments[0].texture = drawable.texture;
         rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
         rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-        rpd.colorAttachments[0].clearColor = MTLClearColorMake(clear_r, clear_g, clear_b, clear_a);
+        // `CAMetalLayer` uses `kCGColorSpaceExtendedLinearDisplayP3` (`RGBA16Float`), so sRGB clear
+        // bytes (`l0_stage` `#090b0f`) MUST be converted to linear Display P3 (premultiplied by alpha)
+        // to avoid flashing bright slate-gray `#353A44` during track switches and initial frames.
+        double ca = clear_a < 0.0f ? 0.0 : (clear_a > 1.0f ? 1.0 : (double)clear_a);
+        double cr = clear_r < 0.0f ? 0.0 : (double)clear_r;
+        double cg = clear_g < 0.0f ? 0.0 : (double)clear_g;
+        double cb = clear_b < 0.0f ? 0.0 : (double)clear_b;
+        double lr = cr <= 0.04045 ? (cr / 12.92) : pow((cr + 0.055) / 1.055, 2.4);
+        double lg = cg <= 0.04045 ? (cg / 12.92) : pow((cg + 0.055) / 1.055, 2.4);
+        double lb = cb <= 0.04045 ? (cb / 12.92) : pow((cb + 0.055) / 1.055, 2.4);
+        double p3_r = (0.822462 * lr + 0.177538 * lg) * ca;
+        double p3_g = (0.033194 * lr + 0.966806 * lg) * ca;
+        double p3_b = (0.017083 * lr + 0.072397 * lg + 0.910520 * lb) * ca;
+        rpd.colorAttachments[0].clearColor = MTLClearColorMake(p3_r, p3_g, p3_b, ca);
 
         id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:rpd];
         if (!enc) return 0;

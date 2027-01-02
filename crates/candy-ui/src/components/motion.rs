@@ -170,6 +170,17 @@ struct ScalarTrack {
     duration_secs: f32,
 }
 
+impl Default for ScalarTrack {
+    fn default() -> Self {
+        Self {
+            from: 0.0,
+            target: 0.0,
+            started_at: Instant::now(),
+            duration_secs: 0.001,
+        }
+    }
+}
+
 /// Smooth wall-clock scalar animation (e.g. sliding segmented tab thumb or active sidebar pill).
 /// Replaces `egui`'s `animate_value_with_time` so waking from 0-FPS idle never jumps on Frame 1.
 pub fn animate_scalar(
@@ -209,6 +220,80 @@ pub fn animate_scalar(
         ctx.request_repaint();
     }
     value
+}
+
+/// Clear a `ScalarTrack` (e.g. when a segmented pill group enters `active = None`) so the next
+/// selection snaps cleanly into place instead of phantom-sliding from a stale slot.
+pub fn reset_scalar(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| {
+        d.remove_temp::<ScalarTrack>(id);
+    });
+}
+
+/// Effective audio backdrop crossfade duration in seconds (honors OS reduced-motion).
+#[inline]
+pub fn backdrop_fade_secs() -> f32 {
+    motion_secs(crate::backdrop::BACKDROP_CROSSFADE_SECS * 1000.0)
+}
+
+#[derive(Clone, Copy)]
+struct TabRevealTrack {
+    key: u64,
+    last_frame: u64,
+    started_at: Instant,
+}
+
+impl Default for TabRevealTrack {
+    fn default() -> Self {
+        Self {
+            key: 0,
+            last_frame: 0,
+            started_at: Instant::now() - Duration::from_secs(10),
+        }
+    }
+}
+
+/// Smooth tab-content reveal animation (`0.18 -> 1.0` over `duration_ms` `ease_out_quint`):
+/// - Returns `1.0` immediately on initial mount or after the parent overlay was closed and reopened
+///   (detected via `ctx.cumulative_frame_nr() > last_frame + 1` so waking from 0-FPS idle NEVER
+///   suppresses a real tab click, while closing & reopening NEVER double-fades with the modal enter!).
+/// - Triggers only when `tab_key` changes while the overlay stays open, dropping to 0 FPS once settled.
+pub fn animate_tab_reveal(
+    ctx: &egui::Context,
+    id_name: &str,
+    tab_key: u64,
+    duration_ms: f32,
+) -> f32 {
+    let id = Id::unique(id_name);
+    let now = Instant::now();
+    let frame_nr = ctx.cumulative_frame_nr();
+    let started_at = ctx.data_mut(|d| {
+        let track = d.get_temp_mut_or_insert_with(id, || TabRevealTrack {
+            key: tab_key,
+            last_frame: frame_nr,
+            started_at: now - Duration::from_secs(10),
+        });
+        let was_closed = frame_nr > track.last_frame.saturating_add(1);
+        track.last_frame = frame_nr;
+        if was_closed {
+            track.key = tab_key;
+            track.started_at = now - Duration::from_secs(10);
+        } else if track.key != tab_key {
+            track.key = tab_key;
+            track.started_at = now;
+        }
+        track.started_at
+    });
+    let dur = motion_secs(duration_ms);
+    let raw = (now.saturating_duration_since(started_at).as_secs_f32() / dur).clamp(0.0, 1.0);
+    if raw < 1.0 {
+        ctx.request_repaint();
+    }
+    if raw >= 1.0 {
+        1.0
+    } else {
+        0.18 + 0.82 * ease_out_quint(raw)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -455,5 +540,60 @@ mod tests {
         assert_eq!(lerp_color(a, b, 1.0), b);
         let mid = lerp_color(a, b, 0.5);
         assert_eq!(mid, Color32::from_rgba_premultiplied(60, 120, 130, 150));
+    }
+
+    #[test]
+    fn animate_tab_reveal_triggers_on_switch_and_skips_double_fade_on_reopen() {
+        let ctx = egui::Context::default();
+        let run_frame = |f: &mut dyn FnMut()| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| f());
+            out.textures_delta.clear();
+        };
+
+        // Frame 1: initial mount of tab 0 returns 1.0 (no double-fade with modal entrance).
+        let mut a1 = 0.0;
+        run_frame(&mut || {
+            a1 = animate_tab_reveal(&ctx, "test_tab_reveal", 0, 150.0);
+        });
+        assert!((a1 - 1.0).abs() < 1e-4, "initial mount should be 1.0, got {a1}");
+
+        // Frame 2 (contiguous): switching tab 0 -> tab 1 triggers reveal (< 1.0, >= 0.18).
+        let mut a2 = 0.0;
+        run_frame(&mut || {
+            a2 = animate_tab_reveal(&ctx, "test_tab_reveal", 1, 150.0);
+        });
+        assert!(
+            (0.18..1.0).contains(&a2),
+            "contiguous tab switch should fade in from 0.18, got {a2}"
+        );
+
+        // Frames 3 & 4: simulate closing the overlay (no call to animate_tab_reveal).
+        run_frame(&mut || {});
+        run_frame(&mut || {});
+
+        // Frame 5: reopening directly on tab 2 returns 1.0 immediately (no double-fade).
+        let mut a5 = 0.0;
+        run_frame(&mut || {
+            a5 = animate_tab_reveal(&ctx, "test_tab_reveal", 2, 150.0);
+        });
+        assert!(
+            (a5 - 1.0).abs() < 1e-4,
+            "reopening after close should start at 1.0, got {a5}"
+        );
+    }
+
+    #[test]
+    fn reset_scalar_clears_stale_position_so_next_target_snaps() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("test_scalar_reset");
+        let v1 = animate_scalar(&ctx, id, 10.0, 150.0);
+        assert!((v1 - 10.0).abs() < 1e-4);
+        // Without reset, jumping to 100 starts animating from 10.
+        let v2 = animate_scalar(&ctx, id, 100.0, 150.0);
+        assert!(v2 < 50.0, "expected animation from 10 toward 100, got {v2}");
+        // After reset_scalar, jumping to 220 snaps immediately to 220.
+        reset_scalar(&ctx, id);
+        let v3 = animate_scalar(&ctx, id, 220.0, 150.0);
+        assert!((v3 - 220.0).abs() < 1e-4, "expected snap to 220 after reset, got {v3}");
     }
 }

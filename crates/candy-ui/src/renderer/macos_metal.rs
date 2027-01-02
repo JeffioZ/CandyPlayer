@@ -344,6 +344,14 @@ impl UiRenderer for MacosMetalRenderer {
         MacosMetalRenderer::make_gl_context_current(self)
     }
 
+    fn reset_video_surface(&mut self) {
+        if !self.bridge.is_null() {
+            unsafe {
+                candy_macos_metal_clear_video_flag(self.bridge);
+            }
+        }
+    }
+
     fn set_mini_transparent(&mut self, enabled: bool) {
         if !self.bridge.is_null() {
             unsafe {

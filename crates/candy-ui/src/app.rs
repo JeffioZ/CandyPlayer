@@ -4,18 +4,19 @@
 //! Pure-Audio stage, Mini Music Mode, and overlays.
 
 use crate::audio_view::{render_audio_stage, render_mini_bar};
-use crate::backdrop::{AudioBackdropPalette, build_backdrop_color_image};
+use crate::backdrop::build_backdrop_color_image;
 use crate::chrome::cadence_aura::CadenceAuraState;
 use crate::chrome::control_bar::render_control_bar;
 use crate::chrome::decoder_missing::render_decoder_missing_stage;
 use crate::chrome::empty_stage::render_empty_stage;
 use crate::chrome::titlebar::render_titlebar;
 use crate::components::icons::IconAtlas;
+use crate::components::motion;
 use crate::overlays::render_overlays;
 use crate::renderer::{RendererDiagnostics, RendererKind};
 use crate::state::{PlayerState, StageMode, VideoTuneState, upload_texture};
 use crate::theme::loader::I18nDict;
-use crate::theme::tokens::{apply_candy_visuals, setup_candy_fonts};
+use crate::theme::tokens::{apply_candy_visuals_ex, setup_candy_fonts};
 use crate::video_layer::make_mpv_video_paint_callback;
 use candy_core::config::settings::Settings;
 use candy_core::state::{LoopMode, PinMode};
@@ -32,9 +33,27 @@ use std::time::Instant;
 
 const HUD_IDLE_HIDE_SECS: f32 = 2.8;
 
+/// Immutable Frame-N compositor snapshot captured immediately before `CentralPanel` renders,
+/// guaranteeing that `CentralPanel`'s clear fill, Win32 `DualLayerHdrHost`, and macOS Metal
+/// video pass agree on the exact same frame state even when a click or `tick_playback()` mutates
+/// `stage_mode` or `mini_mode` later in the same frame.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameRenderSnapshot {
+    pub is_active_d3d11_video: bool,
+    pub is_active_metal_video: bool,
+    pub is_transparent_mini_mode: bool,
+    pub is_mini_mode: bool,
+    pub is_fullscreen: bool,
+    pub is_stealth_cloaked: bool,
+    pub frame_clear_rgba: [f32; 4],
+    pub metal_video_params: (bool, bool, f32, f32),
+}
+
 pub struct CandyApp {
     state: PlayerState,
     last_applied_hdr_dimmed: Option<bool>,
+    last_applied_subpixel_binning: Option<bool>,
+    frame_snapshot: FrameRenderSnapshot,
 }
 
 impl CandyApp {
@@ -49,6 +68,7 @@ impl CandyApp {
         mpv_init_error: Option<String>,
         renderer_diag: RendererDiagnostics,
         initial_targets: Vec<String>,
+        initial_scale: f32,
     ) -> Self {
         let logger =
             candy_core::logging::LogController::init(&data_paths.root, settings.advanced.debug_logging)
@@ -64,13 +84,6 @@ impl CandyApp {
 
         let init_vol = u16::from(settings.playback.volume_percent).min(100);
         let _ = engine.set_volume(init_vol);
-
-        let default_palette = AudioBackdropPalette::mineral_cobalt();
-        let default_backdrop = upload_texture(
-            egui_ctx,
-            "candy_backdrop_init",
-            build_backdrop_color_image(default_palette),
-        );
 
         let platform = candy_platform::create_platform_services();
         if settings.associations.keep_on_startup
@@ -95,6 +108,7 @@ impl CandyApp {
             ));
         }
 
+        let is_metal = renderer_diag.kind == RendererKind::MacosMetal;
         let mut state = PlayerState {
             egui_ctx: egui_ctx.clone(),
             engine,
@@ -124,7 +138,12 @@ impl CandyApp {
             bg_rx,
             db_tx: Some(db_tx),
             db_worker,
+            track_gen: 0,
+            playlist_gen: 0,
             media_loaded: false,
+            video_frame_ready: false,
+            video_reveal_deadline: None,
+            pending_video_surface_reset: false,
             last_persisted_pos_sec: -1.0,
             cached_fingerprint: None,
             playlist: Vec::new(),
@@ -155,11 +174,17 @@ impl CandyApp {
             lyrics: None,
             show_lyrics_panel: true,
             cover_tex: None,
+            prev_cover_tex: None,
+            cover_fade_started: None,
             cover_hash: None,
-            current_palette: default_palette,
-            backdrop_tex: Some(default_backdrop),
+            vinyl_cover_cache: [None, None],
+            current_palette: None,
+            backdrop_tex: None,
             prev_backdrop_tex: None,
+            backdrop_rgba: None,
+            prev_backdrop_rgba: None,
             backdrop_fade_started: None,
+            backdrop_dirty_while_mini: false,
             active_popover: None,
             show_playlist: false,
             playlist_tab: crate::state::PlaylistTab::Current,
@@ -197,16 +222,36 @@ impl CandyApp {
         };
 
         state.apply_engine_smart_policy();
-        apply_candy_visuals(egui_ctx, &state.tokens());
+        apply_candy_visuals_ex(egui_ctx, &state.tokens(), is_metal, initial_scale);
         let last_applied_hdr_dimmed = Some(state.hdr_dimmed);
+        let last_applied_subpixel_binning = Some(initial_scale >= 1.5);
 
         if !initial_targets.is_empty() {
             state.open_target_strings(egui_ctx, &initial_targets, true);
         }
 
+        let init_bg = state.tokens().l0_stage;
+        let frame_snapshot = FrameRenderSnapshot {
+            is_active_d3d11_video: false,
+            is_active_metal_video: false,
+            is_transparent_mini_mode: false,
+            is_mini_mode: false,
+            is_fullscreen: false,
+            is_stealth_cloaked: false,
+            frame_clear_rgba: [
+                f32::from(init_bg.r()) / 255.0,
+                f32::from(init_bg.g()) / 255.0,
+                f32::from(init_bg.b()) / 255.0,
+                1.0,
+            ],
+            metal_video_params: (false, false, 1.0, 1.0),
+        };
+
         Self {
             state,
             last_applied_hdr_dimmed,
+            last_applied_subpixel_binning,
+            frame_snapshot,
         }
     }
 
@@ -217,6 +262,30 @@ impl CandyApp {
 
     pub fn take_pending_mpv_reload(&mut self) -> Option<Option<PathBuf>> {
         self.state.pending_mpv_reload.take()
+    }
+
+    pub fn take_pending_video_surface_reset(&mut self) -> bool {
+        self.state.take_pending_video_surface_reset()
+    }
+
+    pub fn frame_snapshot(&self) -> FrameRenderSnapshot {
+        self.frame_snapshot
+    }
+
+    pub fn desired_mini_size(&self) -> Vec2 {
+        self.state.desired_mini_size()
+    }
+
+    pub fn saved_normal_size(&self) -> Vec2 {
+        self.state.saved_normal_size
+    }
+
+    pub fn set_saved_normal_size(&mut self, sz: Vec2) {
+        self.state.saved_normal_size = sz;
+    }
+
+    pub fn take_saved_was_maximized(&mut self) -> bool {
+        std::mem::take(&mut self.state.saved_was_maximized)
     }
 
     pub fn apply_reloaded_engine(
@@ -392,6 +461,7 @@ impl CandyApp {
         self.state.renderer_diag.kind == RendererKind::D3d11Dcomp
             && self.state.has_d3d11_video
             && self.state.stage_mode == StageMode::Video
+            && self.state.video_frame_ready
             && !self.state.audio_only_mode
             && !self.state.mini_mode
             && !self.state.stealth_hidden
@@ -463,17 +533,24 @@ impl CandyApp {
 
     /// Refresh derived textures after a D3D11 `DXGI_ERROR_DEVICE_REMOVED` recovery.
     /// `D3d11DcompRenderer::texture_shadows` already re-uploads active egui textures (including
-    /// `cover_tex`), so we preserve `cover_tex` and only rebuild rasterized icons & backdrop!
+    /// `cover_tex`), so we preserve `cover_tex` and only rebuild icons & active backdrop!
     pub fn invalidate_gpu_textures(&mut self, ctx: &egui::Context) {
         self.state.icons.clear();
         self.state.cadence.invalidate_texture();
-        let backdrop = upload_texture(
-            ctx,
-            "candy_backdrop_recovered",
-            build_backdrop_color_image(self.state.current_palette),
-        );
-        self.state.backdrop_tex = Some(backdrop);
+        self.state.vinyl_cover_cache = [None, None];
+        if self.state.backdrop_tex.is_some()
+            && let Some(pal) = self.state.current_palette
+        {
+            let backdrop = upload_texture(
+                ctx,
+                "candy_backdrop_recovered",
+                build_backdrop_color_image(pal),
+            );
+            self.state.backdrop_tex = Some(backdrop);
+        }
         self.state.prev_backdrop_tex = None;
+        self.state.prev_backdrop_rgba = None;
+        self.state.backdrop_fade_started = None;
     }
 
     fn any_modal_open(&self) -> bool {
@@ -993,13 +1070,28 @@ impl CandyApp {
     }
 
     fn render_video_stage(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        if self.is_active_d3d11_video() || self.state.is_active_metal_video() {
+        if self.frame_snapshot.is_active_d3d11_video || self.frame_snapshot.is_active_metal_video {
             // Win10/11 DirectComposition dual-layer HDR OR macOS native Metal EDR single-pass:
             // keep the video canvas strictly transparent so the hardware video layer composites underneath!
-        } else if let Some(mpv) = &self.state.mpv_opengl {
-            ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+        } else if self.state.renderer_diag.kind == RendererKind::D3d11Dcomp
+            && self.state.has_d3d11_video
+        {
+            // Video frame not ready yet on D3D11: hold crisp l0_stage curtain until first frame is ready.
             ui.painter()
-                .add(make_mpv_video_paint_callback(rect, Arc::clone(mpv)));
+                .rect_filled(rect, 0.0, self.state.tokens().l0_stage);
+        } else if self.state.renderer_diag.kind == RendererKind::MacosMetal
+            && self.state.mpv_opengl.is_some()
+        {
+            // Video frame not ready yet on Metal: hold crisp l0_stage curtain.
+            ui.painter()
+                .rect_filled(rect, 0.0, self.state.tokens().l0_stage);
+        } else if let Some(mpv) = &self.state.mpv_opengl {
+            ui.painter()
+                .rect_filled(rect, 0.0, self.state.tokens().l0_stage);
+            if self.state.video_frame_ready {
+                ui.painter()
+                    .add(make_mpv_video_paint_callback(rect, Arc::clone(mpv)));
+            }
         } else {
             let ctx = ui.ctx().clone();
             render_decoder_missing_stage(&mut self.state, ui, &ctx, rect);
@@ -1030,15 +1122,46 @@ impl CandyApp {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if self.last_applied_hdr_dimmed != Some(self.state.hdr_dimmed) {
-            apply_candy_visuals(&ctx, &self.state.tokens());
+        let ppp = ctx.pixels_per_point();
+        let want_subpixel = ppp >= 1.5;
+        if self.last_applied_hdr_dimmed != Some(self.state.hdr_dimmed)
+            || self.last_applied_subpixel_binning != Some(want_subpixel)
+        {
+            let is_metal = self.state.renderer_diag.kind == RendererKind::MacosMetal;
+            apply_candy_visuals_ex(&ctx, &self.state.tokens(), is_metal, ppp);
             self.last_applied_hdr_dimmed = Some(self.state.hdr_dimmed);
+            self.last_applied_subpixel_binning = Some(want_subpixel);
         }
         self.handle_shortcuts_and_drops(&ctx);
 
-        let stage_bg = if self.is_active_d3d11_video()
-            || self.state.is_active_metal_video()
-            || self.is_transparent_mini_mode()
+        // Reset stage entrance timers whenever we are not in that stage so re-entry animates cleanly.
+        if !self.state.is_audio_stage() {
+            motion::reset_enter(&ctx, "candy_audio_stage_enter");
+        }
+        if self.state.stage_mode != StageMode::Empty {
+            motion::reset_enter(&ctx, "candy_empty_stage_enter");
+        }
+
+        // Freeze the Frame-N compositor snapshot BEFORE rendering CentralPanel so egui's background,
+        // D3D11 DualLayerHdrHost, and macOS Metal video pass stay 100% synchronized for this frame.
+        let snap_stage_mode = self.state.stage_mode;
+        let snap_audio_only = self.state.audio_only_mode;
+        let snap_mini = self.state.mini_mode;
+        let snap_video_ready = self.state.video_frame_ready;
+        self.frame_snapshot = FrameRenderSnapshot {
+            is_active_d3d11_video: self.is_active_d3d11_video(),
+            is_active_metal_video: self.state.is_active_metal_video(),
+            is_transparent_mini_mode: self.is_transparent_mini_mode(),
+            is_mini_mode: self.state.mini_mode,
+            is_fullscreen: self.state.is_fullscreen,
+            is_stealth_cloaked: self.state.stealth_hidden,
+            frame_clear_rgba: self.frame_clear_rgba(),
+            metal_video_params: self.state.metal_video_params(),
+        };
+
+        let stage_bg = if self.frame_snapshot.is_active_d3d11_video
+            || self.frame_snapshot.is_active_metal_video
+            || self.frame_snapshot.is_transparent_mini_mode
         {
             Color32::TRANSPARENT
         } else {
@@ -1164,7 +1287,7 @@ impl CandyApp {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f32(rem));
                 }
 
-                let hud_t = crate::components::motion::animate_presence(
+                let hud_t = motion::animate_presence(
                     &ctx,
                     "candy_hud_chrome_presence",
                     show_hud,
@@ -1193,7 +1316,14 @@ impl CandyApp {
             self.state.ui.suppress_next_stage_click = false;
         }
         self.state.tick_playback(&ctx, d3d11_hud_hidden);
-        crate::components::motion::reset_tooltip_if_unused(&ctx);
+        if self.state.stage_mode != snap_stage_mode
+            || self.state.audio_only_mode != snap_audio_only
+            || self.state.mini_mode != snap_mini
+            || self.state.video_frame_ready != snap_video_ready
+        {
+            ctx.request_repaint();
+        }
+        motion::reset_tooltip_if_unused(&ctx);
     }
 
     pub fn on_exit(&mut self) {

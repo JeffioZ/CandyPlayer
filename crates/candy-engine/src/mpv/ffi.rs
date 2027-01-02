@@ -53,6 +53,7 @@ pub const MPV_FORMAT_DOUBLE: c_int = 5;
 pub const MPV_EVENT_NONE: c_int = 0;
 pub const MPV_EVENT_SHUTDOWN: c_int = 1;
 pub const MPV_EVENT_LOG_MESSAGE: c_int = 2;
+pub const MPV_EVENT_START_FILE: c_int = 6;
 pub const MPV_EVENT_END_FILE: c_int = 7;
 pub const MPV_EVENT_FILE_LOADED: c_int = 8;
 
@@ -64,6 +65,11 @@ pub struct mpv_event {
     pub error: c_int,
     pub reply_userdata: u64,
     pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_event_start_file {
+    pub playlist_entry_id: i64,
 }
 
 #[repr(C)]

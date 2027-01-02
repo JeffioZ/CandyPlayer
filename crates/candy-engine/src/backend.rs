@@ -16,17 +16,26 @@ pub struct EngineTelemetry {
     pub paused: bool,
     pub eof_reached: bool,
     pub idle_active: bool,
+    pub file_loaded: bool,
+    pub paused_for_cache: bool,
+    pub has_video_track: bool,
     pub load_error: Option<String>,
     pub hwdec_current: String,
     pub video_codec: String,
+    pub video_codec_desc: String,
     pub audio_codec: String,
+    pub audio_codec_desc: String,
     pub audio_channels: u8,
+    pub audio_sample_rate: u32,
     pub video_width: u32,
     pub video_height: u32,
     pub fps: f64,
     pub video_bitrate_kbps: u32,
     pub dropped_frames: u64,
     pub av_sync_ms: f64,
+    pub media_title: Option<String>,
+    pub meta_artist: Option<String>,
+    pub meta_album: Option<String>,
     pub certification: FormatCertification,
     pub audio_tracks: Vec<TrackInfo>,
     pub sub_tracks: Vec<TrackInfo>,
@@ -72,6 +81,10 @@ pub trait PlaybackEngine: Send + Sync {
     fn stop(&self) -> Result<()>;
     fn seek_absolute(&self, sec: f64) -> Result<()>;
     fn seek_relative(&self, delta_sec: f64) -> Result<()>;
+    /// Re-decode the exact current frame (e.g. when re-enabling `vid=auto` while paused).
+    fn seek_exact_refresh(&self) -> Result<()> {
+        self.seek_relative(0.0)
+    }
     fn frame_step(&self, forward: bool) -> Result<()>;
     fn set_volume(&self, volume_percent: u16) -> Result<()>;
     fn set_muted(&self, muted: bool) -> Result<()>;
@@ -262,6 +275,9 @@ impl PlaybackEngine for MockPlaybackEngine {
             paused: s.paused,
             eof_reached: false,
             idle_active: false,
+            file_loaded: true,
+            paused_for_cache: false,
+            has_video_track: !is_audio,
             load_error: None,
             hwdec_current: if is_audio {
                 "none".into()
@@ -271,20 +287,34 @@ impl PlaybackEngine for MockPlaybackEngine {
             video_codec: if is_audio {
                 String::new()
             } else {
-                "hevc (Main 10)".into()
+                "hevc".into()
+            },
+            video_codec_desc: if is_audio {
+                String::new()
+            } else {
+                "H.265 / HEVC (Main 10)".into()
             },
             audio_codec: if is_audio {
-                "flac (24-bit / 96kHz)".into()
+                "flac".into()
             } else {
-                "truehd (Atmos 7.1)".into()
+                "truehd".into()
+            },
+            audio_codec_desc: if is_audio {
+                "FLAC (24-bit / 96kHz)".into()
+            } else {
+                "Dolby TrueHD (Atmos 7.1)".into()
             },
             audio_channels: if is_audio { 2 } else { 8 },
+            audio_sample_rate: if is_audio { 96_000 } else { 48_000 },
             video_width: if is_audio { 0 } else { 3840 },
             video_height: if is_audio { 0 } else { 2160 },
             fps: if is_audio { 0.0 } else { 23.976 },
             video_bitrate_kbps: if is_audio { 0 } else { 64_200 },
             dropped_frames: 0,
             av_sync_ms: 0.0,
+            media_title: None,
+            meta_artist: None,
+            meta_album: None,
             certification: FormatCertification {
                 video_badge: (!is_audio).then(|| "DOLBY VISION".into()),
                 video_sub: None,

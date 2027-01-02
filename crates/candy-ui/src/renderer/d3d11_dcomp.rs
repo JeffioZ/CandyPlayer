@@ -786,10 +786,10 @@ fn paint_with_pipeline(
             if mesh.vertices.is_empty() || mesh.indices.is_empty() {
                 continue;
             }
-            let clip_l = (cp.clip_rect.min.x * ppp).round().clamp(0.0, w_px as f32) as i32;
-            let clip_t = (cp.clip_rect.min.y * ppp).round().clamp(0.0, h_px as f32) as i32;
-            let clip_r = (cp.clip_rect.max.x * ppp).round().clamp(0.0, w_px as f32) as i32;
-            let clip_b = (cp.clip_rect.max.y * ppp).round().clamp(0.0, h_px as f32) as i32;
+            let clip_l = (cp.clip_rect.min.x * ppp).floor().clamp(0.0, w_px as f32) as i32;
+            let clip_t = (cp.clip_rect.min.y * ppp).floor().clamp(0.0, h_px as f32) as i32;
+            let clip_r = (cp.clip_rect.max.x * ppp).ceil().clamp(0.0, w_px as f32) as i32;
+            let clip_b = (cp.clip_rect.max.y * ppp).ceil().clamp(0.0, h_px as f32) as i32;
 
             if clip_r > clip_l
                 && clip_b > clip_t

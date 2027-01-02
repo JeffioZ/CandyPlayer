@@ -8,16 +8,16 @@
 
 use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect, toggle_switch};
 use crate::components::widgets::{
-    ButtonTone, ghost_button, kbd_badge_inline, modal_footer_bar, modal_header_bar, pill_group,
-    popover_divider_row, primary_button, secondary_button, show_modal_dialog,
-    truncate_text_to_width,
+    ButtonTone, ghost_button, kbd_badge_inline, modal_footer_bar, modal_header_bar,
+    paint_text_centered_y, paint_top_specular_line, pill_group, popover_divider_row,
+    primary_button, secondary_button, show_modal_dialog, truncate_text_to_width,
 };
 use crate::state::{PlayerState, PlaylistSource, parse_time_input};
-use crate::theme::tokens::{FONT_MD, FONT_SM, FONT_XS, RADIUS_MODAL, ThemeTokens};
+use crate::theme::tokens::{FONT_MD, FONT_SM, FONT_XS, RADIUS_MODAL, ThemeTokens, font_semibold};
 use candy_core::config::settings::FolderDropBehavior;
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order,
-    Pos2, Rect, ScrollArea, Sense, Shadow, Stroke, StrokeKind, TextWrapMode, Vec2,
+    Align, Align2, Area, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order, Pos2, Rect,
+    ScrollArea, Sense, Stroke, StrokeKind, TextWrapMode, Vec2,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -198,8 +198,7 @@ pub fn render_folder_import_modal(
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(&folder_name)
-                                                .size(FONT_MD)
-                                                .strong()
+                                                .font(font_semibold(FONT_MD))
                                                 .color(tokens.fg_primary),
                                         )
                                         .truncate(),
@@ -760,12 +759,7 @@ pub fn render_quick_search_modal(
             ui.set_min_size(card_rect.size());
             ui.set_max_size(card_rect.size());
             ui.multiply_opacity(t);
-            let modal_shadow = Shadow {
-                offset: [0, 10],
-                blur: 28,
-                spread: 0,
-                color: Color32::from_black_alpha(132),
-            };
+            let modal_shadow = tokens.shadow_modal();
             ui.painter()
                 .add(modal_shadow.as_shape(card_rect, CornerRadius::same(RADIUS_MODAL)));
             ui.painter().rect_filled(
@@ -888,9 +882,10 @@ pub fn render_quick_search_modal(
                                                 .split_whitespace()
                                                 .next()
                                                 .unwrap_or(&hit.badge);
+                                            let badge_font = FontId::monospace(FONT_XS);
                                             let g = ui.painter().layout_no_wrap(
                                                 short_badge.to_owned(),
-                                                FontId::monospace(FONT_XS),
+                                                badge_font.clone(),
                                                 tokens.fg_secondary,
                                             );
                                             let bw = (g.size().x + 14.0).clamp(38.0, 110.0).ceil();
@@ -899,7 +894,7 @@ pub fn render_quick_search_modal(
                                                     r.right() - 10.0 - bw * 0.5,
                                                     r.center().y,
                                                 ),
-                                                Vec2::new(bw, 21.0),
+                                                Vec2::new(bw, 20.0),
                                             );
                                             ui.painter().rect_filled(
                                                 br,
@@ -909,14 +904,18 @@ pub fn render_quick_search_modal(
                                             let badge_txt = truncate_text_to_width(
                                                 ui,
                                                 short_badge,
-                                                FontId::monospace(FONT_XS),
+                                                badge_font.clone(),
                                                 bw - 8.0,
                                             );
-                                            ui.painter().with_clip_rect(br).text(
-                                                br.center(),
-                                                Align2::CENTER_CENTER,
-                                                badge_txt,
-                                                FontId::monospace(FONT_XS),
+                                            let clipped = ui.painter().with_clip_rect(br);
+                                            paint_text_centered_y(
+                                                ui,
+                                                &clipped,
+                                                br.center().x,
+                                                br.center().y,
+                                                Align::Center,
+                                                &badge_txt,
+                                                badge_font,
                                                 tokens.fg_secondary,
                                             );
                                             right_lim = br.left() - 8.0;
@@ -926,34 +925,43 @@ pub fn render_quick_search_modal(
                                             Pos2::new(r.left() + 12.0, r.top()),
                                             Pos2::new(r.left() + 12.0 + text_w, r.bottom()),
                                         );
+                                        let title_font = FontId::proportional(FONT_MD);
+                                        let sub_font = FontId::proportional(FONT_XS);
                                         let title_txt = truncate_text_to_width(
                                             ui,
                                             &hit.title,
-                                            FontId::proportional(FONT_MD),
+                                            title_font.clone(),
                                             text_w,
                                         );
                                         let sub_txt = truncate_text_to_width(
                                             ui,
                                             &hit.subtitle,
-                                            FontId::proportional(FONT_XS),
+                                            sub_font.clone(),
                                             text_w,
                                         );
-                                        ui.painter().with_clip_rect(text_clip).text(
-                                            Pos2::new(r.left() + 12.0, r.top() + 15.0),
-                                            Align2::LEFT_CENTER,
-                                            title_txt,
-                                            FontId::proportional(FONT_MD),
+                                        let clipped = ui.painter().with_clip_rect(text_clip);
+                                        paint_text_centered_y(
+                                            ui,
+                                            &clipped,
+                                            r.left() + 12.0,
+                                            r.top() + 15.0,
+                                            Align::Min,
+                                            &title_txt,
+                                            title_font,
                                             if sel {
                                                 tokens.accent_primary_hover
                                             } else {
                                                 tokens.fg_primary
                                             },
                                         );
-                                        ui.painter().with_clip_rect(text_clip).text(
-                                            Pos2::new(r.left() + 12.0, r.bottom() - 12.0),
-                                            Align2::LEFT_CENTER,
-                                            sub_txt,
-                                            FontId::proportional(FONT_XS),
+                                        paint_text_centered_y(
+                                            ui,
+                                            &clipped,
+                                            r.left() + 12.0,
+                                            r.bottom() - 12.0,
+                                            Align::Min,
+                                            &sub_txt,
+                                            sub_font,
                                             tokens.fg_muted,
                                         );
                                         if sel && kb_moved {
@@ -993,43 +1001,49 @@ pub fn render_quick_search_modal(
                     })
                     .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| {
-                        ui.set_width((dialog_w - 28.0).max(120.0));
+                        let foot_w = (dialog_w - 28.0).max(120.0);
+                        ui.set_width(foot_w);
                         ui.set_min_height(20.0);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            kbd_badge_inline(ui, "↑", tokens);
-                            kbd_badge_inline(ui, "↓", tokens);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(&hint_select)
+                                    egui::RichText::new(&count_lbl)
                                         .size(FONT_XS)
+                                        .monospace()
                                         .color(tokens.fg_muted),
                                 )
                                 .wrap_mode(TextWrapMode::Extend)
                                 .selectable(false),
                             );
-                            kbd_badge_inline(ui, "Enter", tokens);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&hint_play)
-                                        .size(FONT_XS)
-                                        .color(tokens.fg_muted),
-                                )
-                                .wrap_mode(TextWrapMode::Extend)
-                                .selectable(false),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&count_lbl)
-                                            .size(FONT_XS)
-                                            .monospace()
-                                            .color(tokens.fg_muted),
-                                    )
-                                    .wrap_mode(TextWrapMode::Extend)
-                                    .selectable(false),
-                                );
-                            });
+                            if foot_w >= 260.0 {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    kbd_badge_inline(ui, "↑", tokens);
+                                    kbd_badge_inline(ui, "↓", tokens);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&hint_select)
+                                                .size(FONT_XS)
+                                                .color(tokens.fg_muted),
+                                        )
+                                        .wrap_mode(TextWrapMode::Extend)
+                                        .selectable(false),
+                                    );
+                                    if foot_w >= 340.0 {
+                                        kbd_badge_inline(ui, "Enter", tokens);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&hint_play)
+                                                    .size(FONT_XS)
+                                                    .color(tokens.fg_muted),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                    }
+                                });
+                            }
                         });
                     });
             });
@@ -1039,6 +1053,13 @@ pub fn render_quick_search_modal(
                 CornerRadius::same(RADIUS_MODAL),
                 Stroke::new(1.0, tokens.border_modal),
                 StrokeKind::Inside,
+            );
+            paint_top_specular_line(
+                ui.painter(),
+                card_rect,
+                f32::from(RADIUS_MODAL),
+                t,
+                ctx.pixels_per_point(),
             );
         });
     ctx.move_to_top(qs_card_resp.response.layer_id);
@@ -1100,6 +1121,7 @@ pub fn render_contact_sheet_modal(
         |ui| {
             // Custom `48px` header: RIGHT controls first so left title truncates cleanly without wrapping
             let w = ui.available_width();
+            let narrow_hdr = w < 440.0;
             Frame::new()
                 .inner_margin(Margin::symmetric(20, 9))
                 .show(ui, |ui| {
@@ -1123,15 +1145,17 @@ pub fn render_contact_sheet_modal(
                             action = Some(0);
                         }
                         toggle_switch(ui, &mut state.ui.contact_sheet_header, tokens);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&info_lbl)
-                                    .size(FONT_SM)
-                                    .color(tokens.fg_secondary),
-                            )
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                        );
-                        ui.add_space(4.0);
+                        if !narrow_hdr {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&info_lbl)
+                                        .size(FONT_SM)
+                                        .color(tokens.fg_secondary),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                            ui.add_space(4.0);
+                        }
                         if let Some(g) = pill_group(
                             ui,
                             &["3×3", "4×4", "5×5"],
@@ -1144,8 +1168,7 @@ pub fn render_contact_sheet_modal(
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(&title)
-                                        .size(FONT_MD)
-                                        .strong()
+                                        .font(font_semibold(FONT_MD))
                                         .color(tokens.fg_primary),
                                 )
                                 .truncate(),

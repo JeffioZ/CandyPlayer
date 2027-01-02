@@ -4,11 +4,14 @@
 //! - Dynamic-width pill-shaped split `＋ 打开文件 | ▾` combo button with `Order::Foreground` flip dropdown
 
 use crate::components::icons::{IconKind, paint_icon_in_rect};
+use crate::components::widgets::{
+    paint_galley_centered_y, paint_text_centered_y, paint_top_specular_line,
+};
 use crate::state::{ActivePopover, PlayerState};
-use crate::theme::tokens::{FONT_BASE, RADIUS_PILL};
+use crate::theme::tokens::{FONT_BASE, RADIUS_PILL, font_medium, font_semibold};
 use egui::{
-    Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Margin, Order, Pos2, Rect, Sense,
-    Stroke, Vec2,
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Margin, Order, Pos2, Rect,
+    Sense, Stroke, Vec2,
 };
 
 pub fn render_empty_stage(
@@ -20,6 +23,8 @@ pub fn render_empty_stage(
     let tokens = state.tokens();
     ui.painter().rect_filled(rect, 0.0, tokens.l0_stage);
 
+    let enter_t =
+        crate::components::motion::animate_enter(ctx, "candy_empty_stage_enter", 1, 180.0);
     let win_h = rect.height();
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let t_all = ((win_h - 270.0) / 160.0).clamp(0.0, 1.0);
@@ -32,7 +37,7 @@ pub fn render_empty_stage(
     let logo_pad = lerp(0.0, 6.0, t_scale) + lerp(0.0, 14.0, t_pad);
     let logo_box = 80.0 * icon_scale + logo_pad * 2.0;
 
-    let title_size = lerp(15.0, 18.0, t_all);
+    let title_size = lerp(15.0, 18.0, t_all).round();
     let cta_h = lerp(34.0, 38.0, t_all);
     let cta_mt = lerp(8.0, 10.0, t_all);
     let cta_pl = lerp(16.0, 20.0, t_all);
@@ -42,7 +47,8 @@ pub fn render_empty_stage(
     let est_sub_h = if t_sub > 0.01 { 22.0 * t_sub } else { 0.0 };
     let est_content_h = logo_box + 4.0 + est_title_h + est_sub_h + cta_mt + cta_h;
     let safe_h = (win_h - 132.0).max(0.0);
-    let top_y = rect.top() + 40.0 + (safe_h - est_content_h).max(0.0) * 0.5;
+    let rise_y = crate::components::motion::travel_px(8.0) * (1.0 - enter_t);
+    let top_y = rect.top() + 40.0 + (safe_h - est_content_h).max(0.0) * 0.5 + rise_y;
     let space_below_cta = 92.0 + (safe_h - est_content_h).max(0.0) * 0.5;
     let flip_dropdown_up = space_below_cta < 129.0;
 
@@ -59,10 +65,12 @@ pub fn render_empty_stage(
         tex_id,
         logo_draw_rect,
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-        Color32::WHITE,
+        Color32::WHITE.gamma_multiply(enter_t),
     );
     let logo_resp = ui.interact(logo_hit_rect, Id::unique("candy_cadence_hit"), Sense::click());
-    state.cadence.set_pressed(logo_resp.is_pointer_button_down_on());
+    state
+        .cadence
+        .set_pressed(logo_resp.is_pointer_button_down_on());
     if logo_resp.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -73,26 +81,32 @@ pub fn render_empty_stage(
     // 2. Title & Subtitle (`FONT_BASE` 13px standard body scale)
     let mut cursor_y = top_y + logo_box + 4.0;
     let app_name = state.i18n.tr("app_name").to_string();
-    ui.painter().text(
-        Pos2::new(center_x, cursor_y + est_title_h * 0.5),
-        Align2::CENTER_CENTER,
+    paint_text_centered_y(
+        ui,
+        ui.painter(),
+        center_x,
+        cursor_y + est_title_h * 0.5,
+        Align::Center,
         &app_name,
-        FontId::proportional(title_size),
-        tokens.fg_primary,
+        font_semibold(title_size),
+        tokens.fg_primary.gamma_multiply(enter_t),
     );
     cursor_y += est_title_h;
 
     if t_sub > 0.01 {
-        let sub_alpha = (t_sub * 255.0).round() as u8;
+        let sub_alpha = (t_sub * enter_t * 255.0).round() as u8;
         let sub_color = Color32::from_rgba_unmultiplied(
             tokens.fg_secondary.r(),
             tokens.fg_secondary.g(),
             tokens.fg_secondary.b(),
             sub_alpha,
         );
-        ui.painter().text(
-            Pos2::new(center_x, cursor_y + est_sub_h * 0.5),
-            Align2::CENTER_CENTER,
+        paint_text_centered_y(
+            ui,
+            ui.painter(),
+            center_x,
+            cursor_y + est_sub_h * 0.5,
+            Align::Center,
             state.i18n.tr("empty_sub"),
             FontId::proportional(FONT_BASE),
             sub_color,
@@ -102,10 +116,11 @@ pub fn render_empty_stage(
 
     // 3. Dynamic-width pill-shaped split `＋ 打开文件 | ▾` CTA button (fits all 4 locales cleanly!)
     let open_label = state.i18n.tr("open_file").to_string();
+    let cta_font = font_medium(FONT_BASE);
     let label_g = ui.painter().layout_no_wrap(
         open_label.clone(),
-        FontId::proportional(FONT_BASE),
-        tokens.fg_inverse,
+        cta_font.clone(),
+        tokens.fg_inverse.gamma_multiply(enter_t),
     );
     let cta_top = cursor_y + cta_mt;
     let main_w = (cta_pl + 15.0 + 7.0 + label_g.size().x + cta_pr)
@@ -123,13 +138,9 @@ pub fn render_empty_stage(
     let caret_rect =
         Rect::from_min_size(Pos2::new(div_rect.right(), cta_top), Vec2::new(caret_w, cta_h));
 
-    // Soft blurred ambient shadow beneath CTA pill
-    let cta_shadow = egui::Shadow {
-        offset: [0, 6],
-        blur: 18,
-        spread: 0,
-        color: Color32::from_black_alpha(115),
-    };
+    // Soft calibrated ambient shadow beneath CTA pill
+    let mut cta_shadow = tokens.shadow_cta();
+    cta_shadow.color = cta_shadow.color.gamma_multiply(enter_t);
     ui.painter()
         .add(cta_shadow.as_shape(pill_rect, CornerRadius::same(RADIUS_PILL)));
 
@@ -152,8 +163,11 @@ pub fn render_empty_stage(
     };
 
     // Continuous base pill prevents a 1px black void through the divider seam
-    ui.painter()
-        .rect_filled(pill_rect, CornerRadius::same(RADIUS_PILL), tokens.accent_primary);
+    ui.painter().rect_filled(
+        pill_rect,
+        CornerRadius::same(RADIUS_PILL),
+        tokens.accent_primary.gamma_multiply(enter_t),
+    );
     ui.painter().rect_filled(
         main_rect,
         CornerRadius {
@@ -162,7 +176,7 @@ pub fn render_empty_stage(
             ne: 0,
             se: 0,
         },
-        main_fill,
+        main_fill.gamma_multiply(enter_t),
     );
     ui.painter().rect_filled(
         caret_rect,
@@ -172,14 +186,14 @@ pub fn render_empty_stage(
             ne: RADIUS_PILL,
             se: RADIUS_PILL,
         },
-        caret_fill,
+        caret_fill.gamma_multiply(enter_t),
     );
     ui.painter().line_segment(
         [
             Pos2::new(div_rect.center().x, pill_rect.top() + 7.0),
             Pos2::new(div_rect.center().x, pill_rect.bottom() - 7.0),
         ],
-        Stroke::new(1.0, Color32::from_white_alpha(52)),
+        Stroke::new(1.0, Color32::from_white_alpha(52).gamma_multiply(enter_t)),
     );
 
     // Optically center `[+ label]` inside `main_rect` even when clamped to `116px`
@@ -195,14 +209,18 @@ pub fn render_empty_stage(
         IconKind::Plus,
         plus_box,
         14.0,
-        tokens.fg_inverse,
+        tokens.fg_inverse.gamma_multiply(enter_t),
     );
-    ui.painter().text(
-        Pos2::new(content_left + 22.0, main_rect.center().y),
-        Align2::LEFT_CENTER,
+    paint_galley_centered_y(
+        ui,
+        ui.painter(),
+        content_left + 22.0,
+        main_rect.center().y,
+        Align::Min,
         &open_label,
-        FontId::proportional(FONT_BASE),
-        tokens.fg_inverse,
+        &cta_font,
+        label_g,
+        tokens.fg_inverse.gamma_multiply(enter_t),
     );
 
     let split_open = state.active_popover == Some(ActivePopover::OpenSplitMenu);
@@ -216,7 +234,7 @@ pub fn render_empty_stage(
         },
         caret_rect.translate(Vec2::new(-1.0, 0.0)),
         13.0,
-        tokens.fg_inverse,
+        tokens.fg_inverse.gamma_multiply(enter_t),
     );
 
     if main_resp.hovered()
@@ -268,17 +286,12 @@ pub fn render_empty_stage(
             .interactable(split_open)
             .show(ctx, |ui| {
                 ui.multiply_opacity(split_t);
-                Frame::new()
+                let frame_resp = Frame::new()
                     .fill(tokens.l3_modal)
                     .stroke(Stroke::new(1.0, tokens.border_glass))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(5))
-                    .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 22,
-                        spread: 0,
-                        color: Color32::from_black_alpha(140),
-                    })
+                    .shadow(tokens.shadow_dropdown())
                     .show(ui, |ui| {
                         ui.set_min_width(menu_w - 10.0);
                         ui.set_max_width(menu_w - 10.0);
@@ -326,6 +339,13 @@ pub fn render_empty_stage(
                             action = Some(3);
                         }
                     });
+                paint_top_specular_line(
+                    ui.painter(),
+                    frame_resp.response.rect,
+                    12.0,
+                    split_t,
+                    ctx.pixels_per_point(),
+                );
             });
 
         if split_open

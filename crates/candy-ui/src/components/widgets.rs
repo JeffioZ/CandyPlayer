@@ -6,19 +6,153 @@
 
 use crate::components::icons::{IconAtlas, IconKind, paint_icon_in_rect};
 use crate::theme::tokens::{
-    FONT_BASE, FONT_MD, FONT_SM, FONT_XS, RADIUS_MODAL, RADIUS_PILL, RADIUS_SM,
-    ThemeTokens,
+    FONT_BASE, FONT_MD, FONT_SM, FONT_XS, RADIUS_MODAL, RADIUS_PILL, RADIUS_POPOVER, RADIUS_SM,
+    ThemeTokens, font_medium, font_semibold,
 };
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, Response, ScrollArea, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2,
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Galley, Id, Layout, Margin, Order,
+    Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonTone {
     Normal,
     Amber,
     Danger,
+}
+
+/// Snap a logical coordinate to the nearest physical device pixel for razor-sharp stems & borders.
+#[inline]
+pub fn snap_to_pixel(val: f32, ppp: f32) -> f32 {
+    if ppp > 0.0 && ppp.is_finite() {
+        (val * ppp).round() / ppp
+    } else {
+        val.round()
+    }
+}
+
+/// Paint GPUI-style subtle `1px` top-edge specular highlight strictly inset from rounded corners
+/// so it never pokes past the corner radius into transparent space.
+pub fn paint_top_specular_line(
+    painter: &egui::Painter,
+    rect: Rect,
+    corner_radius: f32,
+    alpha_mul: f32,
+    ppp: f32,
+) {
+    let x0 = rect.left() + corner_radius.max(2.0);
+    let x1 = rect.right() - corner_radius.max(2.0);
+    if x1 <= x0 + 2.0 {
+        return;
+    }
+    let y = snap_to_pixel(rect.top() + 1.25, ppp);
+    let col = Color32::from_rgba_unmultiplied(210, 226, 255, 18).gamma_multiply(alpha_mul.clamp(0.0, 1.0));
+    painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.0, col));
+}
+
+#[inline]
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3000..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+    )
+}
+
+/// Deterministic reference optical center Y inside a `Galley` for a given `FontId` and text kind.
+///
+/// Uses fixed `Color32::WHITE` probes (`"国"` for pure CJK, `"H国"` for mixed CJK+Latin, `"H"` for
+/// Latin/digits/alphanumeric) so every sibling widget of the same `FontId` hits **one** cached
+/// `epaint::GalleyCache` entry and shares an identical optical centerline with zero descender
+/// wobble (`"Play"` vs `"Copy"`, `"C / X"`, `"00:25"` vs `"01:14"`).
+pub fn optical_center_y(ui: &Ui, font_id: &FontId, text: &str, galley: &Galley) -> f32 {
+    if galley.rows.len() > 1 {
+        return if galley.mesh_bounds.is_positive() {
+            galley.mesh_bounds.center().y
+        } else {
+            galley.rect.center().y
+        };
+    }
+    let mut has_cjk = false;
+    let mut has_alnum = false;
+    for ch in text.chars() {
+        if is_cjk_char(ch) {
+            has_cjk = true;
+        } else if ch.is_ascii_alphanumeric() {
+            has_alnum = true;
+        }
+        if has_cjk && has_alnum {
+            break;
+        }
+    }
+    let probe = match (has_cjk, has_alnum) {
+        (true, false) => Some("国"),
+        (true, true) => Some("H国"),
+        (false, true) => Some("H"),
+        (false, false) => None,
+    };
+    if let Some(p) = probe {
+        let ref_g = ui
+            .painter()
+            .layout_no_wrap(p.to_owned(), font_id.clone(), Color32::WHITE);
+        if ref_g.mesh_bounds.is_positive() {
+            return ref_g.mesh_bounds.center().y;
+        }
+    }
+    if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds.center().y
+    } else {
+        galley.rect.center().y
+    }
+}
+
+/// Paint a pre-laid-out `Galley` optically centered vertically on `center_y`, aligned horizontally
+/// by `align_x` relative to `anchor_x`, and snapped to physical device pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_galley_centered_y(
+    ui: &Ui,
+    painter: &egui::Painter,
+    anchor_x: f32,
+    center_y: f32,
+    align_x: Align,
+    text: &str,
+    font_id: &FontId,
+    galley: Arc<Galley>,
+    color: Color32,
+) {
+    let ppp = ui.ctx().pixels_per_point();
+    let ref_cy = optical_center_y(ui, font_id, text, &galley);
+    let w = galley.size().x;
+    let x = match align_x {
+        Align::Min => snap_to_pixel(anchor_x, ppp),
+        Align::Center => snap_to_pixel(anchor_x - w * 0.5, ppp),
+        Align::Max => snap_to_pixel(anchor_x - w, ppp),
+    };
+    let y = snap_to_pixel(center_y - ref_cy, ppp);
+    painter.galley(Pos2::new(x, y), galley, color);
+}
+
+/// Layout and paint single-line text optically centered vertically on `center_y`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_text_centered_y(
+    ui: &Ui,
+    painter: &egui::Painter,
+    anchor_x: f32,
+    center_y: f32,
+    align_x: Align,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+) {
+    let galley = painter.layout_no_wrap(text.to_owned(), font_id.clone(), color);
+    paint_galley_centered_y(
+        ui, painter, anchor_x, center_y, align_x, text, &font_id, galley, color,
+    );
 }
 
 /// Compute horizontal popover origin aligned with its control-bar trigger.
@@ -38,39 +172,71 @@ pub fn compute_control_popover_left(
     raw_left.clamp(min_x, max_x)
 }
 
-/// Optical-ink-centered `kbd_badge` painted inside an arbitrary `pill_rect` (`h = 19px`).
-/// Uses `galley.mesh_bounds` so cap-height shortcut glyphs (`Ctrl+U`, `Space`, `Esc`) sit
-/// mathematically dead-center vertically with ZERO high-bias across all Windows/macOS/Linux fonts.
-pub fn paint_kbd_badge_at(ui: &Ui, center: Pos2, shortcut: &str, tokens: &ThemeTokens) -> Rect {
-    let galley = ui.painter().layout_no_wrap(
-        shortcut.to_owned(),
-        FontId::proportional(FONT_XS),
-        tokens.fg_muted,
-    );
-    let w = (galley.size().x + 10.0).max(19.0).ceil();
-    let pill_rect = Rect::from_center_size(
-        Pos2::new(center.x.round(), center.y.round()),
-        Vec2::new(w, 19.0),
-    );
-    ui.painter()
-        .rect_filled(pill_rect, CornerRadius::same(4), tokens.pill_track);
-    ui.painter().rect_stroke(
-        pill_rect,
-        CornerRadius::same(4),
-        Stroke::new(1.0, tokens.border_subtle),
-        StrokeKind::Inside,
-    );
+/// Measure width of a `kbd_badge` pill (`h = 20px`, symmetric `5px` horizontal ink padding).
+pub fn measure_kbd_badge_width(ui: &Ui, shortcut: &str) -> f32 {
+    let font = FontId::proportional(FONT_XS);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(shortcut.to_owned(), font, Color32::WHITE);
+    let ink_w = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds.width().max(galley.size().x)
+    } else {
+        galley.size().x
+    };
+    (ink_w + 10.0).max(20.0).ceil()
+}
+
+/// Optical-ink-centered `kbd_badge` (`h = 20px`) with explicit opacity multiplier (`alpha`).
+/// Centers vertically on the cap-height `"H"` reference probe so slash/descender shortcuts
+/// (`C / X`, `PgDn`, `Ctrl+,`) sit mathematically dead-center without upward shift.
+pub fn paint_kbd_badge_at_ex(
+    ui: &Ui,
+    center: Pos2,
+    shortcut: &str,
+    alpha: f32,
+    tokens: &ThemeTokens,
+) -> Rect {
+    let ppp = ui.ctx().pixels_per_point();
+    let font = FontId::proportional(FONT_XS);
+    let fg = tokens.fg_muted.gamma_multiply(alpha);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(shortcut.to_owned(), font.clone(), fg);
     let ink = if galley.mesh_bounds.is_positive() {
         galley.mesh_bounds
     } else {
         galley.rect
     };
-    let text_pos = Pos2::new(
-        (pill_rect.center().x - ink.center().x).round(),
-        (pill_rect.center().y - ink.center().y).round(),
+    let w = (ink.width().max(galley.size().x) + 10.0).max(20.0).ceil();
+    let pill_h = 20.0;
+    let pill_min = Pos2::new(
+        snap_to_pixel(center.x - w * 0.5, ppp),
+        snap_to_pixel(center.y - pill_h * 0.5, ppp),
     );
-    ui.painter().galley(text_pos, galley, tokens.fg_muted);
+    let pill_rect = Rect::from_min_size(pill_min, Vec2::new(w, pill_h));
+    ui.painter().rect_filled(
+        pill_rect,
+        CornerRadius::same(4),
+        tokens.pill_track.gamma_multiply(alpha),
+    );
+    ui.painter().rect_stroke(
+        pill_rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, tokens.border_subtle.gamma_multiply(alpha)),
+        StrokeKind::Inside,
+    );
+    let ref_cy = optical_center_y(ui, &font, "H", &galley);
+    let text_pos = Pos2::new(
+        snap_to_pixel(pill_rect.center().x - ink.center().x, ppp),
+        snap_to_pixel(pill_rect.center().y - ref_cy, ppp),
+    );
+    ui.painter().galley(text_pos, galley, fg);
     pill_rect
+}
+
+/// Optical-ink-centered `kbd_badge` painted inside an arbitrary `pill_rect` (`h = 20px`).
+pub fn paint_kbd_badge_at(ui: &Ui, center: Pos2, shortcut: &str, tokens: &ThemeTokens) -> Rect {
+    paint_kbd_badge_at_ex(ui, center, shortcut, 1.0, tokens)
 }
 
 /// Paint a `kbd_badge` right-aligned and vertically centered inside `row_rect` without
@@ -82,48 +248,50 @@ pub fn paint_kbd_badge_right(
     shortcut: &str,
     tokens: &ThemeTokens,
 ) -> f32 {
-    let galley = ui.painter().layout_no_wrap(
-        shortcut.to_owned(),
-        FontId::proportional(FONT_XS),
-        tokens.fg_muted,
-    );
-    let w = (galley.size().x + 10.0).max(19.0).ceil();
+    let w = measure_kbd_badge_width(ui, shortcut);
     let center = Pos2::new(row_rect.right() - right_pad - w * 0.5, row_rect.center().y);
     paint_kbd_badge_at(ui, center, shortcut, tokens);
     w
 }
 
-/// Inline `kbd_badge` (`h = 19px`, `min_w = 19px`, `px = 5px`, `r = 4px`, `tokens.pill_track`).
+/// Inline `kbd_badge` (`h = 20px`, `min_w = 20px`, `px = 5px`, `r = 4px`, `tokens.pill_track`).
 pub fn kbd_badge_inline(ui: &mut Ui, shortcut: &str, tokens: &ThemeTokens) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        shortcut.to_owned(),
-        FontId::proportional(FONT_XS),
-        tokens.fg_muted,
-    );
-    let w = (galley.size().x + 10.0).max(19.0).ceil();
-    let (pill_rect, resp) = ui.allocate_exact_size(Vec2::new(w, 19.0), Sense::hover());
+    let w = measure_kbd_badge_width(ui, shortcut);
+    let (pill_rect, resp) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::hover());
     paint_kbd_badge_at(ui, pill_rect.center(), shortcut, tokens);
     resp
 }
 
-/// popover surface (`px: 14, pt: 12, pb: 14, r: 14, l2_popover, border_glass, deep shadow`).
+/// Popover surface (`px: 14, pt: 12, pb: 14, r: 14, l2_popover, border_glass`, calibrated airy shadow).
 pub fn popover_card_frame(tokens: &ThemeTokens) -> Frame {
     Frame::new()
         .fill(tokens.l2_popover)
         .stroke(Stroke::new(1.0, tokens.border_glass))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(RADIUS_POPOVER))
         .inner_margin(Margin {
             left: 14,
             right: 14,
             top: 12,
             bottom: 14,
         })
-        .shadow(Shadow {
-            offset: [0, 12],
-            blur: 32,
-            spread: 0,
-            color: Color32::from_black_alpha(148),
-        })
+        .shadow(tokens.shadow_popover())
+}
+
+/// Render a popover card with `popover_card_frame` + crisp `1px` top-edge specular highlight.
+pub fn show_popover_card<R>(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let resp = popover_card_frame(tokens).show(ui, add_contents);
+    paint_top_specular_line(
+        ui.painter(),
+        resp.response.rect,
+        f32::from(RADIUS_POPOVER),
+        ui.opacity(),
+        ui.ctx().pixels_per_point(),
+    );
+    resp
 }
 
 /// Paint a full-window L4 scrim (`#04060A8F`) + centered L3 modal card (`r = 16`)
@@ -174,12 +342,7 @@ pub fn show_modal_dialog<R>(
             ui.set_min_size(card_rect.size());
             ui.set_max_size(card_rect.size());
             ui.multiply_opacity(t);
-            let modal_shadow = Shadow {
-                offset: [0, 10],
-                blur: 28,
-                spread: 0,
-                color: Color32::from_black_alpha(132),
-            };
+            let modal_shadow = tokens.shadow_modal();
             ui.painter()
                 .add(modal_shadow.as_shape(card_rect, CornerRadius::same(RADIUS_MODAL)));
             ui.painter().rect_filled(
@@ -188,7 +351,7 @@ pub fn show_modal_dialog<R>(
                 tokens.l3_modal,
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
-                ui.set_clip_rect(card_rect);
+                ui.shrink_clip_rect(card_rect);
                 ui.set_min_size(card_rect.size());
                 ui.set_max_size(card_rect.size());
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -199,6 +362,13 @@ pub fn show_modal_dialog<R>(
                 CornerRadius::same(RADIUS_MODAL),
                 Stroke::new(1.0, tokens.border_modal),
                 StrokeKind::Inside,
+            );
+            paint_top_specular_line(
+                ui.painter(),
+                card_rect,
+                f32::from(RADIUS_MODAL),
+                1.0,
+                ctx.pixels_per_point(),
             );
         });
     ctx.move_to_top(card_resp.response.layer_id);
@@ -223,15 +393,22 @@ pub fn modal_header_bar(
         ],
         Stroke::new(1.0, tokens.border_subtle),
     );
+    let title_max_w = (rect.width() - 76.0).max(40.0);
     let title_clip = Rect::from_min_max(
         Pos2::new(rect.left() + 20.0, rect.top()),
-        Pos2::new((rect.right() - 56.0).max(rect.left() + 40.0), rect.bottom()),
+        Pos2::new(rect.left() + 20.0 + title_max_w, rect.bottom()),
     );
-    ui.painter().with_clip_rect(title_clip).text(
-        Pos2::new(rect.left() + 20.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(FONT_MD),
+    let title_font = font_semibold(FONT_MD);
+    let disp_title = truncate_text_to_width(ui, title, title_font.clone(), title_max_w);
+    let clipped_painter = ui.painter().with_clip_rect(title_clip);
+    paint_text_centered_y(
+        ui,
+        &clipped_painter,
+        rect.left() + 20.0,
+        rect.center().y,
+        Align::Min,
+        &disp_title,
+        title_font,
         tokens.fg_primary,
     );
     let close_rect = Rect::from_center_size(
@@ -278,6 +455,7 @@ pub fn modal_header_bar(
 }
 
 /// `modal_footer_bar` (`px: 20, py: 12, border_t: 1px border_subtle`, fixed `30px` row).
+/// Uses an isolated `new_child` + `shrink_clip_rect` so wide right-aligned buttons never corrupt parent bounds.
 pub fn modal_footer_bar(ui: &mut Ui, tokens: &ThemeTokens, add_contents: impl FnOnce(&mut Ui)) {
     let w = ui.available_width().max(120.0);
     let (outer, _) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::hover());
@@ -292,30 +470,32 @@ pub fn modal_footer_bar(ui: &mut Ui, tokens: &ThemeTokens, add_contents: impl Fn
         Pos2::new(outer.left() + 20.0, outer.top() + 12.0),
         Pos2::new(outer.right() - 20.0, outer.bottom() - 12.0),
     );
-    ui.scope_builder(
+    let mut child_ui = ui.new_child(
         egui::UiBuilder::new()
+            .id_salt("modal_footer_bar")
             .max_rect(inner)
             .layout(Layout::left_to_right(Align::Center)),
-        add_contents,
     );
+    child_ui.shrink_clip_rect(inner);
+    add_contents(&mut child_ui);
 }
 
-/// Primary CTA button (`h: 30, px: 14, r: 8, accent_primary, fg_inverse, 12px`).
+/// Primary CTA button (`h: 30, px: 14, r: 8, accent_primary, fg_inverse, 12px semibold`).
 pub fn primary_button(
     ui: &mut Ui,
     label: &str,
     disabled: bool,
     tokens: &ThemeTokens,
 ) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        FontId::proportional(FONT_SM),
-        if disabled {
-            tokens.fg_muted
-        } else {
-            tokens.fg_inverse
-        },
-    );
+    let font = font_semibold(FONT_SM);
+    let fg = if disabled {
+        tokens.fg_muted
+    } else {
+        tokens.fg_inverse
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), fg);
     let w = (galley.size().x + 28.0).max(60.0).ceil();
     let sense = if disabled {
         Sense::hover()
@@ -335,18 +515,22 @@ pub fn primary_button(
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
-    let fg = if disabled {
-        tokens.fg_muted
+    let cy = if pressed {
+        rect.center().y + 1.0
     } else {
-        tokens.fg_inverse
+        rect.center().y
     };
-    let text_center = if pressed {
-        rect.center() + Vec2::new(0.0, 1.0)
-    } else {
-        rect.center()
-    };
-    ui.painter()
-        .text(text_center, Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
+    paint_galley_centered_y(
+        ui,
+        ui.painter(),
+        rect.center().x,
+        cy,
+        Align::Center,
+        label,
+        &font,
+        galley,
+        fg,
+    );
     if !disabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -361,12 +545,13 @@ pub fn secondary_button(
     disabled: bool,
     tokens: &ThemeTokens,
 ) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        FontId::proportional(FONT_SM),
-        tokens.fg_primary,
-    );
-    let w = (galley.size().x + 24.0).max(48.0).ceil();
+    let font = font_medium(FONT_SM);
+    let galley_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), tokens.fg_primary)
+        .size()
+        .x;
+    let w = (galley_w + 24.0).max(48.0).ceil();
     let sense = if disabled {
         Sense::hover()
     } else {
@@ -411,13 +596,21 @@ pub fn secondary_button(
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
-    let text_center = if pressed {
-        rect.center() + Vec2::new(0.0, 1.0)
+    let cy = if pressed {
+        rect.center().y + 1.0
     } else {
-        rect.center()
+        rect.center().y
     };
-    ui.painter()
-        .text(text_center, Align2::CENTER_CENTER, label, FontId::proportional(FONT_SM), fg);
+    paint_text_centered_y(
+        ui,
+        ui.painter(),
+        rect.center().x,
+        cy,
+        Align::Center,
+        label,
+        font,
+        fg,
+    );
     if !disabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -426,12 +619,13 @@ pub fn secondary_button(
 
 /// Ghost text button (`h: 28, px: 10, r: 8, transparent -> control_fill`).
 pub fn ghost_button(ui: &mut Ui, label: &str, disabled: bool, tokens: &ThemeTokens) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        FontId::proportional(FONT_SM),
-        tokens.fg_secondary,
-    );
-    let w = (galley.size().x + 20.0).max(40.0).ceil();
+    let font = font_medium(FONT_SM);
+    let galley_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), tokens.fg_secondary)
+        .size()
+        .x;
+    let w = (galley_w + 20.0).max(40.0).ceil();
     let sense = if disabled {
         Sense::hover()
     } else {
@@ -456,15 +650,19 @@ pub fn ghost_button(ui: &mut Ui, label: &str, disabled: bool, tokens: &ThemeToke
     } else {
         tokens.fg_secondary
     };
-    ui.painter().text(
-        if pressed {
-            rect.center() + Vec2::new(0.0, 1.0)
-        } else {
-            rect.center()
-        },
-        Align2::CENTER_CENTER,
+    let cy = if pressed {
+        rect.center().y + 1.0
+    } else {
+        rect.center().y
+    };
+    paint_text_centered_y(
+        ui,
+        ui.painter(),
+        rect.center().x,
+        cy,
+        Align::Center,
         label,
-        FontId::proportional(FONT_SM),
+        font,
         fg,
     );
     resp
@@ -516,15 +714,19 @@ pub fn dashed_add_button(ui: &mut Ui, label: &str, tokens: &ThemeTokens) -> Resp
         );
         y += dash + gap;
     }
-    ui.painter().text(
-        if pressed {
-            rect.center() + Vec2::new(0.0, 1.0)
-        } else {
-            rect.center()
-        },
-        Align2::CENTER_CENTER,
+    let cy = if pressed {
+        rect.center().y + 1.0
+    } else {
+        rect.center().y
+    };
+    paint_text_centered_y(
+        ui,
+        ui.painter(),
+        rect.center().x,
+        cy,
+        Align::Center,
         label,
-        FontId::proportional(FONT_SM),
+        font_medium(FONT_SM),
         if resp.hovered() || pressed {
             tokens.fg_primary
         } else {
@@ -538,7 +740,7 @@ pub fn dashed_add_button(ui: &mut Ui, label: &str, tokens: &ThemeTokens) -> Resp
 }
 
 /// `pill_group` (`p: 2, r: 8, bg: pill_track, border: border_subtle`; items `h: 24, px: 10, r: 6`,
-/// active `accent_primary / fg_inverse`).
+/// active `accent_primary / fg_inverse` with smooth sliding active thumb).
 pub fn pill_group(
     ui: &mut Ui,
     options: &[&str],
@@ -548,7 +750,8 @@ pub fn pill_group(
     pill_group_ex(ui, options, active, false, tokens)
 }
 
-/// Segmented pill group with optional `disabled` state with optional `disabled` state.
+/// Segmented pill group with optional `disabled` state, smooth relative-offset sliding thumb,
+/// and `available_width` clamping so wide groups never overflow narrow popovers or RTL rows.
 pub fn pill_group_ex(
     ui: &mut Ui,
     options: &[&str],
@@ -557,16 +760,33 @@ pub fn pill_group_ex(
     tokens: &ThemeTokens,
 ) -> Option<usize> {
     let mut clicked = None;
-    let item_widths: Vec<f32> = options
+    let gap = 2.0;
+    let base_font = font_medium(FONT_SM);
+    let active_font = font_semibold(FONT_SM);
+    let mut item_widths: Vec<f32> = options
         .iter()
         .map(|s| {
             let g = ui
                 .painter()
-                .layout_no_wrap((*s).to_owned(), FontId::proportional(FONT_SM), tokens.fg_primary);
+                .layout_no_wrap((*s).to_owned(), active_font.clone(), tokens.fg_primary);
             (g.size().x + 18.0).max(28.0).ceil()
         })
         .collect();
-    let total_w = item_widths.iter().sum::<f32>() + 4.0 + (options.len().saturating_sub(1) as f32) * 2.0;
+    let gaps_total = (options.len().saturating_sub(1) as f32) * gap;
+    let mut total_w = item_widths.iter().sum::<f32>() + 4.0 + gaps_total;
+
+    // Clamp to available width cleanly (never crush during tiny/zero sizing probes).
+    let avail = ui.available_width();
+    if avail.is_finite() && avail >= 48.0 && total_w > avail && !item_widths.is_empty() {
+        let budget = (avail - 4.0 - gaps_total).max(item_widths.len() as f32 * 18.0);
+        let sum: f32 = item_widths.iter().sum::<f32>().max(1.0);
+        let scale = (budget / sum).clamp(0.45, 1.0);
+        for w in &mut item_widths {
+            *w = (*w * scale).max(18.0).floor();
+        }
+        total_w = item_widths.iter().sum::<f32>() + 4.0 + gaps_total;
+    }
+
     let (outer, outer_resp) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
     let alpha = if disabled { 0.42 } else { 1.0 };
     ui.painter().rect_filled(
@@ -581,25 +801,63 @@ pub fn pill_group_ex(
         StrokeKind::Inside,
     );
 
-    let mut x = outer.left() + 2.0;
-    for (idx, (&label, &w)) in options.iter().zip(item_widths.iter()).enumerate() {
-        let item_rect = Rect::from_min_size(Pos2::new(x, outer.top() + 2.0), Vec2::new(w, 24.0));
+    // Precompute relative X offsets so the sliding thumb stays anchored during popover/window moves.
+    let mut rel_xs = Vec::with_capacity(item_widths.len());
+    let mut cur_rel_x = 0.0f32;
+    for &w in &item_widths {
+        rel_xs.push(cur_rel_x);
+        cur_rel_x += w + gap;
+    }
+
+    let thumb_x_id = outer_resp.id.with("pill_thumb_x");
+    let thumb_w_id = outer_resp.id.with("pill_thumb_w");
+    let inner_bounds = outer.shrink(2.0);
+    if let Some(active_idx) = active.filter(|&i| i < item_widths.len()) {
+        let target_rel_x = rel_xs[active_idx];
+        let target_w = item_widths[active_idx];
+        let anim_rel_x =
+            crate::components::motion::animate_scalar(ui.ctx(), thumb_x_id, target_rel_x, 150.0);
+        let anim_w =
+            crate::components::motion::animate_scalar(ui.ctx(), thumb_w_id, target_w, 150.0);
+        let raw_thumb = Rect::from_min_size(
+            Pos2::new(outer.left() + 2.0 + anim_rel_x, outer.top() + 2.0),
+            Vec2::new(anim_w.max(12.0), 24.0),
+        );
+        let thumb_rect = raw_thumb.intersect(inner_bounds);
+        if thumb_rect.is_positive() {
+            ui.painter().rect_filled(
+                thumb_rect,
+                CornerRadius::same(6),
+                tokens.accent_primary.gamma_multiply(alpha),
+            );
+        }
+    } else {
+        crate::components::motion::reset_scalar(ui.ctx(), thumb_x_id);
+        crate::components::motion::reset_scalar(ui.ctx(), thumb_w_id);
+    }
+
+    for (idx, ((&label, &w), &rel_x)) in options
+        .iter()
+        .zip(item_widths.iter())
+        .zip(rel_xs.iter())
+        .enumerate()
+    {
+        let item_rect = Rect::from_min_size(
+            Pos2::new(outer.left() + 2.0 + rel_x, outer.top() + 2.0),
+            Vec2::new(w, 24.0),
+        );
         let sense = if disabled { Sense::hover() } else { Sense::click() };
         let resp = ui.interact(item_rect, outer_resp.id.with(idx), sense);
         let is_active = active == Some(idx);
         let pressed = !disabled && resp.is_pointer_button_down_on();
-        if is_active {
-            ui.painter().rect_filled(
-                item_rect,
-                CornerRadius::same(6),
-                tokens.accent_primary.gamma_multiply(alpha),
-            );
-        } else if pressed {
-            ui.painter()
-                .rect_filled(item_rect, CornerRadius::same(6), tokens.row_pressed);
-        } else if !disabled && resp.hovered() {
-            ui.painter()
-                .rect_filled(item_rect, CornerRadius::same(6), tokens.control_fill);
+        if !is_active {
+            if pressed {
+                ui.painter()
+                    .rect_filled(item_rect, CornerRadius::same(6), tokens.row_pressed);
+            } else if !disabled && resp.hovered() {
+                ui.painter()
+                    .rect_filled(item_rect, CornerRadius::same(6), tokens.control_fill);
+            }
         }
         let fg = if is_active {
             tokens.fg_inverse.gamma_multiply(alpha)
@@ -608,11 +866,21 @@ pub fn pill_group_ex(
         } else {
             tokens.fg_secondary.gamma_multiply(alpha)
         };
-        ui.painter().with_clip_rect(item_rect).text(
-            item_rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(FONT_SM),
+        let font = if is_active {
+            active_font.clone()
+        } else {
+            base_font.clone()
+        };
+        let disp = truncate_text_to_width(ui, label, font.clone(), (w - 6.0).max(12.0));
+        let clipped = ui.painter().with_clip_rect(item_rect);
+        paint_text_centered_y(
+            ui,
+            &clipped,
+            item_rect.center().x,
+            item_rect.center().y,
+            Align::Center,
+            &disp,
+            font,
             fg,
         );
         if !disabled && resp.hovered() {
@@ -621,7 +889,6 @@ pub fn pill_group_ex(
         if !disabled && resp.clicked() {
             clicked = Some(idx);
         }
-        x += w + 2.0;
     }
     clicked
 }
@@ -648,23 +915,26 @@ pub fn pill_tabs_full(
     );
     let n = options.len().max(1);
     let item_w = ((total_w - 4.0) / (n as f32)).max(24.0);
+    let thumb_id = ui.make_persistent_id(format!("{id_salt}_thumb_x"));
 
     if let Some(active_idx) = active {
         let target_x = (active_idx.min(n - 1) as f32) * item_w;
-        let anim_x = crate::components::motion::animate_scalar(
-            ui.ctx(),
-            ui.make_persistent_id(format!("{id_salt}_thumb_x")),
-            target_x,
-            150.0,
-        );
+        let anim_x = crate::components::motion::animate_scalar(ui.ctx(), thumb_id, target_x, 150.0);
         let thumb_rect = Rect::from_min_size(
             Pos2::new(outer.left() + 2.0 + anim_x, outer.top() + 2.0),
             Vec2::new(item_w, 26.0),
-        );
-        ui.painter()
-            .rect_filled(thumb_rect, CornerRadius::same(6), tokens.accent_primary);
+        )
+        .intersect(outer.shrink(2.0));
+        if thumb_rect.is_positive() {
+            ui.painter()
+                .rect_filled(thumb_rect, CornerRadius::same(6), tokens.accent_primary);
+        }
+    } else {
+        crate::components::motion::reset_scalar(ui.ctx(), thumb_id);
     }
 
+    let base_font = font_medium(FONT_SM);
+    let active_font = font_semibold(FONT_SM);
     for (idx, &label) in options.iter().enumerate() {
         let x = outer.left() + 2.0 + (idx as f32) * item_w;
         let item_rect = Rect::from_min_size(Pos2::new(x, outer.top() + 2.0), Vec2::new(item_w, 26.0));
@@ -690,11 +960,21 @@ pub fn pill_tabs_full(
         } else {
             tokens.fg_secondary
         };
-        ui.painter().with_clip_rect(item_rect).text(
-            item_rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(FONT_SM),
+        let font = if is_active {
+            active_font.clone()
+        } else {
+            base_font.clone()
+        };
+        let disp = truncate_text_to_width(ui, label, font.clone(), (item_w - 6.0).max(12.0));
+        let clipped = ui.painter().with_clip_rect(item_rect);
+        paint_text_centered_y(
+            ui,
+            &clipped,
+            item_rect.center().x,
+            item_rect.center().y,
+            Align::Center,
+            &disp,
+            font,
             fg,
         );
         if resp.hovered() {
@@ -886,10 +1166,14 @@ pub fn tune_slider_row_with_reset(
             } else {
                 format!("{:+}{suffix}", *value)
             };
-            ui.painter().with_clip_rect(val_rect).text(
-                val_rect.center(),
-                Align2::CENTER_CENTER,
-                txt,
+            let clipped = ui.painter().with_clip_rect(val_rect);
+            paint_text_centered_y(
+                ui,
+                &clipped,
+                val_rect.center().x,
+                val_rect.center().y,
+                Align::Center,
+                &txt,
                 FontId::monospace(FONT_XS),
                 if modified {
                     tokens.accent_hdr
@@ -914,7 +1198,8 @@ pub fn popover_divider_row(
 }
 
 /// Collision-free `popover_divider_row` with optional `disabled` dim state (`0.42` opacity).
-/// Lays out right controls first so left label never pushes controls off-screen or overlaps.
+/// Uses an isolated `new_child` + `shrink_clip_rect` so wide right controls neither shift parent
+/// bounds leftward nor rewind parent cursor Y.
 pub fn popover_divider_row_ex(
     ui: &mut Ui,
     label: &str,
@@ -925,13 +1210,17 @@ pub fn popover_divider_row_ex(
 ) {
     let w = ui.available_width().max(120.0);
     let (row_rect, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::hover());
-    let right_scope = ui.scope_builder(
+    let mut right_ui = ui.new_child(
         egui::UiBuilder::new()
+            .id_salt(("popover_divider_row", label))
             .max_rect(row_rect)
             .layout(Layout::right_to_left(Align::Center)),
-        add_right,
     );
-    let right_w = right_scope.response.rect.width().max(0.0);
+    right_ui.shrink_clip_rect(row_rect);
+    add_right(&mut right_ui);
+    let right_w = right_ui.min_rect().width().max(0.0);
+    drop(right_ui);
+
     let left_max_w = (w - right_w - 8.0).max(28.0);
     let left_clip = Rect::from_min_max(
         row_rect.min,
@@ -942,11 +1231,17 @@ pub fn popover_divider_row_ex(
     } else {
         tokens.fg_secondary
     };
-    ui.painter().with_clip_rect(left_clip).text(
-        Pos2::new(row_rect.left(), row_rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(FONT_SM),
+    let font = FontId::proportional(FONT_SM);
+    let disp_label = truncate_text_to_width(ui, label, font.clone(), left_max_w);
+    let clipped = ui.painter().with_clip_rect(left_clip);
+    paint_text_centered_y(
+        ui,
+        &clipped,
+        row_rect.left(),
+        row_rect.center().y,
+        Align::Min,
+        &disp_label,
+        font,
         fg,
     );
     if !is_last {
@@ -958,7 +1253,7 @@ pub fn popover_divider_row_ex(
     }
 }
 
-/// Localized `popover_footer_bar` with right-first layout so left hint never pushes the reset button off-screen.
+/// Localized `popover_footer_bar` with isolated right-first layout so left hint never pushes reset off-screen.
 pub fn popover_footer_bar_i18n(
     ui: &mut Ui,
     hint: &str,
@@ -977,29 +1272,43 @@ pub fn popover_footer_bar_i18n(
         Stroke::new(1.0, tokens.border_subtle),
     );
     let row_rect = Rect::from_min_max(Pos2::new(outer.left(), outer.top() + 10.0), outer.max);
-    let right_scope = ui.scope_builder(
+    let mut right_ui = ui.new_child(
         egui::UiBuilder::new()
+            .id_salt(("popover_footer_bar", reset_label))
             .max_rect(row_rect)
             .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            if secondary_button(ui, reset_label, ButtonTone::Normal, !reset_enabled, tokens)
-                .clicked()
-            {
-                reset_clicked = true;
-            }
-        },
     );
-    let btn_w = right_scope.response.rect.width().max(0.0);
+    right_ui.shrink_clip_rect(row_rect);
+    if secondary_button(
+        &mut right_ui,
+        reset_label,
+        ButtonTone::Normal,
+        !reset_enabled,
+        tokens,
+    )
+    .clicked()
+    {
+        reset_clicked = true;
+    }
+    let btn_w = right_ui.min_rect().width().max(0.0);
+    drop(right_ui);
+
     let hint_w = (w - btn_w - 10.0).max(24.0);
     let hint_clip = Rect::from_min_max(
         row_rect.min,
         Pos2::new(row_rect.left() + hint_w, row_rect.bottom()),
     );
-    ui.painter().with_clip_rect(hint_clip).text(
-        Pos2::new(row_rect.left(), row_rect.center().y),
-        Align2::LEFT_CENTER,
-        hint,
-        FontId::proportional(FONT_XS),
+    let font = FontId::proportional(FONT_XS);
+    let disp_hint = truncate_text_to_width(ui, hint, font.clone(), hint_w);
+    let clipped = ui.painter().with_clip_rect(hint_clip);
+    paint_text_centered_y(
+        ui,
+        &clipped,
+        row_rect.left(),
+        row_rect.center().y,
+        Align::Min,
+        &disp_hint,
+        font,
         tokens.fg_muted,
     );
     reset_clicked
@@ -1040,9 +1349,10 @@ pub fn selectable_track_row(
     }
     let mut right_limit = rect.right() - 10.0;
     if let Some((btxt, amber)) = badge {
+        let badge_font = font_medium(FONT_XS);
         let g = ui
             .painter()
-            .layout_no_wrap(btxt.to_owned(), FontId::proportional(FONT_XS), tokens.fg_secondary);
+            .layout_no_wrap(btxt.to_owned(), badge_font.clone(), tokens.fg_secondary);
         let bw = (g.size().x + 14.0).ceil();
         let brect = Rect::from_center_size(
             Pos2::new(right_limit - bw * 0.5, rect.center().y),
@@ -1070,11 +1380,14 @@ pub fn selectable_track_row(
             ),
             StrokeKind::Inside,
         );
-        ui.painter().text(
-            brect.center(),
-            Align2::CENTER_CENTER,
+        paint_text_centered_y(
+            ui,
+            ui.painter(),
+            brect.center().x,
+            brect.center().y,
+            Align::Center,
             btxt,
-            FontId::proportional(FONT_XS),
+            badge_font,
             if amber {
                 tokens.accent_hdr
             } else {
@@ -1087,31 +1400,49 @@ pub fn selectable_track_row(
     let text_x = rect.left() + 10.0;
     let max_text_w = (right_limit - text_x).max(40.0);
     let title_color = tokens.fg_primary;
+    let title_font = if selected {
+        font_semibold(FONT_BASE)
+    } else {
+        FontId::proportional(FONT_BASE)
+    };
     let clip = Rect::from_min_max(
         Pos2::new(text_x, rect.top()),
         Pos2::new(text_x + max_text_w, rect.bottom()),
     );
+    let clipped = ui.painter().with_clip_rect(clip);
+    let disp_title = truncate_text_to_width(ui, title, title_font.clone(), max_text_w);
     if let Some(sub) = subtitle {
-        ui.painter().with_clip_rect(clip).text(
-            Pos2::new(text_x, rect.top() + 14.0),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(FONT_BASE),
+        let sub_font = FontId::proportional(FONT_XS);
+        let disp_sub = truncate_text_to_width(ui, sub, sub_font.clone(), max_text_w);
+        paint_text_centered_y(
+            ui,
+            &clipped,
+            text_x,
+            rect.top() + 14.0,
+            Align::Min,
+            &disp_title,
+            title_font,
             title_color,
         );
-        ui.painter().with_clip_rect(clip).text(
-            Pos2::new(text_x, rect.bottom() - 12.0),
-            Align2::LEFT_CENTER,
-            sub,
-            FontId::proportional(FONT_XS),
+        paint_text_centered_y(
+            ui,
+            &clipped,
+            text_x,
+            rect.bottom() - 12.0,
+            Align::Min,
+            &disp_sub,
+            sub_font,
             tokens.fg_secondary,
         );
     } else {
-        ui.painter().with_clip_rect(clip).text(
-            Pos2::new(text_x, rect.center().y),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(FONT_BASE),
+        paint_text_centered_y(
+            ui,
+            &clipped,
+            text_x,
+            rect.center().y,
+            Align::Min,
+            &disp_title,
+            title_font,
             title_color,
         );
     }
@@ -1121,7 +1452,7 @@ pub fn selectable_track_row(
     resp
 }
 
-/// `settings_group` card (`11px fg_muted` header + `r: 12, bg: pill_track, border: border_subtle`).
+/// `settings_group` card (`11px semibold fg_muted` header + `r: 12, bg: pill_track, border: border_subtle`).
 pub fn settings_group(
     ui: &mut Ui,
     heading: &str,
@@ -1133,8 +1464,7 @@ pub fn settings_group(
         ui.add_space(2.0);
         ui.label(
             egui::RichText::new(heading)
-                .size(FONT_XS)
-                .strong()
+                .font(font_semibold(FONT_XS))
                 .color(tokens.fg_muted),
         );
     });
@@ -1167,9 +1497,8 @@ pub fn settings_row(
 
 /// Collision-free settings row supporting `dim_label_only` and multi-line wrapped hints.
 ///
-/// Lays out `add_right` flush-right FIRST inside `Layout::right_to_left(Align::Center)`, then
-/// paints the wrapped left `label` + optional `hint` vertically centered in the exact remaining
-/// width `[left, right - right_w - 14px]` so controls are NEVER pushed off-screen or overlapped.
+/// Uses an isolated `new_child` + `shrink_clip_rect` + `.id_salt` so right-side controls
+/// never rewind `cursor.min.y` (preventing row overlap!) or corrupt parent `cursor.min.x`.
 #[allow(clippy::too_many_arguments)]
 pub fn settings_row_ex(
     ui: &mut Ui,
@@ -1181,8 +1510,8 @@ pub fn settings_row_ex(
     tokens: &ThemeTokens,
     add_right: impl FnOnce(&mut Ui),
 ) {
-    let total_w = ui.available_width().max(200.0);
-    let inner_w = (total_w - 32.0).max(168.0);
+    let total_w = ui.available_width().max(120.0);
+    let inner_w = (total_w - 32.0).max(88.0);
     let pad_y = if hint.is_some() { 8.0 } else { 7.0 };
     let min_outer_h = if hint.is_some() { 54.0 } else { 42.0 };
 
@@ -1227,14 +1556,17 @@ pub fn settings_row_ex(
         Pos2::new(outer_rect.right() - 16.0, outer_rect.bottom() - pad_y),
     );
 
-    // 1. Render right-side control(s) flush-right first so their exact width is known immediately.
-    let right_scope = ui.scope_builder(
+    // 1. Render right-side control(s) inside an isolated child Ui so cursor Y/X cannot drift.
+    let mut right_ui = ui.new_child(
         egui::UiBuilder::new()
+            .id_salt(("settings_row", id_salt))
             .max_rect(inner_rect)
             .layout(Layout::right_to_left(Align::Center)),
-        add_right,
     );
-    let actual_right_w = right_scope.response.rect.width().max(0.0);
+    right_ui.shrink_clip_rect(inner_rect);
+    add_right(&mut right_ui);
+    let actual_right_w = right_ui.min_rect().width().max(0.0);
+    drop(right_ui);
 
     if (actual_right_w - cached_right_w).abs() > 1.5 {
         ui.ctx().data_mut(|d| d.insert_temp(rw_id, actual_right_w));
@@ -1373,11 +1705,17 @@ pub fn dropdown_select(
         Pos2::new(rect.left() + 10.0, rect.top()),
         Pos2::new((rect.right() - 26.0).max(rect.left() + 20.0), rect.bottom()),
     );
-    ui.painter().with_clip_rect(trigger_clip).text(
-        Pos2::new(rect.left() + 10.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        cur_label,
-        FontId::proportional(FONT_SM),
+    let trig_font = FontId::proportional(FONT_SM);
+    let disp_cur = truncate_text_to_width(ui, cur_label, trig_font.clone(), trigger_clip.width());
+    let clipped_trig = ui.painter().with_clip_rect(trigger_clip);
+    paint_text_centered_y(
+        ui,
+        &clipped_trig,
+        rect.left() + 10.0,
+        rect.center().y,
+        Align::Min,
+        &disp_cur,
+        trig_font,
         tokens.fg_primary,
     );
     let chev_rect = Rect::from_center_size(
@@ -1451,12 +1789,7 @@ pub fn dropdown_select(
                     .stroke(Stroke::new(1.0, tokens.border_modal))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(5))
-                    .shadow(Shadow {
-                        offset: [0, 8],
-                        blur: 20,
-                        spread: 0,
-                        color: Color32::from_black_alpha(140),
-                    })
+                    .shadow(tokens.shadow_dropdown())
                     .show(ui, |ui| {
                         let inner_w = (width - 10.0).max(120.0);
                         ui.set_min_width(inner_w);
@@ -1501,17 +1834,26 @@ pub fn dropdown_select(
                                             r.bottom(),
                                         ),
                                     );
+                                    let opt_font = if active {
+                                        font_semibold(FONT_SM)
+                                    } else {
+                                        FontId::proportional(FONT_SM)
+                                    };
                                     let disp_opt = truncate_text_to_width(
                                         ui,
                                         opt,
-                                        FontId::proportional(FONT_SM),
+                                        opt_font.clone(),
                                         opt_clip.width().max(12.0),
                                     );
-                                    ui.painter().with_clip_rect(opt_clip).text(
-                                        Pos2::new(r.left() + 10.0, r.center().y),
-                                        Align2::LEFT_CENTER,
+                                    let clipped_opt = ui.painter().with_clip_rect(opt_clip);
+                                    paint_text_centered_y(
+                                        ui,
+                                        &clipped_opt,
+                                        r.left() + 10.0,
+                                        r.center().y,
+                                        Align::Min,
                                         &disp_opt,
-                                        FontId::proportional(FONT_SM),
+                                        opt_font,
                                         if active {
                                             tokens.accent_primary_hover
                                         } else {
@@ -1650,36 +1992,9 @@ pub fn menu_item_row_ex(
     }
     let kbd_w = shortcut
         .map(|sc| {
-            let galley = ui.painter().layout_no_wrap(
-                sc.to_owned(),
-                FontId::proportional(FONT_XS),
-                tokens.fg_muted,
-            );
-            let bw = (galley.size().x + 10.0).max(19.0).ceil();
+            let bw = measure_kbd_badge_width(ui, sc);
             let center = Pos2::new(rect.right() - 10.0 - bw * 0.5, y_center);
-            if disabled {
-                let badge_rect = Rect::from_center_size(center, Vec2::new(bw, 19.0));
-                ui.painter().rect_filled(
-                    badge_rect,
-                    CornerRadius::same(4),
-                    tokens.pill_track.gamma_multiply(0.36),
-                );
-                ui.painter().rect_stroke(
-                    badge_rect,
-                    CornerRadius::same(4),
-                    Stroke::new(1.0, tokens.border_subtle.gamma_multiply(0.36)),
-                    StrokeKind::Inside,
-                );
-                ui.painter().text(
-                    badge_rect.center(),
-                    Align2::CENTER_CENTER,
-                    sc,
-                    FontId::proportional(FONT_XS),
-                    tokens.fg_muted.gamma_multiply(0.36),
-                );
-            } else {
-                paint_kbd_badge_at(ui, center, sc, tokens);
-            }
+            paint_kbd_badge_at_ex(ui, center, sc, if disabled { 0.36 } else { 1.0 }, tokens);
             bw + 18.0
         })
         .unwrap_or(10.0);
@@ -1687,17 +2002,17 @@ pub fn menu_item_row_ex(
         Pos2::new(text_x, rect.top()),
         Pos2::new((rect.right() - kbd_w).max(text_x + 12.0), rect.bottom()),
     );
-    let disp_label = truncate_text_to_width(
+    let lbl_font = FontId::proportional(FONT_SM);
+    let disp_label = truncate_text_to_width(ui, label, lbl_font.clone(), clip.width().max(12.0));
+    let clipped = ui.painter().with_clip_rect(clip);
+    paint_text_centered_y(
         ui,
-        label,
-        FontId::proportional(FONT_SM),
-        clip.width().max(12.0),
-    );
-    ui.painter().with_clip_rect(clip).text(
-        Pos2::new(text_x, y_center),
-        Align2::LEFT_CENTER,
+        &clipped,
+        text_x,
+        y_center,
+        Align::Min,
         &disp_label,
-        FontId::proportional(FONT_SM),
+        lbl_font,
         fg,
     );
     resp
@@ -1794,53 +2109,38 @@ pub fn show_tooltip_pill(
                 .stroke(Stroke::new(1.0, tokens.border_modal))
                 .corner_radius(CornerRadius::same(RADIUS_SM))
                 .inner_margin(Margin::symmetric(10, 0))
-                .shadow(Shadow {
-                    offset: [0, 6],
-                    blur: 16,
-                    spread: 0,
-                    color: Color32::from_black_alpha(120),
-                })
+                .shadow(tokens.shadow_tooltip())
                 .show(ui, |ui| {
-                    let kbd_w = shortcut.map(|sc| {
-                        let g = ui.painter().layout_no_wrap(
-                            sc.to_owned(),
-                            FontId::proportional(FONT_XS),
-                            tokens.fg_muted,
-                        );
-                        (g.size().x + 10.0).max(19.0).ceil()
-                    });
+                    let kbd_w = shortcut.map(|sc| measure_kbd_badge_width(ui, sc));
                     let kbd_reserve = kbd_w.map(|bw| bw + 8.0).unwrap_or(0.0);
                     let max_lbl_w = (max_pill_w - 20.0 - kbd_reserve).max(60.0);
-                    let disp = truncate_text_to_width(
-                        ui,
-                        label,
-                        FontId::proportional(FONT_SM),
-                        max_lbl_w,
+                    let lbl_font = FontId::proportional(FONT_SM);
+                    let disp = truncate_text_to_width(ui, label, lbl_font.clone(), max_lbl_w);
+                    let lbl_galley = ui.painter().layout_no_wrap(
+                        disp.clone(),
+                        lbl_font.clone(),
+                        tokens.fg_primary,
                     );
-                    let lbl_w = ui
-                        .painter()
-                        .layout_no_wrap(
-                            disp.clone(),
-                            FontId::proportional(FONT_SM),
-                            tokens.fg_primary,
-                        )
-                        .size()
-                        .x
-                        .ceil();
+                    let lbl_w = lbl_galley.size().x.ceil();
                     let inner_w = (lbl_w + kbd_reserve).min(max_pill_w - 20.0);
                     let (row_rect, _) =
                         ui.allocate_exact_size(Vec2::new(inner_w, 28.0), Sense::hover());
-                    ui.painter().text(
-                        Pos2::new(row_rect.left(), row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                    let cy = snap_to_pixel(row_rect.center().y, ui.ctx().pixels_per_point());
+                    paint_galley_centered_y(
+                        ui,
+                        ui.painter(),
+                        row_rect.left(),
+                        cy,
+                        Align::Min,
                         &disp,
-                        FontId::proportional(FONT_SM),
+                        &lbl_font,
+                        lbl_galley,
                         tokens.fg_primary,
                     );
                     if let (Some(sc), Some(bw)) = (shortcut, kbd_w) {
                         paint_kbd_badge_at(
                             ui,
-                            Pos2::new(row_rect.right() - bw * 0.5, row_rect.center().y),
+                            Pos2::new(row_rect.right() - bw * 0.5, cy),
                             sc,
                             tokens,
                         );

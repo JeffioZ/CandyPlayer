@@ -112,7 +112,7 @@ pub fn build_smart_policy(
 
     // 4. HDR ~140nit soft-dimmed UI & subtitle calibration (suppresses 1000-nit glare while staying razor-sharp, never muddy gray)
     let should_dim_hdr_ui =
-        hdr_passthrough && source_is_hdr && settings.av.hdr_ui_dim_120nit;
+        !audio_only_mode && hdr_passthrough && source_is_hdr && settings.av.hdr_ui_dim_120nit;
     let subtitle_color_hex = if should_dim_hdr_ui
         && (settings.av.subtitle_color_hex.eq_ignore_ascii_case("#F8FAFC")
             || settings.av.subtitle_color_hex.eq_ignore_ascii_case("#FFFFFF"))
@@ -136,10 +136,10 @@ pub fn build_smart_policy(
         "sub-font".into(),
         resolve_paired_font_family(&settings.av.subtitle_font_preset),
     ));
-    props.push((
-        "sub-font-size".into(),
-        settings.av.subtitle_font_size_px.to_string(),
-    ));
+    let mpv_sub_sz = ((settings.av.subtitle_font_size_px as f32) * 1.9)
+        .round()
+        .clamp(16.0, 96.0) as u32;
+    props.push(("sub-font-size".into(), mpv_sub_sz.to_string()));
     props.push((
         "sub-border-size".into(),
         if settings.av.subtitle_stroke { "2.2" } else { "0.0" }.into(),

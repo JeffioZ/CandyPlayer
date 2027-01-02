@@ -56,12 +56,10 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 #[cfg(not(target_family = "windows"))]
 use winit::dpi::LogicalPosition;
-#[cfg(target_family = "windows")]
-use winit::dpi::PhysicalSize;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{Theme, Window, WindowAttributes, WindowId};
 
 #[cfg(target_os = "macos")]
 mod macos_open_urls {
@@ -184,6 +182,10 @@ struct ActiveRuntime {
     clear_primary_button_next_frame: bool,
     last_pointer_pos: egui::Pos2,
     last_mini_min_size: Option<bool>,
+    last_mini_desired_size: Option<egui::Vec2>,
+    saved_normal_pos_px: Option<(i32, i32)>,
+    saved_normal_monitor_id: Option<String>,
+    saved_mini_pos_px: Option<(i32, i32)>,
     next_repaint_at: Option<Instant>,
 }
 
@@ -369,13 +371,14 @@ impl CandyShellRunner {
             let _ = repaint_proxy.send_event(UserEvent::RequestRepaint(at));
         });
 
+        let initial_scale = window.scale_factor() as f32;
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             ViewportId::ROOT,
             event_loop,
-            Some(window.scale_factor() as f32),
-            None,
-            None,
+            Some(initial_scale),
+            Some(Theme::Dark),
+            Some(renderer.max_texture_side()),
         );
 
         let renderer_diag = renderer.diagnostics();
@@ -402,6 +405,7 @@ impl CandyShellRunner {
             mpv_init_error,
             renderer_diag,
             targets,
+            initial_scale,
         );
         app.set_initial_window_state(geom.logical_w, geom.logical_h, geom.start_maximized);
 
@@ -457,6 +461,10 @@ impl CandyShellRunner {
             clear_primary_button_next_frame: false,
             last_pointer_pos: egui::Pos2::ZERO,
             last_mini_min_size: Some(false),
+            last_mini_desired_size: None,
+            saved_normal_pos_px: None,
+            saved_normal_monitor_id: None,
+            saved_mini_pos_px: None,
             next_repaint_at: None,
         });
         Ok(())
@@ -959,31 +967,191 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
     // Sync cursor auto-hide AFTER `handle_platform_output` so egui-winit never unhides a hidden cursor.
     sync_cursor_visibility(rt);
 
-    // Sync OS window min-size & native compositor chrome AFTER `run_ui` (eliminates 1-frame flash on mode switch!).
-    let is_mini = rt.app.is_mini_mode();
-    if rt.last_mini_min_size != Some(is_mini) {
-        rt.last_mini_min_size = Some(is_mini);
-        let min_sz = if is_mini {
-            LogicalSize::new(364.0, 58.0)
-        } else {
-            LogicalSize::new(480.0, 270.0)
-        };
-        rt.window.set_min_inner_size(Some(min_sz));
+    if rt.app.take_pending_video_surface_reset() {
+        rt.renderer.reset_video_surface();
     }
-    rt.renderer
-        .set_mini_transparent(rt.app.is_transparent_mini_mode());
 
-    #[cfg(target_family = "windows")]
-    if let Some(host) = &rt.hdr_host {
-        let video_active = rt.app.is_active_d3d11_video();
-        host.set_video_layer_active(video_active);
-        host.set_fullscreen_chrome(rt.app.is_fullscreen());
-        host.set_mini_transparent_chrome(is_mini);
-        host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
+    let snap = rt.app.frame_snapshot();
+    let is_mini_now = rt.app.is_mini_mode();
+    let mut skip_stale_size_present = false;
+
+    // Atomic Normal <-> Mini Mode transition with window position memory & work-area clamping.
+    if rt.last_mini_min_size != Some(is_mini_now) {
+        rt.last_mini_min_size = Some(is_mini_now);
+        skip_stale_size_present = true;
+        let monitors = rt.app.platform().enumerate_monitors();
+        let cur_pos = rt
+            .window
+            .outer_position()
+            .ok()
+            .map(|p| (p.x, p.y))
+            .unwrap_or((0, 0));
+        let cur_sz = rt.window.inner_size();
+        let cur_rect = (cur_pos.0, cur_pos.1, cur_sz.width, cur_sz.height);
+
+        if is_mini_now {
+            #[cfg(target_family = "windows")]
+            let was_max = rt
+                .hdr_host
+                .as_ref()
+                .map_or_else(|| rt.window.is_maximized(), DualLayerHdrHost::is_maximized);
+            #[cfg(not(target_family = "windows"))]
+            let was_max = rt.window.is_maximized();
+
+            if !was_max && !snap.is_fullscreen {
+                rt.saved_normal_pos_px = Some(cur_pos);
+                let center_px = (
+                    cur_pos.0 + (cur_sz.width as i32) / 2,
+                    cur_pos.1 + (cur_sz.height as i32) / 2,
+                );
+                rt.saved_normal_monitor_id =
+                    crate::state::resolve_active_monitor(&monitors, Some(center_px))
+                        .map(|m| m.id.clone());
+            }
+
+            #[cfg(target_family = "windows")]
+            if let Some(host) = &rt.hdr_host {
+                if host.is_maximized() {
+                    host.clear_maximized_for_mini();
+                }
+            } else if rt.window.is_maximized() {
+                rt.window.set_maximized(false);
+            }
+            #[cfg(not(target_family = "windows"))]
+            if rt.window.is_maximized() {
+                rt.window.set_maximized(false);
+            }
+
+            rt.window
+                .set_min_inner_size(Some(LogicalSize::new(364.0, 58.0)));
+            let desired_mini = rt.app.desired_mini_size();
+            rt.last_mini_desired_size = Some(desired_mini);
+            if let Some((tx, ty, tw, th)) =
+                resolve_mini_enter_rect(&monitors, cur_rect, rt.saved_mini_pos_px, desired_mini)
+            {
+                rt.window.set_outer_position(PhysicalPosition::new(tx, ty));
+                let _ = rt.window.request_inner_size(PhysicalSize::new(tw, th));
+            } else {
+                let _ = rt.window.request_inner_size(LogicalSize::new(
+                    f64::from(desired_mini.x),
+                    f64::from(desired_mini.y),
+                ));
+            }
+            rt.renderer
+                .set_mini_transparent(rt.app.is_transparent_mini_mode());
+            #[cfg(target_family = "windows")]
+            if let Some(host) = &rt.hdr_host {
+                host.set_video_layer_active(false);
+                host.set_fullscreen_chrome(false);
+                host.set_mini_transparent_chrome(true);
+            }
+        } else {
+            rt.saved_mini_pos_px = Some(cur_pos);
+            rt.last_mini_desired_size = None;
+            rt.window
+                .set_min_inner_size(Some(LogicalSize::new(480.0, 270.0)));
+            rt.renderer.set_mini_transparent(false);
+            #[cfg(target_family = "windows")]
+            if let Some(host) = &rt.hdr_host {
+                host.set_mini_transparent_chrome(false);
+            }
+
+            let restore_max = rt.app.take_saved_was_maximized();
+            let saved_size = rt.app.saved_normal_size();
+            if let Some((tx, ty, tw, th, clamped_logical)) = resolve_mini_exit_rect(
+                &monitors,
+                cur_rect,
+                rt.saved_normal_pos_px,
+                rt.saved_normal_monitor_id.as_deref(),
+                saved_size,
+            ) {
+                rt.window.set_outer_position(PhysicalPosition::new(tx, ty));
+                rt.app.set_saved_normal_size(clamped_logical);
+                if restore_max {
+                    rt.app.sync_window_maximized(true);
+                    #[cfg(target_family = "windows")]
+                    if let Some(host) = &rt.hdr_host {
+                        if !host.is_maximized() {
+                            host.toggle_maximize();
+                        }
+                    } else {
+                        rt.window.set_maximized(true);
+                    }
+                    #[cfg(not(target_family = "windows"))]
+                    rt.window.set_maximized(true);
+                } else {
+                    let _ = rt.window.request_inner_size(PhysicalSize::new(tw, th));
+                }
+            } else if restore_max {
+                rt.app.sync_window_maximized(true);
+                #[cfg(target_family = "windows")]
+                if let Some(host) = &rt.hdr_host {
+                    if !host.is_maximized() {
+                        host.toggle_maximize();
+                    }
+                } else {
+                    rt.window.set_maximized(true);
+                }
+                #[cfg(not(target_family = "windows"))]
+                rt.window.set_maximized(true);
+            } else {
+                let _ = rt.window.request_inner_size(LogicalSize::new(
+                    f64::from(saved_size.x.max(480.0)),
+                    f64::from(saved_size.y.max(270.0)),
+                ));
+            }
+        }
+        rt.window.request_redraw();
+    } else if is_mini_now {
+        // Mini Mode dock height changed (Lyrics / Tracklist opened or closed):
+        // clamp `outer_pos + new_size` inside the current monitor work area so expanding near the
+        // bottom taskbar grows cleanly upward instead of clipping off-screen!
+        let desired_mini = rt.app.desired_mini_size();
+        if rt.last_mini_desired_size != Some(desired_mini) {
+            rt.last_mini_desired_size = Some(desired_mini);
+            let monitors = rt.app.platform().enumerate_monitors();
+            let cur_pos = rt
+                .window
+                .outer_position()
+                .ok()
+                .map(|p| (p.x, p.y))
+                .unwrap_or((0, 0));
+            let cur_sz = rt.window.inner_size();
+            if let Some((tx, ty, tw, th)) = clamp_mini_dock_rect(
+                &monitors,
+                cur_pos,
+                (cur_sz.width, cur_sz.height),
+                desired_mini,
+            ) {
+                if (tx, ty) != cur_pos {
+                    rt.window.set_outer_position(PhysicalPosition::new(tx, ty));
+                }
+                let _ = rt.window.request_inner_size(PhysicalSize::new(tw, th));
+            } else {
+                let _ = rt.window.request_inner_size(LogicalSize::new(
+                    f64::from(desired_mini.x),
+                    f64::from(desired_mini.y),
+                ));
+            }
+            skip_stale_size_present = true;
+            rt.window.request_redraw();
+        }
     }
-    #[cfg(target_os = "macos")]
-    if let Some(host) = &rt.mac_host {
-        host.set_stealth_cloaked(rt.app.is_stealth_cloaked());
+
+    if !skip_stale_size_present {
+        rt.renderer
+            .set_mini_transparent(snap.is_transparent_mini_mode);
+        #[cfg(target_family = "windows")]
+        if let Some(host) = &rt.hdr_host {
+            host.set_video_layer_active(snap.is_active_d3d11_video);
+            host.set_fullscreen_chrome(snap.is_fullscreen);
+            host.set_mini_transparent_chrome(snap.is_mini_mode);
+            host.set_stealth_cloaked(snap.is_stealth_cloaked);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(host) = &rt.mac_host {
+            host.set_stealth_cloaked(snap.is_stealth_cloaked);
+        }
     }
 
     let mut actions = Vec::new();
@@ -1048,13 +1216,25 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
     }
 
     let ppp = full_output.pixels_per_point;
-    let clipped = rt.egui_ctx.tessellate(full_output.shapes, ppp);
+    let clipped = if skip_stale_size_present {
+        Vec::new()
+    } else {
+        rt.egui_ctx.tessellate(full_output.shapes, ppp)
+    };
     let mut textures_delta = full_output.textures_delta;
-    let clear_rgba = rt.app.frame_clear_rgba();
+    let clear_rgba = if skip_stale_size_present {
+        rt.app.frame_clear_rgba()
+    } else {
+        snap.frame_clear_rgba
+    };
 
     // On macOS Metal EDR, render latest libmpv frame into the zero-copy RGBA16F IOSurface first.
     if rt.renderer.kind() == RendererKind::MacosMetal {
-        let (draw_video, video_is_hdr_pq, edr_headroom, ui_scale) = rt.app.metal_video_params();
+        let (draw_video, video_is_hdr_pq, edr_headroom, ui_scale) = if skip_stale_size_present {
+            (false, false, snap.metal_video_params.2, 1.0)
+        } else {
+            snap.metal_video_params
+        };
         rt.renderer.prepare_video_pass(
             rt.app.mpv_opengl_engine(),
             draw_video,
@@ -1321,6 +1501,289 @@ fn extract_ns_view(window: &Window) -> isize {
     match window.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr() as isize,
         _ => 0,
+    }
+}
+
+fn clamp_origin_in_work_area(
+    raw_x: i32,
+    raw_y: i32,
+    w_px: i32,
+    h_px: i32,
+    work: &candy_platform::RectPx,
+    pad_px: i32,
+) -> (i32, i32) {
+    let eff_pad_x = pad_px.min(((work.width() - w_px) / 2).max(0));
+    let eff_pad_y = pad_px.min(((work.height() - h_px) / 2).max(0));
+    let min_x = work.left + eff_pad_x;
+    let max_x = (work.right - w_px - eff_pad_x).max(min_x);
+    let min_y = work.top + eff_pad_y;
+    let max_y = (work.bottom - h_px - eff_pad_y).max(min_y);
+    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+}
+
+/// Compute target physical `(x, y, w, h)` when entering Mini Mode (`Normal -> Mini`).
+///
+/// Restores `saved_mini_pos_px` if it lies inside a currently connected monitor's work area;
+/// otherwise centers the Mini bar over the current normal window and clamps inside the active
+/// monitor's `work_area` with an `8px` logical margin.
+fn resolve_mini_enter_rect(
+    monitors: &[candy_platform::MonitorDescriptor],
+    current_normal_rect_px: (i32, i32, u32, u32),
+    saved_mini_pos_px: Option<(i32, i32)>,
+    mini_logical_size: egui::Vec2,
+) -> Option<(i32, i32, u32, u32)> {
+    if monitors.is_empty() {
+        return None;
+    }
+    if let Some((mx, my)) = saved_mini_pos_px
+        && let Some(mon) = monitors.iter().find(|m| {
+            let s = m.scale_factor.max(0.5);
+            let pw = (mini_logical_size.x * s).round().max(1.0) as i32;
+            let ph = (mini_logical_size.y * s).round().max(1.0) as i32;
+            let cx = mx + pw / 2;
+            let cy = my + ph / 2;
+            cx >= m.work_area.left
+                && cx < m.work_area.right
+                && cy >= m.work_area.top
+                && cy < m.work_area.bottom
+        })
+    {
+        let s = mon.scale_factor.max(0.5);
+        let pw = (mini_logical_size.x * s).round().max(1.0) as i32;
+        let ph = (mini_logical_size.y * s).round().max(1.0) as i32;
+        let pad = (8.0 * s).round() as i32;
+        let (x, y) = clamp_origin_in_work_area(mx, my, pw, ph, &mon.work_area, pad);
+        return Some((x, y, pw as u32, ph as u32));
+    }
+
+    let (nx, ny, nw, nh) = current_normal_rect_px;
+    let center = (nx + (nw as i32) / 2, ny + (nh as i32) / 2);
+    let mon = crate::state::resolve_active_monitor(monitors, Some(center))?;
+    let s = mon.scale_factor.max(0.5);
+    let pw = (mini_logical_size.x * s).round().max(1.0) as i32;
+    let ph = (mini_logical_size.y * s).round().max(1.0) as i32;
+    let pad = (8.0 * s).round() as i32;
+    let raw_x = center.0 - pw / 2;
+    let raw_y = center.1 - ph / 2;
+    let (x, y) = clamp_origin_in_work_area(raw_x, raw_y, pw, ph, &mon.work_area, pad);
+    Some((x, y, pw as u32, ph as u32))
+}
+
+/// Compute target physical `(x, y, w, h)` and clamped logical size when exiting Mini Mode (`Mini -> Normal`).
+///
+/// - If Mini Mode remained on the same monitor as before entering, restores `saved_normal_pos_px`
+///   clamped to that monitor's live `work_area`.
+/// - If the user dragged the Mini bar onto another monitor (or the original monitor was unplugged),
+///   centers the restored window around the Mini bar on its current monitor, shrinks if the target
+///   monitor is smaller than `saved_normal_logical_size`, and clamps strictly inside `work_area`.
+fn resolve_mini_exit_rect(
+    monitors: &[candy_platform::MonitorDescriptor],
+    current_mini_rect_px: (i32, i32, u32, u32),
+    saved_normal_pos_px: Option<(i32, i32)>,
+    saved_normal_monitor_id: Option<&str>,
+    saved_normal_logical_size: egui::Vec2,
+) -> Option<(i32, i32, u32, u32, egui::Vec2)> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let (mx, my, mw, mh) = current_mini_rect_px;
+    let mini_center = (mx + (mw as i32) / 2, my + (mh as i32) / 2);
+    let cur_mon = crate::state::resolve_active_monitor(monitors, Some(mini_center))?;
+    let s = cur_mon.scale_factor.max(0.5);
+    let work_w = cur_mon.work_area.width().max(1);
+    let work_h = cur_mon.work_area.height().max(1);
+    let min_pw = (480.0 * s).round().min(work_w as f32).max(1.0);
+    let min_ph = (270.0 * s).round().min(work_h as f32).max(1.0);
+    let pw = (saved_normal_logical_size.x.max(480.0) * s)
+        .round()
+        .clamp(min_pw, work_w as f32) as i32;
+    let ph = (saved_normal_logical_size.y.max(270.0) * s)
+        .round()
+        .clamp(min_ph, work_h as f32) as i32;
+
+    let same_monitor = saved_normal_monitor_id.is_some_and(|id| id == cur_mon.id);
+    let (raw_x, raw_y) = if same_monitor
+        && let Some((nx, ny)) = saved_normal_pos_px
+    {
+        (nx, ny)
+    } else {
+        (mini_center.0 - pw / 2, mini_center.1 - ph / 2)
+    };
+    let (x, y) = clamp_origin_in_work_area(raw_x, raw_y, pw, ph, &cur_mon.work_area, 0);
+    let clamped_logical = egui::Vec2::new(
+        (pw as f32 / s).round().max(480.0),
+        (ph as f32 / s).round().max(270.0),
+    );
+    Some((x, y, pw as u32, ph as u32, clamped_logical))
+}
+
+/// Clamp a Mini Mode dock expansion/collapse (`Lyrics` / `Tracklist` toggled) strictly inside
+/// the current monitor's `work_area` so expanding near the bottom taskbar grows cleanly upward.
+fn clamp_mini_dock_rect(
+    monitors: &[candy_platform::MonitorDescriptor],
+    current_mini_pos_px: (i32, i32),
+    current_mini_size_px: (u32, u32),
+    new_mini_logical_size: egui::Vec2,
+) -> Option<(i32, i32, u32, u32)> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let center = (
+        current_mini_pos_px.0 + (current_mini_size_px.0 as i32) / 2,
+        current_mini_pos_px.1 + (current_mini_size_px.1 as i32) / 2,
+    );
+    let mon = crate::state::resolve_active_monitor(monitors, Some(center))?;
+    let s = mon.scale_factor.max(0.5);
+    let pw = (new_mini_logical_size.x * s)
+        .round()
+        .min(mon.work_area.width().max(1) as f32)
+        .max(1.0) as i32;
+    let ph = (new_mini_logical_size.y * s)
+        .round()
+        .min(mon.work_area.height().max(1) as f32)
+        .max(1.0) as i32;
+    let (x, y) = clamp_origin_in_work_area(
+        current_mini_pos_px.0,
+        current_mini_pos_px.1,
+        pw,
+        ph,
+        &mon.work_area,
+        0,
+    );
+    Some((x, y, pw as u32, ph as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candy_platform::{MonitorDescriptor, RectPx};
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_monitor(
+        id: &str,
+        left: i32,
+        top: i32,
+        w: i32,
+        h: i32,
+        taskbar_h: i32,
+        scale: f32,
+        is_primary: bool,
+    ) -> MonitorDescriptor {
+        MonitorDescriptor {
+            id: id.into(),
+            name: id.into(),
+            bounds: RectPx {
+                left,
+                top,
+                right: left + w,
+                bottom: top + h,
+            },
+            work_area: RectPx {
+                left,
+                top,
+                right: left + w,
+                bottom: top + h - taskbar_h,
+            },
+            scale_factor: scale,
+            hdr_active: false,
+            max_luminance_nits: None,
+            sdr_white_level_nits: None,
+            is_primary,
+        }
+    }
+
+    #[test]
+    fn mini_exit_same_monitor_restores_saved_normal_pos_after_dragging_mini_to_corner() {
+        let primary = make_monitor("mon-1", 0, 0, 1920, 1080, 40, 1.0, true);
+        let monitors = vec![primary];
+        // User dragged Mini bar to bottom-right corner `(1550, 980)`.
+        let (x, y, w, h, logical) = resolve_mini_exit_rect(
+            &monitors,
+            (1550, 980, 364, 58),
+            Some((200, 140)),
+            Some("mon-1"),
+            egui::Vec2::new(1120.0, 680.0),
+        )
+        .expect("exit rect");
+        assert_eq!((x, y, w, h), (200, 140, 1120, 680));
+        assert_eq!(logical, egui::Vec2::new(1120.0, 680.0));
+    }
+
+    #[test]
+    fn mini_exit_cross_monitor_centers_and_clamps_inside_smaller_screen_work_area() {
+        let primary = make_monitor("mon-1", 0, 0, 2560, 1440, 48, 1.0, true);
+        let laptop = make_monitor("mon-2", 2560, 0, 1366, 768, 40, 1.0, false);
+        let monitors = vec![primary, laptop];
+        // User dragged Mini bar near bottom-right of laptop screen `(3550, 660)`.
+        let (x, y, w, h, _) = resolve_mini_exit_rect(
+            &monitors,
+            (3550, 660, 364, 58),
+            Some((300, 200)),
+            Some("mon-1"),
+            egui::Vec2::new(1500.0, 900.0),
+        )
+        .expect("cross-monitor exit rect");
+        // Shrunk to laptop work area (1366 x 728) and clamped strictly inside [2560..3926, 0..728].
+        assert_eq!((w, h), (1366, 728));
+        assert_eq!((x, y), (2560, 0));
+    }
+
+    #[test]
+    fn mini_exit_after_unplugging_external_monitor_clamps_to_primary_work_area() {
+        let primary = make_monitor("mon-1", 0, 0, 1920, 1080, 40, 1.0, true);
+        let monitors = vec![primary];
+        // Mini bar was on an unplugged right monitor `(2400, 800)`; saved normal was also off-screen.
+        let (x, y, w, h, _) = resolve_mini_exit_rect(
+            &monitors,
+            (2400, 800, 364, 58),
+            Some((2200, 120)),
+            Some("mon-unplugged"),
+            egui::Vec2::new(1120.0, 680.0),
+        )
+        .expect("fallback exit rect");
+        assert!(x >= 0 && x + w as i32 <= 1920);
+        assert!(y >= 0 && y + h as i32 <= 1040);
+    }
+
+    #[test]
+    fn mini_enter_restores_valid_saved_mini_pos_or_centers_with_padding() {
+        let primary = make_monitor("mon-1", 0, 0, 1920, 1080, 40, 1.0, true);
+        let monitors = vec![primary];
+        // First enter: centers over normal window (400, 200, 1120, 680) -> center (960, 540).
+        let (x1, y1, w1, h1) = resolve_mini_enter_rect(
+            &monitors,
+            (400, 200, 1120, 680),
+            None,
+            egui::Vec2::new(364.0, 58.0),
+        )
+        .expect("first enter");
+        assert_eq!((x1, y1, w1, h1), (960 - 182, 540 - 29, 364, 58));
+
+        // Re-enter with saved position near edge -> clamps with 8px margin.
+        let (x2, y2, _, _) = resolve_mini_enter_rect(
+            &monitors,
+            (400, 200, 1120, 680),
+            Some((1554, 980)),
+            egui::Vec2::new(364.0, 58.0),
+        )
+        .expect("restored enter");
+        assert_eq!((x2, y2), (1920 - 364 - 8, 1040 - 58 - 8));
+    }
+
+    #[test]
+    fn mini_dock_expansion_near_bottom_taskbar_shifts_upward_into_work_area() {
+        let primary = make_monitor("mon-1", 0, 0, 1920, 1080, 40, 1.0, true);
+        let monitors = vec![primary];
+        // Mini bar sits right above taskbar at y = 980 (58px tall -> bottom 1038 <= 1040).
+        // Opening lyrics + tracklist expands height to 286px -> y must shift up to 1040 - 286 = 754!
+        let (x, y, w, h) = clamp_mini_dock_rect(
+            &monitors,
+            (1500, 980),
+            (364, 58),
+            egui::Vec2::new(364.0, 286.0),
+        )
+        .expect("clamped dock");
+        assert_eq!((x, y, w, h), (1500, 754, 364, 286));
     }
 }
 

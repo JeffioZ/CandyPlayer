@@ -6,13 +6,15 @@
 #[cfg(not(target_os = "macos"))]
 use crate::components::icons::window_caption_button;
 use crate::components::icons::{IconKind, icon_button};
-use crate::components::widgets::show_tooltip_pill;
+use crate::components::widgets::{
+    paint_galley_centered_y, paint_text_centered_y, show_tooltip_pill,
+};
 use crate::state::{PlayerState, StageMode};
-use crate::theme::tokens::{FONT_BASE, FONT_XS, RADIUS_PILL};
+use crate::theme::tokens::{FONT_BASE, FONT_XS, RADIUS_PILL, font_medium};
 use candy_core::state::PinMode;
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, RichText, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
+    Align, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect,
+    Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
 };
 
 pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect, hud_t: f32) {
@@ -29,8 +31,6 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
 
     let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
 
-    // Reserve right-side width so long filenames always truncate cleanly before hitting right controls.
-    let specs_w = if !is_empty && !is_mini_width { 174.0 } else { 0.0 };
     let mini_btn_w = if is_audio { 34.0 } else { 0.0 };
     let fs_pills_w = if state.is_fullscreen { 126.0 } else { 0.0 };
     let caption_w = if cfg!(target_os = "macos") {
@@ -43,7 +43,7 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
     } else {
         0.0
     };
-    let right_reserved = caption_w + 2.0 * 34.0 + mini_btn_w + specs_w + fs_pills_w + 16.0;
+    let base_right_reserved = caption_w + 2.0 * 34.0 + mini_btn_w + fs_pills_w + 16.0;
 
     Area::new(Id::unique("candy_titlebar_area"))
         .order(Order::Middle)
@@ -113,6 +113,38 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                 .inner_margin(Margin::symmetric(14, 5))
                 .show(ui, |ui| {
                     let inner_w = (bar_rect.width() - 28.0).max(60.0);
+
+                    // Dynamically measure specs pill before sizing the left filename drag strip so
+                    // long spec labels (e.g. "HEVC · 4K · 10-bit · HDR10 · 60fps") expand cleanly
+                    // on wide windows and hide gracefully below `64px` on tight windows.
+                    let specs_font = font_medium(FONT_XS);
+                    let specs_label = if !is_empty && !is_mini_width {
+                        state.specs_anchor_label()
+                    } else {
+                        String::new()
+                    };
+                    let max_pill_w =
+                        (inner_w - mac_traffic_pad - base_right_reserved - 110.0).clamp(0.0, 260.0);
+                    let (show_specs_pill, actual_pill_w) =
+                        if !specs_label.is_empty() && max_pill_w >= 64.0 {
+                            let g = ui.painter().layout_no_wrap(
+                                specs_label.clone(),
+                                specs_font.clone(),
+                                tokens.fg_secondary,
+                            );
+                            // 10px left to dot center + 7px dot-to-text + text + 10px symmetric right pad
+                            let desired = (17.0 + g.size().x + 10.0).ceil();
+                            (true, desired.clamp(48.0, max_pill_w))
+                        } else {
+                            (false, 0.0)
+                        };
+                    let right_reserved = base_right_reserved
+                        + if show_specs_pill {
+                            actual_pill_w + 6.0
+                        } else {
+                            0.0
+                        };
+
                     ui.horizontal(|ui| {
                         if mac_traffic_pad > 0.0 {
                             ui.add_space(mac_traffic_pad);
@@ -126,17 +158,22 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 drag_rect.min,
                                 Pos2::new(drag_rect.right() - 8.0, drag_rect.bottom()),
                             );
+                            let name_font = FontId::proportional(FONT_BASE);
                             let disp_name = crate::components::widgets::truncate_text_to_width(
                                 ui,
                                 &state.filename,
-                                FontId::proportional(FONT_BASE),
+                                name_font.clone(),
                                 (clip.width() - 2.0).max(12.0),
                             );
-                            ui.painter().with_clip_rect(clip).text(
-                                Pos2::new(drag_rect.left() + 2.0, drag_rect.center().y),
-                                Align2::LEFT_CENTER,
+                            let clipped = ui.painter().with_clip_rect(clip);
+                            paint_text_centered_y(
+                                ui,
+                                &clipped,
+                                drag_rect.left() + 2.0,
+                                drag_rect.center().y,
+                                Align::Min,
                                 &disp_name,
-                                FontId::proportional(FONT_BASE),
+                                name_font,
                                 tokens.fg_primary,
                             );
                         }
@@ -290,7 +327,11 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 } else {
                                     state.i18n.tr("pin_window")
                                 };
-                                hover_tip = Some((pin_r.rect, lbl.to_string(), Some(crate::theme::tokens::platform_chord("Ctrl+T", "Cmd+T"))));
+                                hover_tip = Some((
+                                    pin_r.rect,
+                                    lbl.to_string(),
+                                    Some(crate::theme::tokens::platform_chord("Ctrl+T", "Cmd+T")),
+                                ));
                             }
                             if pin_r.clicked() {
                                 state.toggle_pin(ctx);
@@ -312,7 +353,9 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                     hover_tip = Some((
                                         mini_r.rect,
                                         state.i18n.tr("mini_mode").to_string(),
-                                        Some(crate::theme::tokens::platform_chord("Ctrl+M", "Cmd+M")),
+                                        Some(crate::theme::tokens::platform_chord(
+                                            "Ctrl+M", "Cmd+M",
+                                        )),
                                     ));
                                 }
                                 if mini_r.clicked() {
@@ -320,32 +363,25 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 }
                             }
 
-                            // Feather-light ghost specs pill (`h: 24, max_w: 168`, explicit LTR `[● text]`)
-                            if !is_empty && !is_mini_width {
-                                let label = state.specs_anchor_label();
+                            // Feather-light ghost specs pill (`h: 24`, dynamic width up to `260px`, explicit LTR `[● text]`)
+                            if show_specs_pill {
                                 let active = state.show_specs_card;
-                                let is_hdr = state
-                                    .track_spec_badge
-                                    .to_ascii_uppercase()
-                                    .contains("HDR")
-                                    || state.hdr_dimmed;
+                                let is_hdr = state.telemetry.certification.is_hdr_active
+                                    && state.display_hdr_enabled
+                                    && !state.force_sdr_map_override;
                                 let is_video_sw_fallback = state.stage_mode == StageMode::Video
                                     && !state.audio_only_mode
                                     && (state.telemetry.hwdec_current.eq_ignore_ascii_case("no")
-                                        || (state.mpv_opengl.is_none() && !state.has_d3d11_video));
+                                        || (state.mpv_opengl.is_none()
+                                            && !state.has_d3d11_video
+                                            && !cfg!(target_os = "macos")));
                                 let dot_color = if is_hdr || is_video_sw_fallback {
                                     tokens.accent_hdr
                                 } else {
                                     tokens.accent_ok
                                 };
-                                let g = ui.painter().layout_no_wrap(
-                                    label.clone(),
-                                    FontId::proportional(FONT_XS),
-                                    tokens.fg_secondary,
-                                );
-                                let pill_w = (g.size().x + 26.0).clamp(48.0, 168.0).ceil();
                                 let (pill_rect, resp) = ui.allocate_exact_size(
-                                    Vec2::new(pill_w, 24.0),
+                                    Vec2::new(actual_pill_w, 24.0),
                                     Sense::click(),
                                 );
                                 let fill = if active {
@@ -380,24 +416,29 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 );
                                 let text_clip = Rect::from_min_max(
                                     Pos2::new(pill_rect.left() + 17.0, pill_rect.top()),
-                                    Pos2::new(pill_rect.right() - 6.0, pill_rect.bottom()),
+                                    Pos2::new(pill_rect.right() - 10.0, pill_rect.bottom()),
                                 );
                                 let disp_spec = crate::components::widgets::truncate_text_to_width(
                                     ui,
-                                    &label,
-                                    FontId::proportional(FONT_XS),
+                                    &specs_label,
+                                    specs_font.clone(),
                                     text_clip.width().max(12.0),
                                 );
-                                ui.painter().with_clip_rect(text_clip).text(
-                                    Pos2::new(pill_rect.left() + 17.0, pill_rect.center().y),
-                                    Align2::LEFT_CENTER,
+                                let txt_col = if active || resp.hovered() {
+                                    tokens.fg_primary
+                                } else {
+                                    tokens.fg_secondary
+                                };
+                                let clipped = ui.painter().with_clip_rect(text_clip);
+                                paint_text_centered_y(
+                                    ui,
+                                    &clipped,
+                                    pill_rect.left() + 17.0,
+                                    pill_rect.center().y,
+                                    Align::Min,
                                     &disp_spec,
-                                    FontId::proportional(FONT_XS),
-                                    if active || resp.hovered() {
-                                        tokens.fg_primary
-                                    } else {
-                                        tokens.fg_secondary
-                                    },
+                                    specs_font,
+                                    txt_col,
                                 );
                                 if resp.hovered() {
                                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -423,6 +464,7 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                     state.ui.last_clock_poll = std::time::Instant::now();
                                 }
                                 ctx.request_repaint_after(std::time::Duration::from_secs(15));
+                                let pill_font = FontId::monospace(FONT_XS);
                                 let bat = &state.ui.cached_battery;
                                 if bat.has_battery {
                                     let chg = if bat.is_charging { "⚡" } else { "" };
@@ -433,37 +475,71 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                     } else {
                                         tokens.fg_secondary
                                     };
-                                    Frame::new()
-                                        .fill(tokens.l_osd_badge)
-                                        .stroke(Stroke::new(1.0, tokens.border_subtle))
-                                        .corner_radius(CornerRadius::same(RADIUS_PILL))
-                                        .inner_margin(Margin::symmetric(8, 3))
-                                        .show(ui, |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(format!("{chg}{}%", bat.percent))
-                                                        .font(FontId::monospace(FONT_XS))
-                                                        .color(bat_col),
-                                                )
-                                                .wrap_mode(egui::TextWrapMode::Extend),
-                                            );
-                                        });
+                                    let bat_txt = format!("{chg}{}%", bat.percent);
+                                    let bg = ui.painter().layout_no_wrap(
+                                        bat_txt.clone(),
+                                        pill_font.clone(),
+                                        bat_col,
+                                    );
+                                    let (br, _) = ui.allocate_exact_size(
+                                        Vec2::new((bg.size().x + 16.0).ceil(), 22.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        br,
+                                        CornerRadius::same(RADIUS_PILL),
+                                        tokens.l_osd_badge,
+                                    );
+                                    ui.painter().rect_stroke(
+                                        br,
+                                        CornerRadius::same(RADIUS_PILL),
+                                        Stroke::new(1.0, tokens.border_subtle),
+                                        StrokeKind::Inside,
+                                    );
+                                    paint_galley_centered_y(
+                                        ui,
+                                        ui.painter(),
+                                        br.center().x,
+                                        br.center().y,
+                                        Align::Center,
+                                        &bat_txt,
+                                        &pill_font,
+                                        bg,
+                                        bat_col,
+                                    );
                                 }
-                                Frame::new()
-                                    .fill(tokens.l_osd_badge)
-                                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                                    .corner_radius(CornerRadius::same(RADIUS_PILL))
-                                    .inner_margin(Margin::symmetric(8, 3))
-                                    .show(ui, |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&state.ui.cached_clock_hhmm)
-                                                    .font(FontId::monospace(FONT_XS))
-                                                    .color(tokens.fg_secondary),
-                                            )
-                                            .wrap_mode(egui::TextWrapMode::Extend),
-                                        );
-                                    });
+                                let clk_txt = state.ui.cached_clock_hhmm.clone();
+                                let cg = ui.painter().layout_no_wrap(
+                                    clk_txt.clone(),
+                                    pill_font.clone(),
+                                    tokens.fg_secondary,
+                                );
+                                let (cr, _) = ui.allocate_exact_size(
+                                    Vec2::new((cg.size().x + 16.0).ceil(), 22.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    cr,
+                                    CornerRadius::same(RADIUS_PILL),
+                                    tokens.l_osd_badge,
+                                );
+                                ui.painter().rect_stroke(
+                                    cr,
+                                    CornerRadius::same(RADIUS_PILL),
+                                    Stroke::new(1.0, tokens.border_subtle),
+                                    StrokeKind::Inside,
+                                );
+                                paint_galley_centered_y(
+                                    ui,
+                                    ui.painter(),
+                                    cr.center().x,
+                                    cr.center().y,
+                                    Align::Center,
+                                    &clk_txt,
+                                    &pill_font,
+                                    cg,
+                                    tokens.fg_secondary,
+                                );
                             }
                         });
                     });

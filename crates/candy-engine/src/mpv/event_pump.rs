@@ -4,15 +4,16 @@
 use crate::backend::EngineTelemetry;
 use crate::mpv::ffi::{
     MPV_END_FILE_REASON_ERROR, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_LOG_MESSAGE,
-    MPV_EVENT_NONE, MPV_EVENT_SHUTDOWN, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64,
-    MpvApi, mpv_event_end_file, mpv_event_log_message, mpv_handle, to_cstring,
+    MPV_EVENT_NONE, MPV_EVENT_SHUTDOWN, MPV_EVENT_START_FILE, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG,
+    MPV_FORMAT_INT64, MpvApi, mpv_event_end_file, mpv_event_log_message, mpv_event_start_file,
+    mpv_handle, to_cstring,
 };
 use candy_core::state::{ChapterInfo, FormatCertification, SubtitleTrackKind, TrackInfo};
 use std::ffi::{CStr, c_char, c_double, c_int, c_void};
 use std::ptr;
 
-/// Caches slowly-changing track & chapter metadata so 120ms telemetry ticks perform ~18 zero-alloc FFI calls
-/// instead of 350+ indexed `format!`/`CString` queries on multi-track Blu-ray/MKV streams.
+/// Caches slowly-changing track & chapter metadata plus an async `loadfile` barrier so 120ms telemetry ticks
+/// perform ~18 zero-alloc FFI calls and never leak stale telemetry/EOF/errors from a superseded track.
 #[derive(Default)]
 pub(crate) struct TelemetryCache {
     last_track_count: i64,
@@ -23,14 +24,63 @@ pub(crate) struct TelemetryCache {
     audio_tracks: Vec<TrackInfo>,
     sub_tracks: Vec<TrackInfo>,
     chapters: Vec<ChapterInfo>,
+    has_video_track: bool,
+    media_title: Option<String>,
+    meta_artist: Option<String>,
+    meta_album: Option<String>,
     tracks_valid: bool,
     chapters_valid: bool,
+    meta_valid: bool,
+    // Async `loadfile ... replace` correlation barrier
+    awaiting_load: bool,
+    started_expected: bool,
+    file_loaded: bool,
+    expected_target: Option<String>,
+    last_entry_id: i64,
+    min_entry_id: i64,
 }
 
 impl TelemetryCache {
-    pub(crate) fn invalidate(&mut self) {
+    pub(crate) fn invalidate_lists(&mut self) {
         self.tracks_valid = false;
         self.chapters_valid = false;
+        self.meta_valid = false;
+    }
+
+    pub(crate) fn begin_load(&mut self, target: &str) {
+        self.awaiting_load = true;
+        self.started_expected = false;
+        self.file_loaded = false;
+        self.expected_target = Some(target.to_string());
+        self.min_entry_id = self.last_entry_id.saturating_add(1);
+        self.has_video_track = false;
+        self.media_title = None;
+        self.meta_artist = None;
+        self.meta_album = None;
+        self.invalidate_lists();
+    }
+
+    pub(crate) fn reset_for_stop(&mut self) {
+        self.awaiting_load = false;
+        self.started_expected = false;
+        self.file_loaded = false;
+        self.expected_target = None;
+        self.has_video_track = false;
+        self.media_title = None;
+        self.meta_artist = None;
+        self.meta_album = None;
+        self.invalidate_lists();
+    }
+
+    fn matches_expected_path(&self, cur_path: Option<&str>) -> bool {
+        let (Some(exp), Some(cur)) = (self.expected_target.as_deref(), cur_path) else {
+            return false;
+        };
+        if exp == cur {
+            return true;
+        }
+        // Normalize Windows slashes for loose path equality.
+        exp.replace('\\', "/").eq_ignore_ascii_case(&cur.replace('\\', "/"))
     }
 }
 
@@ -52,25 +102,62 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
         match ev.event_id {
             MPV_EVENT_NONE => break,
             MPV_EVENT_SHUTDOWN => {
-                cache.invalidate();
+                cache.reset_for_stop();
                 break;
             }
+            MPV_EVENT_START_FILE => {
+                let entry_id = if !ev.data.is_null() {
+                    unsafe { (*(ev.data as *const mpv_event_start_file)).playlist_entry_id }
+                } else {
+                    0
+                };
+                if entry_id > 0 {
+                    cache.last_entry_id = cache.last_entry_id.max(entry_id);
+                }
+                if entry_id >= cache.min_entry_id
+                    || cache.matches_expected_path(get_str_c(api, handle, c"path").as_deref())
+                {
+                    cache.started_expected = true;
+                }
+                cache.file_loaded = false;
+                cache.invalidate_lists();
+            }
             MPV_EVENT_FILE_LOADED => {
-                load_error = None;
-                cache.invalidate();
+                let matches = !cache.awaiting_load
+                    || cache.started_expected
+                    || cache.last_entry_id >= cache.min_entry_id
+                    || cache.matches_expected_path(get_str_c(api, handle, c"path").as_deref());
+                if matches {
+                    cache.awaiting_load = false;
+                    cache.started_expected = true;
+                    cache.file_loaded = true;
+                    load_error = None;
+                    cache.invalidate_lists();
+                }
             }
             MPV_EVENT_END_FILE if !ev.data.is_null() => {
-                cache.invalidate();
                 let end_ev = unsafe { &*(ev.data as *const mpv_event_end_file) };
+                let is_current = !cache.awaiting_load
+                    || cache.started_expected
+                    || (end_ev.playlist_entry_id > 0
+                        && end_ev.playlist_entry_id >= cache.min_entry_id);
                 if end_ev.reason == MPV_END_FILE_REASON_ERROR {
-                    let err_msg = unsafe { cstr_or_empty((api.error_string)(end_ev.error)) };
-                    let detail = if err_msg.is_empty() {
-                        format!("libmpv error ({})", end_ev.error)
-                    } else {
-                        format!("{err_msg} ({})", end_ev.error)
-                    };
-                    tracing::warn!(target: "libmpv", "MPV_EVENT_END_FILE error: {detail}");
-                    load_error = Some(detail);
+                    if is_current {
+                        let err_msg = unsafe { cstr_or_empty((api.error_string)(end_ev.error)) };
+                        let detail = if err_msg.is_empty() {
+                            format!("libmpv error ({})", end_ev.error)
+                        } else {
+                            format!("{err_msg} ({})", end_ev.error)
+                        };
+                        tracing::warn!(target: "libmpv", "MPV_EVENT_END_FILE error: {detail}");
+                        load_error = Some(detail);
+                        cache.awaiting_load = false;
+                        cache.file_loaded = false;
+                        cache.invalidate_lists();
+                    }
+                } else if is_current {
+                    cache.file_loaded = false;
+                    cache.invalidate_lists();
                 }
             }
             MPV_EVENT_LOG_MESSAGE if !ev.data.is_null() => {
@@ -107,17 +194,35 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
         }
     }
 
+    // Barrier: while mpv is still tearing down the previous file and opening the new `loadfile`
+    // target, never leak the old file's position, duration, EOF flag, codecs, or HDR state!
+    if cache.awaiting_load {
+        return EngineTelemetry {
+            paused: false,
+            file_loaded: false,
+            load_error,
+            hardware_fallback_notice: fallback_notice,
+            ..Default::default()
+        };
+    }
+
     let position_sec = get_f64_c(api, handle, c"time-pos").unwrap_or(0.0);
     let duration_sec = get_f64_c(api, handle, c"duration").unwrap_or(0.0);
     let paused = get_bool_c(api, handle, c"pause").unwrap_or(true);
     let eof_reached = get_bool_c(api, handle, c"eof-reached").unwrap_or(false);
     let idle_active = get_bool_c(api, handle, c"idle-active").unwrap_or(false);
+    let paused_for_cache = get_bool_c(api, handle, c"paused-for-cache").unwrap_or(false);
     let hwdec_current = get_str_c(api, handle, c"hwdec-current").unwrap_or_default();
-    let video_codec = get_str_c(api, handle, c"video-codec-name")
+    // `video-format` is libmpv's short codec ID (`hevc`, `h264`, `av1`, `vp9`);
+    // `video-codec` is FFmpeg's verbose description (`H.265 / HEVC (High Efficiency Video Coding)`).
+    let video_codec_desc = get_str_c(api, handle, c"video-codec").unwrap_or_default();
+    let video_codec = get_str_c(api, handle, c"video-format")
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| get_str_c(api, handle, c"video-codec"))
-        .unwrap_or_default();
-    let audio_codec = get_str_c(api, handle, c"audio-codec-name").unwrap_or_default();
+        .unwrap_or_else(|| video_codec_desc.clone());
+    let audio_codec_desc = get_str_c(api, handle, c"audio-codec").unwrap_or_default();
+    let audio_codec = get_str_c(api, handle, c"audio-codec-name")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| audio_codec_desc.clone());
     let audio_channels = get_i64_c(api, handle, c"audio-params/channel-count")
         .or_else(|| get_i64_c(api, handle, c"audio-out-params/channel-count"))
         .unwrap_or(0)
@@ -135,6 +240,7 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
         dovi_profile = Some(5);
     }
     let sample_rate = get_i64_c(api, handle, c"audio-params/samplerate").unwrap_or(0);
+    let audio_sample_rate = sample_rate.max(0) as u32;
     let fps = get_f64_c(api, handle, c"estimated-vf-fps")
         .or_else(|| get_f64_c(api, handle, c"container-fps"))
         .unwrap_or(0.0);
@@ -166,7 +272,19 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
         cache.last_secondary_sid = snap.secondary_sid;
         cache.audio_tracks = snap.audio_tracks;
         cache.sub_tracks = snap.sub_tracks;
+        cache.has_video_track = snap.has_video_track;
         cache.tracks_valid = true;
+    }
+
+    if !cache.meta_valid && cache.file_loaded {
+        cache.media_title = get_str_c(api, handle, c"media-title")
+            .filter(|s| !s.trim().is_empty());
+        cache.meta_artist = get_str_c(api, handle, c"metadata/by-key/artist")
+            .or_else(|| get_str_c(api, handle, c"metadata/by-key/icy-name"))
+            .filter(|s| !s.trim().is_empty());
+        cache.meta_album = get_str_c(api, handle, c"metadata/by-key/album")
+            .filter(|s| !s.trim().is_empty());
+        cache.meta_valid = true;
     }
 
     let chapter_count = get_i64_c(api, handle, c"chapter-list/count")
@@ -184,17 +302,26 @@ pub(crate) unsafe fn drain_events_and_read_telemetry(
         paused,
         eof_reached,
         idle_active,
+        file_loaded: cache.file_loaded,
+        paused_for_cache,
+        has_video_track: cache.has_video_track,
         load_error,
         hwdec_current,
         video_codec,
+        video_codec_desc,
         audio_codec,
+        audio_codec_desc,
         audio_channels,
+        audio_sample_rate,
         video_width,
         video_height,
         fps,
         video_bitrate_kbps,
         dropped_frames,
         av_sync_ms,
+        media_title: cache.media_title.clone(),
+        meta_artist: cache.meta_artist.clone(),
+        meta_album: cache.meta_album.clone(),
         certification,
         audio_tracks: cache.audio_tracks.clone(),
         sub_tracks: cache.sub_tracks.clone(),
@@ -212,6 +339,7 @@ struct MpvTrackSnapshot {
     active_aid: Option<i64>,
     active_sid: Option<i64>,
     secondary_sid: Option<i64>,
+    has_video_track: bool,
 }
 
 /// Read true post-SAR & post-rotation display dimensions so anamorphic and 90°/270° vertical videos fit with 0px black bars.
@@ -252,9 +380,18 @@ fn read_mpv_track_lists(
     let mut sub_tracks = Vec::new();
     let mut active_aid = None;
     let mut active_sid = None;
+    let mut has_video_track = false;
 
     for i in 0..count {
         let kind = get_str_dyn(api, handle, &format!("track-list/{i}/type")).unwrap_or_default();
+        if kind == "video" {
+            let is_albumart =
+                get_bool_dyn(api, handle, &format!("track-list/{i}/albumart")).unwrap_or(false);
+            if !is_albumart {
+                has_video_track = true;
+            }
+            continue;
+        }
         if kind != "audio" && kind != "sub" {
             continue;
         }
@@ -380,6 +517,7 @@ fn read_mpv_track_lists(
         active_aid,
         active_sid,
         secondary_sid,
+        has_video_track,
     }
 }
 

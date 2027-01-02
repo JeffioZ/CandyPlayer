@@ -2,19 +2,22 @@
 //! playlist natural sorting, audio tags, cover art, synced lyrics) and `candy-engine` (`vo=libmpv` OpenGL).
 
 use crate::backdrop::{
-    AudioBackdropPalette, BACKDROP_CROSSFADE_SECS, CoverDecodeOutcome, build_backdrop_color_image,
-    decode_cover_if_changed, synthesize_vinyl_fallback_cover,
+    AudioBackdropPalette, BACKDROP_H, BACKDROP_W, CoverDecodeOutcome, blend_rgba,
+    decode_cover_if_changed, ease_in_out_sine, rasterize_backdrop_rgba, rgba_to_color_image,
+    synthesize_vinyl_fallback_cover,
 };
 use crate::chrome::cadence_aura::CadenceAuraState;
 use crate::components::icons::IconAtlas;
+use crate::components::motion;
+use crate::renderer::RendererDiagnostics;
 use crate::theme::loader::I18nDict;
 use crate::theme::tokens::{ThemeTokens, display_stem, format_timecode};
-use crate::renderer::RendererDiagnostics;
 use candy_core::associations::{ExtensionMediaRole, classify_path};
 use candy_core::audio_meta::cover::{extract_embedded_cover_bytes, find_sibling_cover};
 use candy_core::audio_meta::tags::{AudioMetadata, read_audio_metadata};
 use candy_core::config::keymaps::KeymapPreset;
 use candy_core::config::settings::{Settings, UiLanguage};
+use candy_core::playlist::sibling_matcher::find_sibling_episodes;
 use candy_core::playlist::{FolderMediaScan, scan_folder_media};
 use candy_core::state::{LoopMode, MediaKind, MediaOrigin, PinMode};
 use candy_core::storage::history_repo::{HistoryEntry, HistoryRepo};
@@ -109,19 +112,51 @@ impl Default for VideoTuneState {
     }
 }
 
+pub enum AudioCoverPayload {
+    Unchanged,
+    Decoded {
+        content_hash: u64,
+        image: ColorImage,
+        palette: AudioBackdropPalette,
+    },
+    FallbackVinyl {
+        is_hires: bool,
+        palette: AudioBackdropPalette,
+    },
+}
+
 pub enum BgTaskResult {
     DialogCancelled,
     OpenFiles(Vec<PathBuf>),
     OpenFolder(PathBuf),
     FolderScanned {
+        playlist_gen: u64,
         scan: FolderMediaScan,
         remaining: Vec<PathBuf>,
         auto_play: bool,
     },
     SiblingScanned {
+        playlist_gen: u64,
+        anchor_path: PathBuf,
         paths: Vec<PathBuf>,
+        notify: bool,
     },
-    ExternalLyrics(PathBuf),
+    AudioPresentationLoaded {
+        track_gen: u64,
+        path: PathBuf,
+        title: String,
+        artist: String,
+        album: String,
+        spec_badge: String,
+        cover: AudioCoverPayload,
+        backdrop_rgba: Option<Vec<u8>>,
+        palette: Option<AudioBackdropPalette>,
+        lyrics: Option<LyricDocument>,
+    },
+    ExternalLyrics {
+        track_gen: u64,
+        path: PathBuf,
+    },
     ExternalAudio(PathBuf),
     ExternalSubtitle(PathBuf),
     ImportM3u8(PathBuf),
@@ -129,6 +164,7 @@ pub enum BgTaskResult {
     PickScreenshotDir(PathBuf),
     PickLibmpv(PathBuf),
     HeadFingerprint {
+        track_gen: u64,
         path: PathBuf,
         file_size: u64,
         head_hash: u64,
@@ -206,7 +242,12 @@ pub struct PlayerState {
     pub bg_rx: std::sync::mpsc::Receiver<BgTaskResult>,
     pub db_tx: Option<std::sync::mpsc::Sender<DbWriteCmd>>,
     pub db_worker: Option<std::thread::JoinHandle<()>>,
+    pub track_gen: u64,
+    pub playlist_gen: u64,
     pub media_loaded: bool,
+    pub video_frame_ready: bool,
+    pub video_reveal_deadline: Option<Instant>,
+    pub pending_video_surface_reset: bool,
     pub last_persisted_pos_sec: f64,
     pub cached_fingerprint: Option<(PathBuf, u64, u64)>,
 
@@ -232,7 +273,7 @@ pub struct PlayerState {
     pub show_remaining_time: bool,
     pub last_frame_instant: Instant,
 
-    // Audio stage & backdrop crossfade
+    // Audio stage & backdrop/cover crossfade
     pub track_title: String,
     pub track_artist: String,
     pub track_album: String,
@@ -241,11 +282,17 @@ pub struct PlayerState {
     pub lyrics: Option<LyricDocument>,
     pub show_lyrics_panel: bool,
     pub cover_tex: Option<TextureHandle>,
+    pub prev_cover_tex: Option<TextureHandle>,
+    pub cover_fade_started: Option<Instant>,
     pub cover_hash: Option<u64>,
-    pub current_palette: AudioBackdropPalette,
+    pub vinyl_cover_cache: [Option<TextureHandle>; 2],
+    pub current_palette: Option<AudioBackdropPalette>,
     pub backdrop_tex: Option<TextureHandle>,
     pub prev_backdrop_tex: Option<TextureHandle>,
+    pub backdrop_rgba: Option<Vec<u8>>,
+    pub prev_backdrop_rgba: Option<Vec<u8>>,
     pub backdrop_fade_started: Option<Instant>,
+    pub backdrop_dirty_while_mini: bool,
 
     // Chrome, overlays & modals
     pub active_popover: Option<ActivePopover>,
@@ -666,13 +713,14 @@ impl PlayerState {
         let force_sw = self.settings.advanced.decode_strategy == DecodeStrategy::ForceSoftware;
         let source_is_hdr = self.telemetry.certification.is_hdr_active;
         let source_channels = self.telemetry.audio_channels.max(2);
+        let suppress_video = self.audio_only_mode || self.mini_mode;
 
         let plan = build_smart_policy(
             &self.settings,
             caps,
             source_is_hdr,
             source_channels,
-            self.audio_only_mode,
+            suppress_video,
             force_sw,
             self.force_sdr_map_override,
             video_mode,
@@ -685,7 +733,8 @@ impl PlayerState {
         // macOS native Metal EDR pipeline (`CAMetalLayer` RGBA16Float + ExtendedLinearDisplayP3):
         // Drive libmpv's 16-bit FBO directly in Display P3 PQ when HDR EDR is active, or Display P3 sRGB for SDR.
         if self.renderer_diag.kind == crate::renderer::RendererKind::MacosMetal {
-            let use_pq_edr = source_is_hdr && display_hdr_enabled && !self.force_sdr_map_override;
+            let use_pq_edr =
+                !suppress_video && source_is_hdr && display_hdr_enabled && !self.force_sdr_map_override;
             let _ = self.engine.set_property_str("target-prim", "display-p3");
             if use_pq_edr {
                 let peak = ((self.edr_headroom * 203.0).round() as u32).clamp(400, 1600);
@@ -700,12 +749,6 @@ impl PlayerState {
                 self.renderer_diag.hdr_passthrough_active = false;
             }
         }
-
-        // Align mpv's 720p virtual subtitle font size with the UI slider scale (`px * 1.9`).
-        let mpv_sub_sz = (f32::from(self.settings.av.subtitle_font_size_px) * 1.9).round();
-        let _ = self
-            .engine
-            .set_property_str("sub-font-size", &format!("{mpv_sub_sz:.0}"));
     }
 
     pub fn update_monitor_context(
@@ -750,10 +793,15 @@ impl PlayerState {
         self.save_settings();
     }
 
+    pub fn take_pending_video_surface_reset(&mut self) -> bool {
+        std::mem::take(&mut self.pending_video_surface_reset)
+    }
+
     pub fn is_active_metal_video(&self) -> bool {
         self.renderer_diag.kind == crate::renderer::RendererKind::MacosMetal
             && self.mpv_opengl.is_some()
             && self.stage_mode == StageMode::Video
+            && self.video_frame_ready
             && !self.audio_only_mode
             && !self.mini_mode
             && !self.stealth_hidden
@@ -767,11 +815,17 @@ impl PlayerState {
             && self.display_hdr_enabled
             && !self.force_sdr_map_override
             && self.edr_headroom > 1.05;
-        let ui_scale = if video_is_hdr_pq && self.hdr_dimmed {
+        let target_ui_scale = if video_is_hdr_pq && self.hdr_dimmed {
             120.0 / 203.0
         } else {
             1.0
         };
+        let ui_scale = motion::animate_scalar(
+            &self.egui_ctx,
+            egui::Id::unique("candy_metal_ui_luma_scale"),
+            target_ui_scale,
+            250.0,
+        );
         (draw_video, video_is_hdr_pq, self.edr_headroom, ui_scale)
     }
 
@@ -898,19 +952,37 @@ impl PlayerState {
             if !self.track_spec_badge.is_empty() {
                 return self.track_spec_badge.clone();
             }
-            if !self.telemetry.audio_codec.is_empty() {
-                return self.telemetry.audio_codec.to_ascii_uppercase();
+            let mut parts = Vec::new();
+            if let Some(ac) = format_audio_codec_badge(&self.telemetry.audio_codec) {
+                parts.push(ac);
             }
-            return "AUDIO".into();
+            if self.telemetry.audio_sample_rate > 0 {
+                let khz = f64::from(self.telemetry.audio_sample_rate) / 1000.0;
+                if (khz - khz.round()).abs() < 0.05 {
+                    parts.push(format!("{:.0}kHz", khz));
+                } else {
+                    parts.push(format!("{:.1}kHz", khz));
+                }
+            }
+            if self.telemetry.audio_channels > 2
+                && let Some(ch) = format_channel_layout_badge(self.telemetry.audio_channels)
+            {
+                parts.push(ch.to_string());
+            }
+            return if parts.is_empty() {
+                "AUDIO".into()
+            } else {
+                parts.join(" · ")
+            };
         }
         let mut parts = Vec::new();
         if self.telemetry.video_height > 0 {
             parts.push(format!("{}p", self.telemetry.video_height));
         }
-        if !self.telemetry.video_codec.is_empty() {
-            parts.push(self.telemetry.video_codec.to_ascii_uppercase());
+        if let Some(vc) = format_video_codec_badge(&self.telemetry.video_codec) {
+            parts.push(vc);
         }
-        if !self.telemetry.hwdec_current.is_empty() && self.telemetry.hwdec_current != "no" {
+        if is_hwdec_effectively_active(&self.telemetry.hwdec_current) {
             parts.push("HW".into());
         }
         if parts.is_empty() {
@@ -985,6 +1057,7 @@ impl PlayerState {
                 }
                 let dir = path.clone();
                 let remaining = paths[i + 1..].to_vec();
+                let playlist_gen = self.playlist_gen;
                 let tx = self.bg_tx.clone();
                 let ctx_clone = ctx.clone();
                 let _ = std::thread::Builder::new()
@@ -992,6 +1065,7 @@ impl PlayerState {
                     .spawn(move || {
                         let scan = scan_folder_media(&dir);
                         let _ = tx.send(BgTaskResult::FolderScanned {
+                            playlist_gen,
                             scan,
                             remaining,
                             auto_play: folder_auto_play,
@@ -1009,29 +1083,38 @@ impl PlayerState {
             && added_entries.len() == 1
             && paths[0].is_file()
         {
-            Some(paths[0].clone())
+            Some((paths[0].clone(), added_entries[0].is_audio))
         } else {
             None
         };
         self.append_entries(ctx, added_entries, auto_play);
-        if let Some(single) = single_file_for_siblings
+        if let Some((single, is_audio)) = single_file_for_siblings
             && let Some(parent) = single.parent().map(Path::to_path_buf)
         {
+            let playlist_gen = self.playlist_gen;
             let tx = self.bg_tx.clone();
             let ctx_clone = ctx.clone();
             let _ = std::thread::Builder::new()
                 .name("candy-auto-siblings".into())
                 .spawn(move || {
-                    let scan = scan_folder_media(&parent);
-                    let sibling_paths: Vec<PathBuf> = scan
-                        .direct_files
-                        .into_iter()
-                        .map(|(p, _)| p)
-                        .filter(|p| p != &single)
-                        .collect();
-                    if !sibling_paths.is_empty() {
+                    let sibling_paths: Vec<PathBuf> = if is_audio {
+                        let scan = scan_folder_media(&parent);
+                        scan.direct_files
+                            .into_iter()
+                            .map(|(p, _)| p)
+                            .filter(|p| {
+                                matches!(classify_path(p), Some(ExtensionMediaRole::Audio))
+                            })
+                            .collect()
+                    } else {
+                        find_sibling_episodes(&single)
+                    };
+                    if sibling_paths.len() > 1 {
                         let _ = tx.send(BgTaskResult::SiblingScanned {
+                            playlist_gen,
+                            anchor_path: single,
                             paths: sibling_paths,
+                            notify: false,
                         });
                         ctx_clone.request_repaint();
                     }
@@ -1149,6 +1232,15 @@ impl PlayerState {
         };
         self.persist_current_position_force();
         self.cancel_power_countdown();
+        // Opening a video while in Mini Audio Mode cleanly restores the main window
+        // instead of trapping video playback behind a 364×58 floating bar.
+        if !entry.is_audio && self.mini_mode {
+            self.toggle_mini_mode(ctx);
+        }
+        let prev_was_video_stage = self.stage_mode == StageMode::Video && !self.audio_only_mode;
+        let prev_was_audio_only = self.audio_only_mode;
+        self.track_gen = self.track_gen.wrapping_add(1);
+        let cur_track_gen = self.track_gen;
         self.current_index = Some(idx);
         self.ab_loop_a = None;
         self.ab_loop_b = None;
@@ -1174,6 +1266,8 @@ impl PlayerState {
         self.telemetry = EngineTelemetry::default();
         self.telemetry.paused = false;
         self.media_loaded = false;
+        self.video_frame_ready = false;
+        self.video_reveal_deadline = None;
         self.last_saved_pos_at = Instant::now();
         self.last_persisted_pos_sec = -1.0;
         self.cached_fingerprint = None;
@@ -1197,10 +1291,14 @@ impl PlayerState {
                 self.track_artist.clear();
                 self.track_album.clear();
                 self.track_spec_badge = "STREAM".into();
-                self.lyrics = None;
-                self.cover_tex = None;
-                self.cover_hash = None;
-                self.apply_engine_smart_policy();
+                self.clear_audio_stage_media(ctx);
+                self.pending_video_surface_reset = true;
+                if let Some(mpv) = &self.mpv_opengl {
+                    mpv.clear_pending_opengl_frame();
+                }
+                if !prev_was_video_stage || prev_was_audio_only {
+                    self.apply_engine_smart_policy();
+                }
                 if let Err(err) = self
                     .engine
                     .load_remote_uri(&uri, 0.0, &RemoteStreamOptions::default())
@@ -1236,7 +1334,45 @@ impl PlayerState {
                         self.ui.outro_skip_sec = ms.outro_skip_sec;
                     }
                 }
-                self.apply_engine_smart_policy();
+
+                self.filename = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| display_stem(&path));
+
+                if entry.is_audio {
+                    self.stage_mode = StageMode::Audio;
+                    if prev_was_video_stage {
+                        self.pending_video_surface_reset = true;
+                        if let Some(mpv) = &self.mpv_opengl {
+                            mpv.clear_pending_opengl_frame();
+                        }
+                    }
+                    self.apply_engine_smart_policy();
+                    self.track_title = display_stem(&path);
+                    self.track_artist.clear();
+                    self.track_album.clear();
+                    self.track_spec_badge = entry.badge.clone();
+                    self.lyrics = None;
+                    self.spawn_local_audio_presentation(ctx, &path, cur_track_gen);
+                } else {
+                    self.stage_mode = StageMode::Video;
+                    self.clear_audio_stage_media(ctx);
+                    self.pending_video_surface_reset = true;
+                    if let Some(mpv) = &self.mpv_opengl {
+                        mpv.clear_pending_opengl_frame();
+                    }
+                    // On Video A -> Video B, keep the current HDR/SDR policy until the new video's
+                    // `file_loaded` telemetry arrives so HDR A -> HDR B never oscillates 4×!
+                    if !prev_was_video_stage || prev_was_audio_only {
+                        self.apply_engine_smart_policy();
+                    }
+                    self.track_title = display_stem(&path);
+                    self.track_artist.clear();
+                    self.track_album.clear();
+                    self.track_spec_badge = entry.badge;
+                }
+
                 if let Err(err) = self.engine.load_media(&path, start_sec) {
                     self.ui.loading_since = None;
                     self.ui.error_card = Some((
@@ -1271,31 +1407,13 @@ impl PlayerState {
                         let (file_size, head_hash) =
                             candy_core::state::media_state::compute_head_fingerprint(&fp_path);
                         let _ = tx.send(BgTaskResult::HeadFingerprint {
+                            track_gen: cur_track_gen,
                             path: fp_path,
                             file_size,
                             head_hash,
                         });
                         ctx_clone.request_repaint();
                     });
-
-                self.filename = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| display_stem(&path));
-
-                if entry.is_audio {
-                    self.stage_mode = StageMode::Audio;
-                    self.load_local_audio_presentation(ctx, &path);
-                } else {
-                    self.stage_mode = StageMode::Video;
-                    self.track_title = display_stem(&path);
-                    self.track_artist.clear();
-                    self.track_album.clear();
-                    self.track_spec_badge = entry.badge;
-                    self.lyrics = None;
-                    self.cover_tex = None;
-                    self.cover_hash = None;
-                }
 
                 if !self.settings.general.stealth_mode {
                     let now_unix = std::time::SystemTime::now()
@@ -1487,94 +1605,143 @@ impl PlayerState {
         }
     }
 
-    fn load_local_audio_presentation(&mut self, ctx: &egui::Context, path: &Path) {
-        let meta: AudioMetadata = read_audio_metadata(path).unwrap_or_default();
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("AUDIO");
-        self.track_title = meta
-            .title
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| display_stem(path));
-        self.track_artist = meta
-            .artist
-            .clone()
-            .or_else(|| meta.album_artist.clone())
-            .unwrap_or_else(|| "未知艺术家".into());
-        self.track_album = meta.album.clone().unwrap_or_default();
-        self.track_spec_badge = meta.short_spec_badge(ext);
+    fn clear_audio_stage_media(&mut self, ctx: &egui::Context) {
+        self.lyrics = None;
+        self.cover_tex = None;
+        self.prev_cover_tex = None;
+        self.cover_fade_started = None;
+        self.cover_hash = None;
+        self.current_palette = None;
+        self.backdrop_tex = None;
+        self.prev_backdrop_tex = None;
+        self.backdrop_rgba = None;
+        self.prev_backdrop_rgba = None;
+        self.backdrop_fade_started = None;
+        self.backdrop_dirty_while_mini = false;
+        motion::reset_enter(ctx, "candy_audio_stage_enter");
+    }
 
-        let fallback_palette = if meta.is_hires() {
-            AudioBackdropPalette::hi_res_amber()
-        } else {
-            AudioBackdropPalette::acoustic_indigo()
-        };
-
+    fn spawn_local_audio_presentation(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        track_gen: u64,
+    ) {
         let prev_hash = if self.cover_tex.is_some() {
             self.cover_hash
         } else {
             None
         };
-        let raw_cover_bytes = extract_embedded_cover_bytes(path)
-            .or_else(|| find_sibling_cover(path).and_then(|p| std::fs::read(p).ok()));
-        let outcome = raw_cover_bytes
-            .as_deref()
-            .and_then(|bytes| decode_cover_if_changed(bytes, prev_hash, fallback_palette));
-
-        match outcome {
-            Some(CoverDecodeOutcome::Unchanged) => {
-                // Identical cover art across consecutive album tracks -> zero decode, zero upload, zero flicker!
-            }
-            Some(CoverDecodeOutcome::Decoded(cover)) => {
-                self.cover_hash = Some(cover.content_hash);
-                self.cover_tex = Some(upload_texture(
-                    ctx,
-                    format!("candy_cover_{:016x}", cover.content_hash),
-                    cover.image,
-                ));
-                self.transition_backdrop(ctx, cover.palette);
-            }
-            None => {
-                let fallback_hash: u64 = if meta.is_hires() {
-                    0xCA7D_F001_0000_0001
+        let had_backdrop = self.backdrop_tex.is_some() || self.backdrop_rgba.is_some();
+        let path_owned = path.to_path_buf();
+        let tx = self.bg_tx.clone();
+        let ctx_clone = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("candy-audio-meta".into())
+            .spawn(move || {
+                let meta: AudioMetadata = read_audio_metadata(&path_owned).unwrap_or_default();
+                let ext = path_owned
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("AUDIO");
+                let title = meta
+                    .title
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| display_stem(&path_owned));
+                let artist = meta
+                    .artist
+                    .clone()
+                    .or_else(|| meta.album_artist.clone())
+                    .unwrap_or_else(|| "未知艺术家".into());
+                let album = meta.album.clone().unwrap_or_default();
+                let spec_badge = meta.short_spec_badge(ext);
+                let is_hires = meta.is_hires();
+                let fallback_palette = if is_hires {
+                    AudioBackdropPalette::hi_res_amber()
                 } else {
-                    0xCA7D_F001_0000_0002
+                    AudioBackdropPalette::acoustic_indigo()
                 };
-                if self.cover_hash != Some(fallback_hash) || self.cover_tex.is_none() {
-                    let accent = if meta.is_hires() {
-                        (218, 148, 68)
-                    } else {
-                        (140, 118, 224)
-                    };
-                    self.cover_hash = Some(fallback_hash);
-                    self.cover_tex = Some(upload_texture(
-                        ctx,
-                        if meta.is_hires() {
-                            "candy_vinyl_fallback_hires"
-                        } else {
-                            "candy_vinyl_fallback_std"
-                        },
-                        synthesize_vinyl_fallback_cover(accent, (32, 36, 52)),
-                    ));
-                }
-                self.transition_backdrop(ctx, fallback_palette);
-            }
-        }
 
-        self.lyrics = find_companion_lyric_file(path)
-            .and_then(|p| load_lyrics_from_file(&p))
-            .or_else(|| {
-                meta.embedded_lyrics
+                let raw_cover_bytes = extract_embedded_cover_bytes(&path_owned)
+                    .or_else(|| find_sibling_cover(&path_owned).and_then(|p| std::fs::read(p).ok()));
+                let outcome = raw_cover_bytes
                     .as_deref()
-                    .map(|raw| parse_lyrics_str(raw, "lrc"))
-            })
-            .filter(|doc| !doc.lines.is_empty());
+                    .and_then(|bytes| decode_cover_if_changed(bytes, prev_hash, fallback_palette));
+
+                let (cover, palette, backdrop_rgba) = match outcome {
+                    Some(CoverDecodeOutcome::Unchanged) => {
+                        let need_rgba = if had_backdrop {
+                            None
+                        } else {
+                            Some(rasterize_backdrop_rgba(
+                                fallback_palette,
+                                BACKDROP_W,
+                                BACKDROP_H,
+                            ))
+                        };
+                        let pal = if had_backdrop {
+                            None
+                        } else {
+                            Some(fallback_palette)
+                        };
+                        (AudioCoverPayload::Unchanged, pal, need_rgba)
+                    }
+                    Some(CoverDecodeOutcome::Decoded(c)) => {
+                        let rgba = rasterize_backdrop_rgba(c.palette, BACKDROP_W, BACKDROP_H);
+                        let pal = c.palette;
+                        (
+                            AudioCoverPayload::Decoded {
+                                content_hash: c.content_hash,
+                                image: c.image,
+                                palette: pal,
+                            },
+                            Some(pal),
+                            Some(rgba),
+                        )
+                    }
+                    None => {
+                        let rgba =
+                            rasterize_backdrop_rgba(fallback_palette, BACKDROP_W, BACKDROP_H);
+                        (
+                            AudioCoverPayload::FallbackVinyl {
+                                is_hires,
+                                palette: fallback_palette,
+                            },
+                            Some(fallback_palette),
+                            Some(rgba),
+                        )
+                    }
+                };
+
+                let lyrics = find_companion_lyric_file(&path_owned)
+                    .and_then(|p| load_lyrics_from_file(&p))
+                    .or_else(|| {
+                        meta.embedded_lyrics
+                            .as_deref()
+                            .map(|raw| parse_lyrics_str(raw, "lrc"))
+                    })
+                    .filter(|doc| !doc.lines.is_empty());
+
+                let _ = tx.send(BgTaskResult::AudioPresentationLoaded {
+                    track_gen,
+                    path: path_owned,
+                    title,
+                    artist,
+                    album,
+                    spec_badge,
+                    cover,
+                    backdrop_rgba,
+                    palette,
+                    lyrics,
+                });
+                ctx_clone.request_repaint();
+            });
     }
 
     pub fn load_external_lyrics_dialog(&mut self) {
-        self.spawn_bg_dialog("candy-dlg-lyrics", || {
+        let track_gen = self.track_gen;
+        self.spawn_bg_dialog("candy-dlg-lyrics", move || {
             rfd::FileDialog::new()
                 .set_title("加载歌词文件")
                 .add_filter(
@@ -1582,17 +1749,102 @@ impl PlayerState {
                     &["lrc", "elrc", "ttml", "yrc", "qrc", "krc", "srt", "vtt", "ass", "txt"],
                 )
                 .pick_file()
-                .map(BgTaskResult::ExternalLyrics)
+                .map(|path| BgTaskResult::ExternalLyrics { track_gen, path })
         });
     }
 
+    fn ensure_vinyl_cover_tex(&mut self, ctx: &egui::Context, is_hires: bool) -> TextureHandle {
+        let slot = usize::from(is_hires);
+        if let Some(tex) = &self.vinyl_cover_cache[slot] {
+            return tex.clone();
+        }
+        let accent = if is_hires {
+            (218, 148, 68)
+        } else {
+            (140, 118, 224)
+        };
+        let tex = upload_texture(
+            ctx,
+            if is_hires {
+                "candy_vinyl_fallback_hires"
+            } else {
+                "candy_vinyl_fallback_std"
+            },
+            synthesize_vinyl_fallback_cover(accent, (32, 36, 52)),
+        );
+        self.vinyl_cover_cache[slot] = Some(tex.clone());
+        tex
+    }
+
+    fn transition_cover_tex(&mut self, next_tex: TextureHandle) {
+        let prev = self.cover_tex.take();
+        let had_prev = prev.is_some();
+        self.prev_cover_tex = prev;
+        self.cover_tex = Some(next_tex);
+        self.cover_fade_started = if had_prev {
+            Some(Instant::now())
+        } else {
+            None
+        };
+    }
+
     pub fn transition_backdrop(&mut self, ctx: &egui::Context, next_palette: AudioBackdropPalette) {
-        if next_palette == self.current_palette && self.backdrop_tex.is_some() {
+        if self.current_palette == Some(next_palette)
+            && (self.backdrop_tex.is_some() || self.mini_mode)
+        {
             return;
         }
-        self.prev_backdrop_tex = self.backdrop_tex.clone();
-        self.current_palette = next_palette;
-        let next_img = build_backdrop_color_image(next_palette);
+        let rgba = rasterize_backdrop_rgba(next_palette, BACKDROP_W, BACKDROP_H);
+        self.transition_backdrop_rgba(ctx, next_palette, rgba);
+    }
+
+    pub fn transition_backdrop_rgba(
+        &mut self,
+        ctx: &egui::Context,
+        next_palette: AudioBackdropPalette,
+        next_rgba: Vec<u8>,
+    ) {
+        if self.current_palette == Some(next_palette) && self.backdrop_tex.is_some() {
+            return;
+        }
+        if self.mini_mode {
+            // Skip invisible GPU upload & 720ms crossfade repaints while collapsed to the Mini Bar;
+            // restore cleanly when returning to the main window.
+            self.current_palette = Some(next_palette);
+            self.backdrop_rgba = Some(next_rgba);
+            self.prev_backdrop_rgba = None;
+            self.prev_backdrop_tex = None;
+            self.backdrop_fade_started = None;
+            self.backdrop_dirty_while_mini = true;
+            return;
+        }
+
+        // If interrupting an in-flight crossfade (rapid track skipping), continuously blend the
+        // live intermediate RGBA buffer in <0.15ms so the backdrop never flashes 100% of track B!
+        let dur_secs = motion::backdrop_fade_secs();
+        let mid_alpha = self
+            .backdrop_fade_started
+            .map(|started| ease_in_out_sine((started.elapsed().as_secs_f32() / dur_secs).clamp(0.0, 1.0)))
+            .unwrap_or(1.0);
+        if mid_alpha < 0.99
+            && let (Some(prev_buf), Some(curr_buf)) =
+                (&self.prev_backdrop_rgba, &self.backdrop_rgba)
+        {
+            let blended = blend_rgba(prev_buf, curr_buf, mid_alpha);
+            self.prev_backdrop_tex = Some(upload_texture(
+                ctx,
+                format!("candy_backdrop_blend_{}", self.track_gen),
+                rgba_to_color_image(&blended),
+            ));
+            self.prev_backdrop_rgba = Some(blended);
+        } else {
+            self.prev_backdrop_tex = self.backdrop_tex.clone();
+            self.prev_backdrop_rgba = self.backdrop_rgba.clone();
+        }
+
+        self.current_palette = Some(next_palette);
+        let next_img = rgba_to_color_image(&next_rgba);
+        self.backdrop_rgba = Some(next_rgba);
         self.backdrop_tex = Some(upload_texture(
             ctx,
             format!(
@@ -1601,7 +1853,9 @@ impl PlayerState {
             ),
             next_img,
         ));
+        self.backdrop_dirty_while_mini = false;
         self.backdrop_fade_started = Some(Instant::now());
+        ctx.request_repaint();
     }
 
     pub fn toggle_play_pause(&mut self) {
@@ -1698,28 +1952,49 @@ impl PlayerState {
         self.persist_current_position_force();
         self.cancel_power_countdown();
         let _ = self.engine.stop();
+        self.track_gen = self.track_gen.wrapping_add(1);
         self.current_index = None;
         self.media_loaded = false;
+        self.video_frame_ready = false;
+        self.video_reveal_deadline = None;
+        self.pending_video_surface_reset = true;
+        if let Some(mpv) = &self.mpv_opengl {
+            mpv.clear_pending_opengl_frame();
+        }
         self.cached_fingerprint = None;
+        self.telemetry = EngineTelemetry::default();
         self.stage_mode = StageMode::Empty;
         self.audio_only_mode = false;
+        self.hdr_dimmed = false;
+        self.force_sdr_map_override = false;
         self.ab_loop_a = None;
         self.ab_loop_b = None;
         self.intro_skipped_for_track = false;
         self.outro_triggered_for_track = false;
-        self.lyrics = None;
-        self.cover_tex = None;
-        self.cover_hash = None;
+        self.active_popover = None;
+        self.show_specs_card = false;
+        self.show_goto_time = false;
+        self.ui.show_contact_sheet = false;
+        self.ui.show_gif_snap = false;
+        self.ui.intro_skip_sec = None;
+        self.ui.outro_skip_sec = None;
+        self.ui.lyrics_offset_sec = 0.0;
         self.ui.loading_since = None;
         self.ui.last_lyric_active_idx = None;
         self.ui.hold_right_pressed_at = None;
         self.ui.hold_right_pre_speed = None;
         self.ui.hold_right_triggered = false;
         self.ui.hold_speed_active = None;
+        self.ui.error_card = None;
+        let ctx = self.egui_ctx.clone();
+        self.clear_audio_stage_media(&ctx);
+        motion::reset_enter(&ctx, "candy_empty_stage_enter");
         self.filename.clear();
         self.track_title.clear();
         self.track_artist.clear();
         self.track_album.clear();
+        self.track_spec_badge.clear();
+        self.apply_engine_smart_policy();
     }
 
     pub fn set_volume(&mut self, vol: u16) {
@@ -1791,8 +2066,50 @@ impl PlayerState {
     }
 
     pub fn set_audio_only_mode(&mut self, enabled: bool) {
+        if self.audio_only_mode == enabled {
+            return;
+        }
+        let ctx = self.egui_ctx.clone();
         self.audio_only_mode = enabled;
-        self.apply_engine_smart_policy();
+        if enabled {
+            if matches!(
+                self.active_popover,
+                Some(ActivePopover::Video | ActivePopover::Subtitle)
+            ) {
+                self.active_popover = None;
+            }
+            self.hdr_dimmed = false;
+            self.pending_video_surface_reset = true;
+            if let Some(mpv) = &self.mpv_opengl {
+                mpv.clear_pending_opengl_frame();
+            }
+            self.apply_engine_smart_policy();
+            if self.backdrop_tex.is_none() {
+                let vinyl = self.ensure_vinyl_cover_tex(&ctx, false);
+                if self.cover_tex.is_none() {
+                    self.cover_tex = Some(vinyl);
+                    self.cover_hash = Some(0xCA7D_F001_0000_0002);
+                }
+                self.transition_backdrop(&ctx, AudioBackdropPalette::mineral_cobalt());
+            }
+        } else {
+            if matches!(self.active_popover, Some(ActivePopover::Lyrics)) {
+                self.active_popover = None;
+            }
+            self.clear_audio_stage_media(&ctx);
+            self.video_frame_ready = false;
+            self.video_reveal_deadline =
+                Some(Instant::now() + std::time::Duration::from_millis(180));
+            self.pending_video_surface_reset = true;
+            if let Some(mpv) = &self.mpv_opengl {
+                mpv.clear_pending_opengl_frame();
+            }
+            self.apply_engine_smart_policy();
+            // Force immediate keyframe decode & render even when paused so returning from
+            // audio-only mode never shows a permanent black frame!
+            let _ = self.engine.seek_exact_refresh();
+            ctx.request_repaint();
+        }
     }
 
     pub fn apply_video_tune(&self) {
@@ -1849,7 +2166,9 @@ impl PlayerState {
 
     pub fn sync_mini_window_size(&self, ctx: &egui::Context) {
         if self.mini_mode {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.desired_mini_size()));
+            // `shell.rs` observes `desired_mini_size()` changes and applies clamped position + size
+            // atomically so bottom-edge dock expansion grows cleanly upward into the work area.
+            ctx.request_repaint();
         }
     }
 
@@ -2057,8 +2376,8 @@ impl PlayerState {
     }
 
     pub fn add_sibling_episodes_for_index(&mut self, ctx: &egui::Context, index: usize) {
-        let Some(path) = self.playlist.get(index).and_then(|e| match &e.source {
-            PlaylistSource::LocalFile(p) => Some(p.clone()),
+        let Some((path, is_audio)) = self.playlist.get(index).and_then(|e| match &e.source {
+            PlaylistSource::LocalFile(p) => Some((p.clone(), e.is_audio)),
             _ => None,
         }) else {
             return;
@@ -2066,14 +2385,28 @@ impl PlayerState {
         let Some(parent) = path.parent().map(Path::to_path_buf) else {
             return;
         };
+        let playlist_gen = self.playlist_gen;
         let tx = self.bg_tx.clone();
         let ctx_clone = ctx.clone();
         let _ = std::thread::Builder::new()
             .name("candy-sibling-scan".into())
             .spawn(move || {
-                let scan = scan_folder_media(&parent);
-                let paths: Vec<PathBuf> = scan.direct_files.into_iter().map(|(p, _)| p).collect();
-                let _ = tx.send(BgTaskResult::SiblingScanned { paths });
+                let paths: Vec<PathBuf> = if is_audio {
+                    let scan = scan_folder_media(&parent);
+                    scan.direct_files
+                        .into_iter()
+                        .map(|(p, _)| p)
+                        .filter(|p| matches!(classify_path(p), Some(ExtensionMediaRole::Audio)))
+                        .collect()
+                } else {
+                    find_sibling_episodes(&path)
+                };
+                let _ = tx.send(BgTaskResult::SiblingScanned {
+                    playlist_gen,
+                    anchor_path: path,
+                    paths,
+                    notify: true,
+                });
                 ctx_clone.request_repaint();
             });
     }
@@ -2105,6 +2438,7 @@ impl PlayerState {
         if idx >= self.playlist.len() {
             return;
         }
+        self.playlist_gen = self.playlist_gen.wrapping_add(1);
         self.ui.undo_deleted_playlist = Some((
             self.playlist.clone(),
             self.current_index,
@@ -2144,6 +2478,7 @@ impl PlayerState {
         if self.ui.playlist_selected.is_empty() {
             return;
         }
+        self.playlist_gen = self.playlist_gen.wrapping_add(1);
         self.ui.undo_deleted_playlist = Some((
             self.playlist.clone(),
             self.current_index,
@@ -2182,6 +2517,7 @@ impl PlayerState {
         if self.playlist.is_empty() {
             return;
         }
+        self.playlist_gen = self.playlist_gen.wrapping_add(1);
         self.ui.undo_deleted_playlist = Some((
             self.playlist.clone(),
             self.current_index,
@@ -2197,6 +2533,7 @@ impl PlayerState {
 
     pub fn undo_playlist_delete(&mut self, ctx: &egui::Context) {
         if let Some((prev_list, prev_idx, prev_stage, _)) = self.ui.undo_deleted_playlist.take() {
+            self.playlist_gen = self.playlist_gen.wrapping_add(1);
             let was_stopped = self.current_index.is_none();
             self.playlist = prev_list;
             self.current_index = prev_idx;
@@ -2513,11 +2850,16 @@ impl PlayerState {
             self.is_maximized = false;
             self.show_specs_card = false;
             self.show_settings = false;
-            crate::components::motion::reset_presence(ctx, "candy_playlist_drawer_presence");
-            crate::components::motion::reset_presence(ctx, "candy_bottom_popover_presence");
-            crate::components::motion::reset_presence(ctx, "candy_specs_card_presence");
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.desired_mini_size()));
+            self.pending_video_surface_reset = true;
+            if let Some(mpv) = &self.mpv_opengl {
+                mpv.clear_pending_opengl_frame();
+            }
+            motion::reset_presence(ctx, "candy_playlist_drawer_presence");
+            motion::reset_presence(ctx, "candy_bottom_popover_presence");
+            motion::reset_presence(ctx, "candy_specs_card_presence");
+            self.apply_engine_smart_policy();
+            // Position, size, and maximize restoration are applied atomically in `shell.rs`
+            // using live monitor work-area clamping (zero stale-size Frame N flash).
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         } else {
             let want_on_top = match self.pin_mode {
@@ -2531,13 +2873,39 @@ impl PlayerState {
             } else {
                 egui::WindowLevel::Normal
             }));
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.saved_normal_size));
-            if self.saved_was_maximized {
-                self.saved_was_maximized = false;
-                self.is_maximized = true;
-                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+            if self.backdrop_dirty_while_mini
+                && self.is_audio_stage()
+                && let (Some(pal), Some(rgba)) = (self.current_palette, self.backdrop_rgba.as_ref())
+            {
+                let img = rgba_to_color_image(rgba);
+                self.backdrop_tex = Some(upload_texture(
+                    ctx,
+                    format!(
+                        "candy_backdrop_mini_restore_{:?}_{:?}",
+                        pal.primary_glow, pal.secondary_glow
+                    ),
+                    img,
+                ));
+                self.prev_backdrop_tex = None;
+                self.prev_backdrop_rgba = None;
+                self.backdrop_fade_started = None;
+                self.backdrop_dirty_while_mini = false;
+            }
+            if self.stage_mode == StageMode::Video && !self.audio_only_mode {
+                self.video_frame_ready = false;
+                self.video_reveal_deadline =
+                    Some(Instant::now() + std::time::Duration::from_millis(180));
+                self.pending_video_surface_reset = true;
+                if let Some(mpv) = &self.mpv_opengl {
+                    mpv.clear_pending_opengl_frame();
+                }
+            }
+            self.apply_engine_smart_policy();
+            if self.stage_mode == StageMode::Video && !self.audio_only_mode {
+                let _ = self.engine.seek_exact_refresh();
             }
         }
+        ctx.request_repaint();
     }
 
     pub fn open_files_dialog(&mut self, _ctx: &egui::Context) {
@@ -2624,13 +2992,24 @@ impl PlayerState {
                     self.install_or_load_libmpv(ctx, path);
                 }
                 BgTaskResult::FolderScanned {
+                    playlist_gen,
                     scan,
                     remaining,
                     auto_play,
                 } => {
-                    self.handle_folder_scanned(ctx, scan, remaining, auto_play);
+                    if playlist_gen == self.playlist_gen {
+                        self.handle_folder_scanned(ctx, scan, remaining, auto_play);
+                    }
                 }
-                BgTaskResult::SiblingScanned { paths } => {
+                BgTaskResult::SiblingScanned {
+                    playlist_gen,
+                    anchor_path,
+                    paths,
+                    notify,
+                } => {
+                    if playlist_gen != self.playlist_gen {
+                        continue;
+                    }
                     let mut existing: std::collections::HashSet<PathBuf> = self
                         .playlist
                         .iter()
@@ -2639,22 +3018,134 @@ impl PlayerState {
                             _ => None,
                         })
                         .collect();
-                    let mut new_paths = Vec::new();
-                    for p in paths {
-                        if existing.insert(p.clone()) {
-                            new_paths.push(p);
+                    let anchor_in_paths = paths.iter().position(|p| p == &anchor_path);
+                    let mut before_entries = Vec::new();
+                    let mut after_entries = Vec::new();
+                    for (i, p) in paths.into_iter().enumerate() {
+                        if existing.insert(p.clone())
+                            && let Some(entry) = entry_from_local_path(&p, None)
+                        {
+                            if anchor_in_paths.is_some_and(|a| i < a) {
+                                before_entries.push(entry);
+                            } else {
+                                after_entries.push(entry);
+                            }
                         }
                     }
-                    if new_paths.is_empty() {
-                        self.show_toast("同目录没有新增剧集");
-                    } else {
-                        let count = new_paths.len();
-                        self.ingest_paths(ctx, &new_paths, false);
-                        self.show_toast(format!("已追加 {count} 个同目录文件"));
+                    let added_count = before_entries.len() + after_entries.len();
+                    if added_count > 0 {
+                        let anchor_idx = self.playlist.iter().position(|e| {
+                            matches!(&e.source, PlaylistSource::LocalFile(p) if *p == anchor_path)
+                        });
+                        if let Some(a_idx) = anchor_idx {
+                            let before_len = before_entries.len();
+                            if !before_entries.is_empty() {
+                                self.playlist.splice(a_idx..a_idx, before_entries);
+                                if let Some(cur) = self.current_index
+                                    && cur >= a_idx
+                                {
+                                    self.current_index = Some(cur + before_len);
+                                }
+                            }
+                            let insert_after = a_idx + before_len + 1;
+                            if !after_entries.is_empty() {
+                                let after_len = after_entries.len();
+                                self.playlist.splice(insert_after..insert_after, after_entries);
+                                if let Some(cur) = self.current_index
+                                    && cur >= insert_after
+                                {
+                                    self.current_index = Some(cur + after_len);
+                                }
+                            }
+                        } else {
+                            self.playlist.extend(before_entries);
+                            self.playlist.extend(after_entries);
+                        }
+                        if notify {
+                            let n_s = added_count.to_string();
+                            let msg = self
+                                .i18n
+                                .tr_fmt("hud_siblings_added_fmt", &[("n", &n_s)]);
+                            self.show_toast(msg);
+                        }
+                    } else if notify {
+                        let msg = self.i18n.tr("hud_siblings_none").to_string();
+                        self.show_toast(msg);
                     }
                 }
-                BgTaskResult::ExternalLyrics(path) => {
+                BgTaskResult::AudioPresentationLoaded {
+                    track_gen,
+                    path,
+                    title,
+                    artist,
+                    album,
+                    spec_badge,
+                    cover,
+                    backdrop_rgba,
+                    palette,
+                    lyrics,
+                } => {
+                    if track_gen != self.track_gen || self.stage_mode != StageMode::Audio {
+                        continue;
+                    }
+                    self.track_title = title;
+                    self.track_artist = artist;
+                    self.track_album = album;
+                    self.track_spec_badge = spec_badge;
+                    if self.lyrics.is_none() {
+                        self.lyrics = lyrics;
+                    }
+                    match cover {
+                        AudioCoverPayload::Unchanged => {}
+                        AudioCoverPayload::Decoded {
+                            content_hash,
+                            image,
+                            ..
+                        } => {
+                            self.cover_hash = Some(content_hash);
+                            let tex = upload_texture(
+                                ctx,
+                                format!("candy_cover_{:016x}", content_hash),
+                                image,
+                            );
+                            self.transition_cover_tex(tex);
+                        }
+                        AudioCoverPayload::FallbackVinyl { is_hires, .. } => {
+                            let fallback_hash: u64 = if is_hires {
+                                0xCA7D_F001_0000_0001
+                            } else {
+                                0xCA7D_F001_0000_0002
+                            };
+                            if self.cover_hash != Some(fallback_hash) || self.cover_tex.is_none() {
+                                self.cover_hash = Some(fallback_hash);
+                                let tex = self.ensure_vinyl_cover_tex(ctx, is_hires);
+                                self.transition_cover_tex(tex);
+                            }
+                        }
+                    }
+                    if let (Some(pal), Some(rgba)) = (palette, backdrop_rgba) {
+                        self.transition_backdrop_rgba(ctx, pal, rgba);
+                    }
+                    if !self.settings.general.stealth_mode {
+                        let path_str = path.to_string_lossy().into_owned();
+                        if let Some(existing) =
+                            self.recent_history.iter_mut().find(|h| h.path == path_str)
+                        {
+                            existing.title = self.track_title.clone();
+                            existing.artist = self.track_artist.clone();
+                            existing.album = self.track_album.clone();
+                            existing.format_tags = self.track_spec_badge.clone();
+                            let updated = existing.clone();
+                            self.enqueue_db_write(DbWriteCmd::UpsertHistory(updated));
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                BgTaskResult::ExternalLyrics { track_gen, path } => {
                     self.ui.dialog_open = false;
+                    if track_gen != self.track_gen {
+                        continue;
+                    }
                     if let Some(doc) = load_lyrics_from_file(&path) {
                         self.lyrics = Some(doc);
                         self.show_lyrics_panel = true;
@@ -2696,10 +3187,14 @@ impl PlayerState {
                     self.show_toast("已更新截图保存目录");
                 }
                 BgTaskResult::HeadFingerprint {
+                    track_gen,
                     path,
                     file_size,
                     head_hash,
                 } => {
+                    if track_gen != self.track_gen {
+                        continue;
+                    }
                     let is_current = self
                         .current_index
                         .and_then(|i| self.playlist.get(i))
@@ -2821,10 +3316,12 @@ impl PlayerState {
 
         if self.current_index.is_some() {
             let prev_eof = self.telemetry.eof_reached;
+            let prev_loaded = self.telemetry.file_loaded;
             let prev_hdr = self.telemetry.certification.is_hdr_active;
             let prev_surround = self.telemetry.audio_channels >= 6;
             self.telemetry = self.engine.poll_telemetry();
-            if self.telemetry.duration_sec > 0.5 {
+            let just_loaded = self.telemetry.file_loaded && !prev_loaded;
+            if self.telemetry.file_loaded || self.telemetry.duration_sec > 0.5 {
                 self.media_loaded = true;
                 self.ui.loading_since = None;
             } else if let Some(ls) = self.ui.loading_since
@@ -2832,6 +3329,81 @@ impl PlayerState {
             {
                 self.ui.loading_since = None;
             }
+
+            // Detect audio-only network streams / radio stations after `file_loaded` so they
+            // transition smoothly into the Audio Stage with a vinyl cover & mineral-cobalt backdrop
+            // instead of sitting on a black video canvas forever!
+            if self.telemetry.file_loaded
+                && self.stage_mode == StageMode::Video
+                && !self.audio_only_mode
+                && !self.telemetry.has_video_track
+                && self.telemetry.video_width == 0
+                && !self.telemetry.audio_codec.is_empty()
+            {
+                self.stage_mode = StageMode::Audio;
+                self.pending_video_surface_reset = true;
+                if let Some(mpv) = &self.mpv_opengl {
+                    mpv.clear_pending_opengl_frame();
+                }
+                if let Some(title) = self
+                    .telemetry
+                    .media_title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                {
+                    self.track_title = title.to_string();
+                }
+                if self.track_artist.is_empty() {
+                    self.track_artist = self
+                        .telemetry
+                        .meta_artist
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "网络音频流".into());
+                }
+                if self.track_album.is_empty()
+                    && let Some(album) = self
+                        .telemetry
+                        .meta_album
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                {
+                    self.track_album = album.to_string();
+                }
+                self.track_spec_badge.clear();
+                let vinyl = self.ensure_vinyl_cover_tex(ctx, false);
+                self.cover_hash = Some(0xCA7D_F001_0000_0002);
+                self.transition_cover_tex(vinyl);
+                self.transition_backdrop(ctx, AudioBackdropPalette::mineral_cobalt());
+                self.apply_engine_smart_policy();
+                ctx.request_repaint();
+            } else if self.stage_mode == StageMode::Audio
+                && self.telemetry.file_loaded
+                && let Some(title) = self
+                    .telemetry
+                    .media_title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                && self.current_index.and_then(|i| self.playlist.get(i)).is_some_and(|e| {
+                    matches!(e.source, PlaylistSource::RemoteUri(_))
+                })
+            {
+                // Update ICY/stream live track titles cleanly when radio streams change songs.
+                if self.track_title != title {
+                    self.track_title = title.to_string();
+                }
+                if let Some(artist) = self
+                    .telemetry
+                    .meta_artist
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    && self.track_artist != artist
+                {
+                    self.track_artist = artist.to_string();
+                }
+            }
+
             if let Some(err_msg) = self.telemetry.load_error.clone() {
                 self.ui.loading_since = None;
                 if self.ui.error_card.is_none() {
@@ -2856,12 +3428,52 @@ impl PlayerState {
                 self.hardware_fallback_shown = true;
                 self.show_toast_kind(notice, ToastKind::Warning, None);
             }
-            // Re-evaluate HDR dimming & 5.1/7.1 downmix boost when source metadata arrives.
-            if self.telemetry.certification.is_hdr_active != prev_hdr
-                || (self.telemetry.audio_channels >= 6) != prev_surround
+            // Re-evaluate HDR dimming & 5.1/7.1 downmix boost once `file_loaded` is true (or on
+            // live HDR/channel transitions after load) so HDR A -> HDR B never oscillates!
+            let metadata_ready = self.telemetry.file_loaded || self.telemetry.duration_sec > 0.5;
+            if metadata_ready
+                && (just_loaded
+                    || self.telemetry.certification.is_hdr_active != prev_hdr
+                    || (self.telemetry.audio_channels >= 6) != prev_surround)
             {
                 self.apply_engine_smart_policy();
             }
+
+            let video_stage_active = self.stage_mode == StageMode::Video
+                && !self.audio_only_mode
+                && !self.mini_mode
+                && !self.stealth_hidden;
+            let pending_gl_frame = self
+                .mpv_opengl
+                .as_ref()
+                .is_some_and(|m| m.has_pending_opengl_frame());
+            if !video_stage_active && pending_gl_frame {
+                // Drain/clear stale GL dirty flag when video stage is inactive so OpenGL/Metal
+                // never spins at 60Hz while showing Audio Stage or Mini Mode!
+                if let Some(mpv) = &self.mpv_opengl {
+                    mpv.clear_pending_opengl_frame();
+                }
+            } else if video_stage_active && !self.video_frame_ready {
+                let deadline_elapsed = self
+                    .video_reveal_deadline
+                    .is_some_and(|d| now >= d);
+                let has_video_dims =
+                    self.telemetry.has_video_track || self.telemetry.video_width > 0;
+                let ready = if self.video_reveal_deadline.is_some() {
+                    pending_gl_frame || deadline_elapsed
+                } else {
+                    (self.telemetry.file_loaded && has_video_dims)
+                        || (self.media_loaded && pending_gl_frame)
+                };
+                if ready {
+                    self.video_frame_ready = true;
+                    self.video_reveal_deadline = None;
+                    ctx.request_repaint();
+                } else if let Some(d) = self.video_reveal_deadline {
+                    ctx.request_repaint_after(d.saturating_duration_since(now));
+                }
+            }
+
             if !seek_cooling_down
                 && let (Some(a), Some(b)) = (self.ab_loop_a, self.ab_loop_b)
                 && self.telemetry.position_sec >= b
@@ -2879,11 +3491,7 @@ impl PlayerState {
                 self.persist_current_position();
                 self.last_saved_pos_at = Instant::now();
             }
-            let has_gl_frame = !d3d11_hud_hidden
-                && self
-                    .mpv_opengl
-                    .as_ref()
-                    .is_some_and(|m| m.has_pending_opengl_frame());
+            let has_gl_frame = video_stage_active && !d3d11_hud_hidden && pending_gl_frame;
             if has_gl_frame {
                 ctx.request_repaint();
             } else if !self.telemetry.paused {
@@ -2927,11 +3535,23 @@ impl PlayerState {
         }
 
         if let Some(started) = self.backdrop_fade_started {
-            if started.elapsed().as_secs_f32() < BACKDROP_CROSSFADE_SECS + 0.05 {
+            let fade_secs = motion::backdrop_fade_secs();
+            if !self.mini_mode && started.elapsed().as_secs_f32() < fade_secs + 0.05 {
                 ctx.request_repaint();
             } else {
                 self.prev_backdrop_tex = None;
+                self.prev_backdrop_rgba = None;
                 self.backdrop_fade_started = None;
+            }
+        }
+
+        if let Some(started) = self.cover_fade_started {
+            let fade_secs = if motion::is_reduced_motion() { 0.0 } else { 0.26 };
+            if started.elapsed().as_secs_f32() < fade_secs + 0.04 {
+                ctx.request_repaint();
+            } else {
+                self.prev_cover_tex = None;
+                self.cover_fade_started = None;
             }
         }
 
@@ -3347,6 +3967,149 @@ pub fn middle_elide_path(path: &str, max_chars: usize) -> String {
     out
 }
 
+/// Normalize a raw libmpv `video-format` or `video-codec` string into a concise badge (`HEVC`, `AVC`, `AV1`, `VP9`, etc.).
+pub fn format_video_codec_badge(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("hevc") || lower.contains("h.265") || lower.contains("h265") {
+        return Some("HEVC".into());
+    }
+    if lower.contains("h.264") || lower.contains("h264") || lower.contains("avc") {
+        return Some("AVC".into());
+    }
+    if lower == "av1" || lower.starts_with("av1 ") || lower.contains("av01") || lower.contains("aom") || lower.contains("dav1d") {
+        return Some("AV1".into());
+    }
+    if lower.contains("vp9") {
+        return Some("VP9".into());
+    }
+    if lower.contains("vp8") {
+        return Some("VP8".into());
+    }
+    if lower.contains("prores") {
+        return Some("ProRes".into());
+    }
+    if lower.contains("mpeg2") || lower.contains("mpeg-2") {
+        return Some("MPEG-2".into());
+    }
+    if lower.contains("mpeg4") || lower.contains("mpeg-4") || lower.contains("xvid") {
+        return Some("MPEG-4".into());
+    }
+    if lower.contains("vc1") || lower.contains("vc-1") {
+        return Some("VC-1".into());
+    }
+    if lower.contains("wmv") {
+        return Some("WMV".into());
+    }
+    if lower.contains("theora") {
+        return Some("Theora".into());
+    }
+    if lower.contains("mjpeg") {
+        return Some("MJPEG".into());
+    }
+    short_fallback_codec_token(trimmed)
+}
+
+/// Normalize a raw libmpv `audio-codec-name` or `audio-codec` string into a concise badge (`TrueHD`, `EAC3`, `FLAC`, `AAC`, `MP3`, etc.).
+pub fn format_audio_codec_badge(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("truehd") {
+        return Some("TrueHD".into());
+    }
+    if lower.contains("eac3") || lower.contains("e-ac-3") || lower.contains("ec-3") || lower.contains("ddp") {
+        return Some("EAC3".into());
+    }
+    if lower.contains("ac3") || lower.contains("ac-3") || lower.contains("a52") {
+        return Some("AC3".into());
+    }
+    if lower.contains("dts-hd") || lower.contains("dtshd") {
+        return Some("DTS-HD".into());
+    }
+    if lower.contains("dts") || lower == "dca" || lower.starts_with("dca ") {
+        return Some("DTS".into());
+    }
+    if lower.contains("flac") {
+        return Some("FLAC".into());
+    }
+    if lower.contains("alac") {
+        return Some("ALAC".into());
+    }
+    if lower.contains("aac") {
+        return Some("AAC".into());
+    }
+    if lower.contains("opus") {
+        return Some("Opus".into());
+    }
+    if lower.contains("mp3") || lower.contains("mp3float") {
+        return Some("MP3".into());
+    }
+    if lower.contains("vorbis") {
+        return Some("Vorbis".into());
+    }
+    if lower.starts_with("pcm") || lower.contains(" pcm") {
+        return Some("PCM".into());
+    }
+    if lower.contains("wavpack") || lower == "wv" {
+        return Some("WavPack".into());
+    }
+    if lower.contains("monkey") || lower == "ape" {
+        return Some("APE".into());
+    }
+    if lower.contains("dsd") {
+        return Some("DSD".into());
+    }
+    if lower.contains("wma") {
+        return Some("WMA".into());
+    }
+    short_fallback_codec_token(trimmed)
+}
+
+fn short_fallback_codec_token(raw: &str) -> Option<String> {
+    let token = raw
+        .split(|c: char| c.is_whitespace() || c == '(' || c == '/' || c == ',')
+        .find(|s| !s.is_empty())?
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '.');
+    if token.is_empty() {
+        return None;
+    }
+    let clipped: String = token.chars().take(8).collect();
+    Some(clipped.to_ascii_uppercase())
+}
+
+/// Format an integer audio channel count into a compact speaker-layout badge (`2.0`, `5.1`, `7.1`, etc.).
+pub fn format_channel_layout_badge(channels: u8) -> Option<&'static str> {
+    match channels {
+        1 => Some("1.0"),
+        2 => Some("2.0"),
+        3 => Some("2.1"),
+        4 => Some("4.0"),
+        5 => Some("5.0"),
+        6 => Some("5.1"),
+        7 => Some("6.1"),
+        8 => Some("7.1"),
+        _ => None,
+    }
+}
+
+/// True only when `hwdec-current` names an actually engaged hardware decoder backend
+/// (e.g. `d3d11va`, `videotoolbox`, `nvdec`), excluding `""`, `"no"`, `"none"`, and `"auto*"`.
+pub fn is_hwdec_effectively_active(hwdec: &str) -> bool {
+    let s = hwdec.trim();
+    !s.is_empty()
+        && !s.eq_ignore_ascii_case("no")
+        && !s.eq_ignore_ascii_case("none")
+        && !s.eq_ignore_ascii_case("auto")
+        && !s.eq_ignore_ascii_case("auto-safe")
+        && !s.eq_ignore_ascii_case("auto-copy")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3367,5 +4130,43 @@ mod tests {
         let mut names = vec!["EP10.mkv", "EP2.mkv", "EP1.mkv", "EP12.mkv"];
         names.sort_by(|a, b| natural_cmp_title(a, b));
         assert_eq!(names, vec!["EP1.mkv", "EP2.mkv", "EP10.mkv", "EP12.mkv"]);
+    }
+
+    #[test]
+    fn codec_and_hwdec_normalization_produces_compact_badges() {
+        assert_eq!(
+            format_video_codec_badge("H.265 / HEVC (High Efficiency Video Coding)"),
+            Some("HEVC".into())
+        );
+        assert_eq!(format_video_codec_badge("hevc"), Some("HEVC".into()));
+        assert_eq!(format_video_codec_badge("h264"), Some("AVC".into()));
+        assert_eq!(format_video_codec_badge("av1"), Some("AV1".into()));
+        assert_eq!(
+            format_video_codec_badge("superlongunknowncodecname (v2)"),
+            Some("SUPERLON".into())
+        );
+        assert_eq!(format_video_codec_badge("   "), None);
+
+        assert_eq!(format_audio_codec_badge("eac3"), Some("EAC3".into()));
+        assert_eq!(
+            format_audio_codec_badge("ATSC A/52B (AC-3, E-AC-3)"),
+            Some("EAC3".into())
+        );
+        assert_eq!(format_audio_codec_badge("truehd"), Some("TrueHD".into()));
+        assert_eq!(format_audio_codec_badge("flac"), Some("FLAC".into()));
+        assert_eq!(format_audio_codec_badge("pcm_s24le"), Some("PCM".into()));
+        assert_eq!(format_audio_codec_badge("mp3float"), Some("MP3".into()));
+
+        assert_eq!(format_channel_layout_badge(2), Some("2.0"));
+        assert_eq!(format_channel_layout_badge(6), Some("5.1"));
+        assert_eq!(format_channel_layout_badge(8), Some("7.1"));
+        assert_eq!(format_channel_layout_badge(0), None);
+
+        assert!(is_hwdec_effectively_active("d3d11va"));
+        assert!(is_hwdec_effectively_active("videotoolbox"));
+        assert!(!is_hwdec_effectively_active(""));
+        assert!(!is_hwdec_effectively_active("no"));
+        assert!(!is_hwdec_effectively_active("auto-safe"));
+        assert!(!is_hwdec_effectively_active("auto-copy"));
     }
 }

@@ -5,12 +5,16 @@
 //! recovery guidance across Windows, macOS, and Linux.
 
 use crate::components::icons::{IconKind, paint_icon_in_rect};
-use crate::components::widgets::truncate_text_to_width;
+use crate::components::widgets::{
+    paint_galley_centered_y, paint_text_centered_y, paint_top_specular_line, truncate_text_to_width,
+};
 use crate::state::PlayerState;
-use crate::theme::tokens::{FONT_BASE, FONT_LG, FONT_SM, FONT_XS, RADIUS_PILL, ThemeTokens};
+use crate::theme::tokens::{
+    FONT_BASE, FONT_LG, FONT_SM, FONT_XS, RADIUS_PILL, ThemeTokens, font_medium, font_semibold,
+};
 use candy_engine::mpv::ffi::{expected_libmpv_filename, preferred_libmpv_install_dir};
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect, RichText,
+    Align, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect, RichText,
     ScrollArea, Sense, Shadow, Stroke, StrokeKind, Vec2,
 };
 
@@ -22,16 +26,19 @@ fn pill_action_button(
     primary: bool,
     tokens: &ThemeTokens,
 ) -> egui::Response {
-    let font = FontId::proportional(FONT_SM);
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        font.clone(),
-        if primary {
-            tokens.fg_inverse
-        } else {
-            tokens.fg_primary
-        },
-    );
+    let font = if primary {
+        font_medium(FONT_SM)
+    } else {
+        FontId::proportional(FONT_SM)
+    };
+    let fg_preview = if primary {
+        tokens.fg_inverse
+    } else {
+        tokens.fg_primary
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), fg_preview);
     let h = 34.0;
     let pad_x = 14.0;
     let icon_sz = 14.0;
@@ -70,14 +77,14 @@ fn pill_action_button(
 
     if primary {
         let shadow = Shadow {
-            offset: [0, 4],
-            blur: 14,
+            offset: [0, 3],
+            blur: 10,
             spread: 0,
             color: Color32::from_rgba_unmultiplied(
                 tokens.accent_primary.r(),
                 tokens.accent_primary.g(),
                 tokens.accent_primary.b(),
-                68,
+                48,
             ),
         };
         ui.painter()
@@ -102,11 +109,15 @@ fn pill_action_button(
         Vec2::splat(icon_sz),
     );
     paint_icon_in_rect(ui, icons, icon, icon_rect, icon_sz, fg);
-    ui.painter().text(
-        Pos2::new(start_x + icon_sz + gap, rect.center().y),
-        Align2::LEFT_CENTER,
+    paint_galley_centered_y(
+        ui,
+        ui.painter(),
+        start_x + icon_sz + gap,
+        rect.center().y,
+        Align::Min,
         label,
-        font,
+        &font,
+        galley,
         fg,
     );
     resp
@@ -149,27 +160,35 @@ fn copyable_mono_bar(
 
     let mut x = rect.left() + 10.0;
     let right_limit = rect.right() - 32.0;
-    let mono = FontId::monospace(11.5);
+    let mono = FontId::monospace(FONT_SM);
     if let Some(pfx) = prefix {
         let g = ui
             .painter()
             .layout_no_wrap(pfx.to_string(), mono.clone(), tokens.accent_primary);
-        ui.painter().text(
-            Pos2::new(x, rect.center().y),
-            Align2::LEFT_CENTER,
+        let pfx_w = g.size().x;
+        paint_galley_centered_y(
+            ui,
+            ui.painter(),
+            x,
+            rect.center().y,
+            Align::Min,
             pfx,
-            mono.clone(),
+            &mono,
+            g,
             tokens.accent_primary,
         );
-        x += g.size().x + 6.0;
+        x += pfx_w + 6.0;
     }
 
     let avail_w = (right_limit - x).max(24.0);
     let shown = truncate_text_to_width(ui, text, mono.clone(), avail_w);
-    ui.painter().text(
-        Pos2::new(x, rect.center().y),
-        Align2::LEFT_CENTER,
-        shown,
+    paint_text_centered_y(
+        ui,
+        ui.painter(),
+        x,
+        rect.center().y,
+        Align::Min,
+        &shown,
         mono,
         tokens.fg_primary,
     );
@@ -335,17 +354,12 @@ pub fn render_decoder_missing_stage(
                 let left_pad = ((ui.available_width() - card_w) * 0.5).max(0.0);
                 ui.add_space(left_pad);
 
-                Frame::new()
+                let card_resp = Frame::new()
                     .fill(tokens.l2_popover)
                     .stroke(Stroke::new(1.0, tokens.border_glass))
                     .corner_radius(CornerRadius::same(16))
                     .inner_margin(Margin::symmetric(pad_x, pad_y))
-                    .shadow(Shadow {
-                        offset: [0, 12],
-                        blur: 32,
-                        spread: 0,
-                        color: Color32::from_black_alpha(128),
-                    })
+                    .shadow(tokens.shadow_popover())
                     .show(ui, |ui| {
                         ui.set_width(inner_w);
                         ui.vertical_centered(|ui| {
@@ -389,8 +403,7 @@ pub fn render_decoder_missing_stage(
                             ui.add_space(if compact_h { 8.0 } else { 12.0 });
                             ui.label(
                                 RichText::new(&title)
-                                    .size(FONT_LG)
-                                    .strong()
+                                    .font(font_semibold(FONT_LG))
                                     .color(tokens.fg_primary),
                             );
                             ui.add_space(5.0);
@@ -429,11 +442,15 @@ pub fn render_decoder_missing_stage(
                                     Stroke::new(1.0, tokens.border_subtle),
                                     StrokeKind::Inside,
                                 );
-                                ui.painter().text(
-                                    pr.center(),
-                                    Align2::CENTER_CENTER,
-                                    trunc,
-                                    font,
+                                paint_galley_centered_y(
+                                    ui,
+                                    ui.painter(),
+                                    pr.center().x,
+                                    pr.center().y,
+                                    Align::Center,
+                                    &trunc,
+                                    &font,
+                                    g,
                                     tokens.fg_secondary,
                                 );
                             }
@@ -453,7 +470,7 @@ pub fn render_decoder_missing_stage(
                                 // Header row: "建议放置目录" + mono lib badge
                                 ui.horizontal(|ui| {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let badge_font = FontId::monospace(11.0);
+                                        let badge_font = FontId::monospace(FONT_XS);
                                         let bg = ui.painter().layout_no_wrap(
                                             lib_name.to_string(),
                                             badge_font.clone(),
@@ -487,18 +504,21 @@ pub fn render_decoder_missing_stage(
                                             ),
                                             StrokeKind::Inside,
                                         );
-                                        ui.painter().text(
-                                            br.center(),
-                                            Align2::CENTER_CENTER,
+                                        paint_galley_centered_y(
+                                            ui,
+                                            ui.painter(),
+                                            br.center().x,
+                                            br.center().y,
+                                            Align::Center,
                                             lib_name,
-                                            badge_font,
+                                            &badge_font,
+                                            bg,
                                             tokens.accent_hdr,
                                         );
                                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                             ui.label(
                                                 RichText::new(&target_dir_lbl)
-                                                    .size(FONT_XS)
-                                                    .strong()
+                                                    .font(font_semibold(FONT_XS))
                                                     .color(tokens.fg_secondary),
                                             );
                                         });
@@ -545,10 +565,15 @@ pub fn render_decoder_missing_stage(
 
                         // 3. Action buttons (centered, dynamically sized, wraps cleanly on narrow widths)
                         let font = FontId::proportional(FONT_SM);
+                        let primary_font = font_medium(FONT_SM);
                         let w1 = (28.0
                             + 20.0
                             + ui.painter()
-                                .layout_no_wrap(btn_retry.clone(), font.clone(), tokens.fg_inverse)
+                                .layout_no_wrap(
+                                    btn_retry.clone(),
+                                    primary_font,
+                                    tokens.fg_inverse,
+                                )
                                 .size()
                                 .x)
                             .ceil();
@@ -683,9 +708,12 @@ pub fn render_decoder_missing_stage(
                             } else {
                                 tokens.fg_muted
                             };
-                            ui.painter().text(
-                                Pos2::new(tr.left() + 4.0, tr.center().y),
-                                Align2::LEFT_CENTER,
+                            paint_text_centered_y(
+                                ui,
+                                ui.painter(),
+                                tr.left() + 4.0,
+                                tr.center().y,
+                                Align::Min,
                                 &detail_toggle_lbl,
                                 toggle_font,
                                 col,
@@ -727,13 +755,13 @@ pub fn render_decoder_missing_stage(
                                             ui.label(
                                                 RichText::new(&err_text)
                                                     .monospace()
-                                                    .size(10.5)
+                                                    .size(FONT_XS)
                                                     .color(tokens.fg_secondary),
                                             );
                                         });
                                     ui.add_space(4.0);
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let copy_font = FontId::proportional(10.5);
+                                        let copy_font = FontId::proportional(FONT_XS);
                                         let cg = ui.painter().layout_no_wrap(
                                             copy_detail_lbl.clone(),
                                             copy_font.clone(),
@@ -755,11 +783,15 @@ pub fn render_decoder_missing_stage(
                                                 tokens.control_fill
                                             },
                                         );
-                                        ui.painter().text(
-                                            cr.center(),
-                                            Align2::CENTER_CENTER,
+                                        paint_galley_centered_y(
+                                            ui,
+                                            ui.painter(),
+                                            cr.center().x,
+                                            cr.center().y,
+                                            Align::Center,
                                             &copy_detail_lbl,
-                                            copy_font,
+                                            &copy_font,
+                                            cg,
                                             tokens.fg_secondary,
                                         );
                                         if cre.clicked() {
@@ -769,6 +801,13 @@ pub fn render_decoder_missing_stage(
                                 });
                         }
                     });
+                paint_top_specular_line(
+                    ui.painter(),
+                    card_resp.response.rect,
+                    16.0,
+                    1.0,
+                    ctx.pixels_per_point(),
+                );
             });
             ui.add_space(8.0);
         };

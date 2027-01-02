@@ -219,6 +219,12 @@ impl MpvPlaybackEngine {
             .is_some_and(MpvOpenGlContext::has_pending_frame)
     }
 
+    pub fn clear_pending_opengl_frame(&self) {
+        if let Some(gl_ctx) = self.opengl_ctx.lock().as_ref() {
+            gl_ctx.clear_pending_frame();
+        }
+    }
+
     /// Render the latest video frame into the currently bound OpenGL framebuffer (`fbo`, `width x height`).
     pub fn render_opengl_frame(
         &self,
@@ -330,7 +336,7 @@ impl PlaybackEngine for MpvPlaybackEngine {
         if let Err(e) = self.set_property_str("start", &start_val) {
             tracing::debug!("start property skipped: {e}");
         }
-        self.telemetry_cache.lock().invalidate();
+        self.telemetry_cache.lock().begin_load(&target);
         self.run_cmd(&["loadfile", &target, "replace"])?;
         self.set_paused(false)
     }
@@ -381,7 +387,7 @@ impl PlaybackEngine for MpvPlaybackEngine {
             "none".into()
         };
         let _ = self.set_property_str("start", &start_val);
-        self.telemetry_cache.lock().invalidate();
+        self.telemetry_cache.lock().begin_load(uri);
         self.run_cmd(&["loadfile", uri, "replace"])?;
         self.set_paused(false)
     }
@@ -396,7 +402,8 @@ impl PlaybackEngine for MpvPlaybackEngine {
     }
 
     fn stop(&self) -> Result<()> {
-        self.telemetry_cache.lock().invalidate();
+        self.telemetry_cache.lock().reset_for_stop();
+        self.clear_pending_opengl_frame();
         self.run_cmd(&["stop"])
     }
 
@@ -412,6 +419,10 @@ impl PlaybackEngine for MpvPlaybackEngine {
             return Ok(());
         }
         self.run_cmd(&["seek", &format!("{delta_sec:.3}"), "relative"])
+    }
+
+    fn seek_exact_refresh(&self) -> Result<()> {
+        self.run_cmd(&["seek", "0", "relative+exact"])
     }
 
     fn frame_step(&self, forward: bool) -> Result<()> {
@@ -446,18 +457,18 @@ impl PlaybackEngine for MpvPlaybackEngine {
     }
 
     fn select_audio_track(&self, track_id: i64) -> Result<()> {
-        self.telemetry_cache.lock().invalidate();
+        self.telemetry_cache.lock().invalidate_lists();
         self.set_property_str("aid", &track_id.to_string())
     }
 
     fn add_external_audio(&self, path: &Path) -> Result<()> {
-        self.telemetry_cache.lock().invalidate();
+        self.telemetry_cache.lock().invalidate_lists();
         let p = path.to_string_lossy();
         self.run_cmd(&["audio-add", &p, "select"])
     }
 
     fn select_subtitles(&self, primary: Option<i64>, secondary: Option<i64>) -> Result<()> {
-        self.telemetry_cache.lock().invalidate();
+        self.telemetry_cache.lock().invalidate_lists();
         let sid = primary
             .map(|id| id.to_string())
             .unwrap_or_else(|| "no".into());
@@ -469,7 +480,7 @@ impl PlaybackEngine for MpvPlaybackEngine {
     }
 
     fn add_external_subtitle(&self, path: &Path) -> Result<()> {
-        self.telemetry_cache.lock().invalidate();
+        self.telemetry_cache.lock().invalidate_lists();
         let p = path.to_string_lossy();
         self.run_cmd(&["sub-add", &p, "select"])
     }

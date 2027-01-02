@@ -140,6 +140,12 @@ impl MpvOpenGlContext {
         self.frame_dirty.load(Ordering::Acquire)
     }
 
+    /// Clear any stale frame-dirty flag when leaving active video presentation
+    /// (prevents 60/120/240 FPS busy repaints in Audio / Audio-Only / Mini modes).
+    pub fn clear_pending_frame(&self) {
+        self.frame_dirty.store(false, Ordering::Release);
+    }
+
     /// Render the current video frame into OpenGL framebuffer `fbo` (`width x height` physical pixels).
     /// Uses `BLOCK_FOR_TARGET_TIME = 0` so the host UI event loop never stalls waiting on vsync.
     pub fn render(&self, fbo: i32, width: i32, height: i32, flip_y: bool) -> Result<bool> {
@@ -148,6 +154,7 @@ impl MpvOpenGlContext {
 
     /// Render the current video frame into OpenGL framebuffer `fbo` with an explicit OpenGL
     /// `internal_format` (e.g. `GL_RGBA16F = 0x881A` for 16-bit half-float macOS IOSurface EDR).
+    /// Returns `Ok(true)` iff `libmpv` actually produced a fresh video frame on this pass.
     pub fn render_with_format(
         &self,
         fbo: i32,
@@ -196,7 +203,7 @@ impl MpvOpenGlContext {
         if had_update {
             unsafe { (self.api.render_context_report_swap)(self.ctx) };
         }
-        Ok(true)
+        Ok(had_update)
     }
 }
 

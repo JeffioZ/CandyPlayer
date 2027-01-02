@@ -172,6 +172,10 @@ impl UiRenderer for OpenGlGlowRenderer {
         self.diag.clone()
     }
 
+    fn max_texture_side(&self) -> usize {
+        self.painter.max_texture_side().clamp(1024, 4096)
+    }
+
     fn resize(&mut self, width_px: u32, height_px: u32) {
         let w = width_px.max(1);
         let h = height_px.max(1);

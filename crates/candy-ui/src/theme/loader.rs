@@ -158,6 +158,14 @@ mod tests {
             en.entries.values().any(|v| v.contains("Mini Mode")),
             "en should include Mini Mode label"
         );
+        assert!(
+            keys_cn.contains("hud_siblings_added_fmt") && keys_cn.contains("hud_siblings_none"),
+            "all four locales should define hud_siblings_added_fmt and hud_siblings_none"
+        );
+        assert!(
+            !keys_cn.contains("standard_badge"),
+            "legacy misleading standard_badge key must remain removed across all locales"
+        );
         for (name, dict) in [("zh-CN", &zh_cn), ("zh-TW", &zh_tw), ("en", &en), ("ja", &ja)] {
             for (k, v) in &dict.entries {
                 assert!(
