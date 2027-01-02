@@ -45,7 +45,7 @@ pub fn resolve_album_cover(audio_path: &Path, cache: Option<&DiskLruCache>) -> C
 pub fn extract_embedded_cover_bytes(audio_path: &Path) -> Option<Vec<u8>> {
     let tagged = Probe::open(audio_path)
         .ok()?
-        .options(ParseOptions::new().read_cover_art(true))
+        .options(ParseOptions::new().read_properties(false).read_cover_art(true))
         .read()
         .ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;

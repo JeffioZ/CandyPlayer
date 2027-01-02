@@ -13,8 +13,8 @@ use crate::renderer::RendererDiagnostics;
 use crate::theme::loader::I18nDict;
 use crate::theme::tokens::{ThemeTokens, display_stem, format_timecode};
 use candy_core::associations::{ExtensionMediaRole, classify_path};
-use candy_core::audio_meta::cover::{extract_embedded_cover_bytes, find_sibling_cover};
-use candy_core::audio_meta::tags::{AudioMetadata, read_audio_metadata};
+use candy_core::audio_meta::cover::find_sibling_cover;
+use candy_core::audio_meta::tags::AudioMetadata;
 use candy_core::config::keymaps::KeymapPreset;
 use candy_core::config::settings::{Settings, UiLanguage};
 use candy_core::playlist::sibling_matcher::find_sibling_episodes;
@@ -2453,7 +2453,9 @@ impl PlayerState {
         let _ = std::thread::Builder::new()
             .name("candy-audio-meta".into())
             .spawn(move || {
-                let meta: AudioMetadata = read_audio_metadata(&path_owned).unwrap_or_default();
+                let (meta, embedded_cover): (AudioMetadata, Option<Vec<u8>>) =
+                    candy_core::audio_meta::tags::read_audio_metadata_with_cover(&path_owned)
+                        .unwrap_or_default();
                 let ext = path_owned
                     .extension()
                     .and_then(|e| e.to_str())
@@ -2477,7 +2479,7 @@ impl PlayerState {
                     AudioBackdropPalette::acoustic_indigo()
                 };
 
-                let raw_cover_bytes = extract_embedded_cover_bytes(&path_owned)
+                let raw_cover_bytes = embedded_cover
                     .or_else(|| find_sibling_cover(&path_owned).and_then(|p| std::fs::read(p).ok()));
                 let outcome = raw_cover_bytes
                     .as_deref()

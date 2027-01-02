@@ -1,7 +1,6 @@
 //! On-demand lazy dynamic FFI (`libloading`) for `libmediainfo` (UTF-16 `MediaInfo_*` on Windows, `MediaInfoA_*` on Unix)
 //! with pure-Rust fallback report.
 
-use candy_core::audio_meta::tags::read_audio_metadata;
 use libloading::Library;
 use std::env;
 use std::fs;
@@ -159,7 +158,7 @@ fn build_fallback_report(path: &Path) -> String {
         path.display()
     );
 
-    if let Some(audio) = read_audio_metadata(path) {
+    if let Some(audio) = candy_core::audio_meta::tags::read_audio_metadata_fast(path) {
         report.push_str("\nAudio\n");
         if let Some(sr) = audio.sample_rate_hz {
             report.push_str(&format!("Sampling rate : {sr} Hz\n"));

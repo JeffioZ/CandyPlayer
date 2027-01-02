@@ -45,9 +45,27 @@ impl AudioMetadata {
 }
 
 pub fn read_audio_metadata(path: &Path) -> Option<AudioMetadata> {
+    read_audio_metadata_inner(path, true, false).map(|(m, _)| m)
+}
+
+/// Read audio tags + properties WITHOUT decoding embedded cover art bytes (saves multi-MB I/O for MediaInfo).
+pub fn read_audio_metadata_fast(path: &Path) -> Option<AudioMetadata> {
+    read_audio_metadata_inner(path, false, false).map(|(m, _)| m)
+}
+
+/// Single-pass read returning both `AudioMetadata` and preferred embedded cover bytes (avoids opening/parsing twice).
+pub fn read_audio_metadata_with_cover(path: &Path) -> Option<(AudioMetadata, Option<Vec<u8>>)> {
+    read_audio_metadata_inner(path, true, true)
+}
+
+fn read_audio_metadata_inner(
+    path: &Path,
+    read_cover_art: bool,
+    extract_cover_bytes: bool,
+) -> Option<(AudioMetadata, Option<Vec<u8>>)> {
     let tagged = Probe::open(path)
         .ok()?
-        .options(ParseOptions::new().read_cover_art(true))
+        .options(ParseOptions::new().read_cover_art(read_cover_art))
         .read()
         .ok()?;
 
@@ -60,6 +78,7 @@ pub fn read_audio_metadata(path: &Path) -> Option<AudioMetadata> {
         bitrate_kbps: props.audio_bitrate(),
         ..Default::default()
     };
+    let mut cover_bytes: Option<Vec<u8>> = None;
 
     if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
         meta.title = tag.title().map(|s| repair_pseudo_latin1(&s));
@@ -86,10 +105,19 @@ pub fn read_audio_metadata(path: &Path) -> Option<AudioMetadata> {
         meta.replaygain_album_db = tag
             .get_string(ItemKey::ReplayGainAlbumGain)
             .and_then(parse_db_value);
-        meta.has_embedded_cover = !tag.pictures().is_empty();
+        let pics = tag.pictures();
+        meta.has_embedded_cover = !pics.is_empty();
+        if extract_cover_bytes
+            && let Some(pic) = pics
+                .iter()
+                .find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront)
+                .or_else(|| pics.first())
+        {
+            cover_bytes = Some(pic.data().to_vec());
+        }
     }
 
-    Some(meta)
+    Some((meta, cover_bytes))
 }
 
 fn parse_db_value(raw: &str) -> Option<f32> {
