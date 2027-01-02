@@ -672,6 +672,7 @@ pub fn render_quick_search_modal(
         state.ui.show_quick_search = false;
         return;
     }
+    state.ensure_startup_library_loaded();
 
     let t = crate::components::motion::animate_enter(ctx, "candy_qs_enter", 1, 165.0);
     let drop_y = -crate::components::motion::travel_px(8.0) * (1.0 - t);

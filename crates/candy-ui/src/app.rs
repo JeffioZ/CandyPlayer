@@ -78,10 +78,7 @@ impl CandyApp {
         let db_path = resolve_migrated_db_path(&data_paths);
         let shared_db = LibraryDb::open(&db_path).ok();
         let history = shared_db.as_ref().cloned().map(HistoryRepo::new);
-        let recent_history = history
-            .as_ref()
-            .and_then(|r| r.list_all().ok())
-            .unwrap_or_default();
+        let recent_history = Vec::new();
 
         let init_vol = u16::from(settings.playback.volume_percent).min(100);
         let _ = engine.set_volume(init_vol);
@@ -96,11 +93,9 @@ impl CandyApp {
             &data_paths.keymaps_toml,
         );
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
-        let persisted_playlist = shared_db
-            .as_ref()
-            .map(crate::state::load_persisted_playlist_from_db)
-            .unwrap_or_default();
-        let (db_tx, db_worker) = crate::state::spawn_db_writer_with_db(shared_db);
+        let persisted_playlist = Vec::new();
+        let (db_tx, db_worker, startup_library_rx, startup_cancel) =
+            crate::state::spawn_db_writer_with_startup_load(shared_db, egui_ctx.clone());
         let init_sub_scale =
             (f64::from(settings.av.subtitle_font_size_px) / 20.0).clamp(0.7, 1.6);
 
@@ -225,7 +220,15 @@ impl CandyApp {
             window_center_px: None,
             edr_headroom: 1.0,
             keymaps,
-            ui: crate::state::OverlayUiState::default(),
+            ui: {
+                let mut ui = crate::state::OverlayUiState::default();
+                let has_rx = startup_library_rx.is_some();
+                ui.startup_library_rx = startup_library_rx;
+                ui.startup_cancel = Some(startup_cancel);
+                ui.startup_pending
+                    .store(has_rx, std::sync::atomic::Ordering::Relaxed);
+                ui
+            },
         };
 
         state.apply_engine_smart_policy();

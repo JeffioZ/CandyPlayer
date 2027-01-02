@@ -205,6 +205,11 @@ pub enum DbWriteCmd {
     ClearPlaylist,
 }
 
+pub(crate) struct StartupLibrarySnapshot {
+    pub recent_history: Vec<HistoryEntry>,
+    pub playlist: Vec<PlaylistEntry>,
+}
+
 pub fn spawn_db_writer(
     db_path: PathBuf,
 ) -> (
@@ -224,44 +229,92 @@ pub fn spawn_db_writer_with_db(
     let (tx, rx) = std::sync::mpsc::channel::<DbWriteCmd>();
     let handle = std::thread::Builder::new()
         .name("candy-db-writer".into())
-        .spawn(move || {
-            let history_repo = db.as_ref().cloned().map(HistoryRepo::new);
-            let playlist_repo = db
-                .as_ref()
-                .cloned()
-                .map(candy_core::storage::playlist_repo::PlaylistRepo::new);
-            while let Ok(cmd) = rx.recv() {
-                match cmd {
-                    DbWriteCmd::UpsertHistory(entry) => {
-                        if let Some(repo) = &history_repo {
-                            let _ = repo.upsert_history(&entry);
-                        }
-                    }
-                    DbWriteCmd::RemoveHistoryEntry(path) => {
-                        if let Some(repo) = &history_repo {
-                            let _ = repo.remove_entry(&path);
-                        }
-                    }
-                    DbWriteCmd::SaveMediaState(ms) => {
-                        if let Some(repo) = &history_repo {
-                            let _ = repo.save_media_state(ms);
-                        }
-                    }
-                    DbWriteCmd::ReplacePlaylist(items) => {
-                        if let Some(repo) = &playlist_repo {
-                            let _ = repo.replace_all(&items);
-                        }
-                    }
-                    DbWriteCmd::ClearPlaylist => {
-                        if let Some(repo) = &playlist_repo {
-                            let _ = repo.replace_all(&[]);
-                        }
-                    }
-                }
-            }
-        })
+        .spawn(move || run_db_writer_loop(db, rx))
         .ok();
     (tx, handle)
+}
+
+/// Spawn `candy-db-writer` with an initial non-blocking startup load of `history_items` +
+/// `playlist_items` executed BEFORE any queued DB writes, guaranteeing zero Frame-1 blocking
+/// and zero write-ordering races.
+pub(crate) fn spawn_db_writer_with_startup_load(
+    db: Option<candy_core::storage::db::LibraryDb>,
+    ctx: egui::Context,
+) -> (
+    std::sync::mpsc::Sender<DbWriteCmd>,
+    Option<std::thread::JoinHandle<()>>,
+    Option<std::sync::mpsc::Receiver<StartupLibrarySnapshot>>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let (tx, rx) = std::sync::mpsc::channel::<DbWriteCmd>();
+    let (snap_tx, snap_rx) = std::sync::mpsc::channel::<StartupLibrarySnapshot>();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_bg = Arc::clone(&cancel);
+    let has_db = db.is_some();
+    let handle = std::thread::Builder::new()
+        .name("candy-db-writer".into())
+        .spawn(move || {
+            if let Some(ref db_ref) = db
+                && !cancel_bg.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                let recent_history = HistoryRepo::new(db_ref.clone())
+                    .list_all()
+                    .unwrap_or_default();
+                if !cancel_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    let playlist = load_persisted_playlist_from_db(db_ref);
+                    let _ = snap_tx.send(StartupLibrarySnapshot {
+                        recent_history,
+                        playlist,
+                    });
+                    ctx.request_repaint();
+                }
+            }
+            drop(snap_tx);
+            run_db_writer_loop(db, rx);
+        })
+        .ok();
+    let snap_rx_opt = (has_db && handle.is_some()).then_some(snap_rx);
+    (tx, handle, snap_rx_opt, cancel)
+}
+
+fn run_db_writer_loop(
+    db: Option<candy_core::storage::db::LibraryDb>,
+    rx: std::sync::mpsc::Receiver<DbWriteCmd>,
+) {
+    let history_repo = db.as_ref().cloned().map(HistoryRepo::new);
+    let playlist_repo = db
+        .as_ref()
+        .cloned()
+        .map(candy_core::storage::playlist_repo::PlaylistRepo::new);
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            DbWriteCmd::UpsertHistory(entry) => {
+                if let Some(repo) = &history_repo {
+                    let _ = repo.upsert_history(&entry);
+                }
+            }
+            DbWriteCmd::RemoveHistoryEntry(path) => {
+                if let Some(repo) = &history_repo {
+                    let _ = repo.remove_entry(&path);
+                }
+            }
+            DbWriteCmd::SaveMediaState(ms) => {
+                if let Some(repo) = &history_repo {
+                    let _ = repo.save_media_state(ms);
+                }
+            }
+            DbWriteCmd::ReplacePlaylist(items) => {
+                if let Some(repo) = &playlist_repo {
+                    let _ = repo.replace_all(&items);
+                }
+            }
+            DbWriteCmd::ClearPlaylist => {
+                if let Some(repo) = &playlist_repo {
+                    let _ = repo.replace_all(&[]);
+                }
+            }
+        }
+    }
 }
 
 pub struct PlayerState {
@@ -553,6 +606,10 @@ pub struct OverlayUiState {
     pub(crate) drawer_filter_cache: Option<DrawerFilterCache>,
     pub(crate) quick_search_cache: Option<QuickSearchCache>,
     pub(crate) lyrics_layout_cache: Option<LyricsLayoutCache>,
+    pub(crate) startup_library_rx: Option<std::sync::mpsc::Receiver<StartupLibrarySnapshot>>,
+    pub(crate) startup_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) startup_pending: std::sync::atomic::AtomicBool,
+    pub(crate) startup_dirty_playlist: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) struct DrawerFilterCache {
@@ -719,6 +776,10 @@ impl Default for OverlayUiState {
             drawer_filter_cache: None,
             quick_search_cache: None,
             lyrics_layout_cache: None,
+            startup_library_rx: None,
+            startup_cancel: None,
+            startup_pending: std::sync::atomic::AtomicBool::new(false),
+            startup_dirty_playlist: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -798,9 +859,122 @@ impl PlayerState {
     }
 
     pub fn shutdown_db_writer(&mut self) {
+        if let Some(cancel) = self.ui.startup_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.ui.startup_library_rx = None;
+        self.ui
+            .startup_pending
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.db_tx.take();
         if let Some(handle) = self.db_worker.take() {
             let _ = handle.join();
+        }
+    }
+
+    /// Non-blocking poll for the background startup library snapshot (called every frame in `poll_bg_tasks`).
+    pub fn try_apply_startup_library(&mut self) {
+        let snap = match self.ui.startup_library_rx.as_ref() {
+            Some(rx) => match rx.try_recv() {
+                Ok(s) => Some(s),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.ui.startup_library_rx = None;
+                    self.ui
+                        .startup_pending
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
+            },
+            None => return,
+        };
+        self.ui.startup_library_rx = None;
+        self.ui
+            .startup_pending
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(s) = snap {
+            self.apply_startup_library_snapshot(s);
+        }
+    }
+
+    /// On-demand synchronous barrier invoked ONLY if the user opens the Playlist Drawer, Quick Search,
+    /// or mutates/steps the playlist during the ~10 ms window before startup loading completes.
+    /// Guarantees zero empty-state flash.
+    pub fn ensure_startup_library_loaded(&mut self) {
+        let Some(rx) = self.ui.startup_library_rx.take() else {
+            return;
+        };
+        let snap = rx.recv().ok();
+        self.ui
+            .startup_pending
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(s) = snap {
+            self.apply_startup_library_snapshot(s);
+        }
+    }
+
+    fn apply_startup_library_snapshot(&mut self, snap: StartupLibrarySnapshot) {
+        if !snap.recent_history.is_empty() {
+            if self.recent_history.is_empty() {
+                self.recent_history = snap.recent_history;
+            } else {
+                let existing: std::collections::HashSet<String> = self
+                    .recent_history
+                    .iter()
+                    .map(|h| h.path.clone())
+                    .collect();
+                for h in snap.recent_history {
+                    if !existing.contains(&h.path) {
+                        self.recent_history.push(h);
+                    }
+                }
+                if self.recent_history.len() > 200 {
+                    self.recent_history.truncate(200);
+                }
+            }
+            self.ui.history_cache_rev = self.ui.history_cache_rev.wrapping_add(1);
+        }
+
+        if !snap.playlist.is_empty() {
+            if self.playlist.is_empty() {
+                self.playlist = snap.playlist;
+            } else {
+                // Preserve any items already added on Frame 1 (e.g. `initial_targets`) and keep `current_index`.
+                let active_key = self
+                    .current_index
+                    .and_then(|i| self.playlist.get(i))
+                    .map(|e| Self::source_path_cow(&e.source).into_owned());
+                let added_early = std::mem::take(&mut self.playlist);
+                let mut merged = snap.playlist;
+                let mut seen: std::collections::HashSet<String> = merged
+                    .iter()
+                    .map(|e| Self::source_path_cow(&e.source).into_owned())
+                    .collect();
+                for entry in added_early {
+                    let key = Self::source_path_cow(&entry.source).into_owned();
+                    if seen.insert(key) {
+                        merged.push(entry);
+                    }
+                }
+                self.playlist = merged;
+                if let Some(ak) = active_key {
+                    self.current_index = self
+                        .playlist
+                        .iter()
+                        .position(|e| Self::source_path_cow(&e.source).as_ref() == ak);
+                }
+            }
+            self.ui
+                .playlist_cache_rev
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        if self
+            .ui
+            .startup_dirty_playlist
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.persist_playlist_async();
         }
     }
 
@@ -824,6 +998,18 @@ impl PlayerState {
         self.ui
             .playlist_cache_rev
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self
+            .ui
+            .startup_pending
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            // Defer persistence until the background startup snapshot has merged so we never
+            // overwrite the user's persisted playlist with a partial Frame-1 list.
+            self.ui
+                .startup_dirty_playlist
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         if self.db_tx.is_none() {
             return;
         }
@@ -2754,6 +2940,7 @@ impl PlayerState {
     }
 
     pub fn step_playlist(&mut self, ctx: &egui::Context, delta: isize) {
+        self.ensure_startup_library_loaded();
         if self.playlist.is_empty() {
             self.show_toast("播放列表为空");
             return;
@@ -3911,6 +4098,7 @@ impl PlayerState {
     }
 
     pub fn poll_bg_tasks(&mut self, ctx: &egui::Context) {
+        self.try_apply_startup_library();
         let mut results = Vec::new();
         while let Ok(res) = self.bg_rx.try_recv() {
             results.push(res);

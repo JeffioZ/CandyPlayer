@@ -47,6 +47,7 @@ pub fn render_playlist_drawer(
     tokens: &ThemeTokens,
     drawer_t: f32,
 ) {
+    state.ensure_startup_library_loaded();
     if !state.show_playlist || state.playlist_tab != PlaylistTab::Current {
         state.ui.playlist_loop_menu_open = false;
         state.ui.playlist_sort_menu_open = false;
