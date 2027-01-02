@@ -431,3 +431,46 @@ HRESULT WINAPI candy_shim_PathCchRemoveFileSpec(LPWSTR pszPath, size_t cchPath) 
 HRESULT WINAPI PathCchRemoveFileSpec(LPWSTR, size_t)
     __attribute__((alias("candy_shim_PathCchRemoveFileSpec")));
 void *const __imp_PathCchRemoveFileSpec = (void *)&candy_shim_PathCchRemoveFileSpec;
+
+/* --------------------------------------------------------------------------
+ * 9–10. ole32!CoIncrementMTAUsage / CoDecrementMTAUsage (Win8+)
+ * -------------------------------------------------------------------------- */
+typedef HRESULT(WINAPI *pfn_CoIncrementMTAUsage)(void **);
+typedef HRESULT(WINAPI *pfn_CoDecrementMTAUsage)(void *);
+typedef HRESULT(WINAPI *pfn_CoInitializeEx)(LPVOID, DWORD);
+static void *volatile g_CoIncrementMTAUsage = NULL;
+static void *volatile g_CoDecrementMTAUsage = NULL;
+static void *volatile g_CoInitializeEx = NULL;
+
+HRESULT WINAPI candy_shim_CoIncrementMTAUsage(void **pCookie) {
+    pfn_CoIncrementMTAUsage real_fn = (pfn_CoIncrementMTAUsage)candy_resolve_proc(
+        &g_CoIncrementMTAUsage, L"ole32.dll", "CoIncrementMTAUsage", 1);
+    if (real_fn) {
+        return real_fn(pCookie);
+    }
+    if (!pCookie) return E_INVALIDARG;
+    pfn_CoInitializeEx init_fn = (pfn_CoInitializeEx)candy_resolve_proc(
+        &g_CoInitializeEx, L"ole32.dll", "CoInitializeEx", 1);
+    if (init_fn) {
+        /* COINIT_MULTITHREADED == 0x0; ignore RPC_E_CHANGED_MODE if thread already initialized COM. */
+        (void)init_fn(NULL, 0);
+    }
+    *pCookie = (void *)(uintptr_t)1;
+    return S_OK;
+}
+HRESULT WINAPI CoIncrementMTAUsage(void **)
+    __attribute__((alias("candy_shim_CoIncrementMTAUsage")));
+void *const __imp_CoIncrementMTAUsage = (void *)&candy_shim_CoIncrementMTAUsage;
+
+HRESULT WINAPI candy_shim_CoDecrementMTAUsage(void *Cookie) {
+    pfn_CoDecrementMTAUsage real_fn = (pfn_CoDecrementMTAUsage)candy_resolve_proc(
+        &g_CoDecrementMTAUsage, L"ole32.dll", "CoDecrementMTAUsage", 1);
+    if (real_fn) {
+        return real_fn(Cookie);
+    }
+    (void)Cookie;
+    return S_OK;
+}
+HRESULT WINAPI CoDecrementMTAUsage(void *)
+    __attribute__((alias("candy_shim_CoDecrementMTAUsage")));
+void *const __imp_CoDecrementMTAUsage = (void *)&candy_shim_CoDecrementMTAUsage;
