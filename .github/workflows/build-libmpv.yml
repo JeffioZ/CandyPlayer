@@ -154,6 +154,17 @@ jobs:
           path: mpv-winbuild/build64/install
           key: candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
 
+      - name: Compile Windows 7 SP1 link-time compatibility shims
+        if: inputs.win7_compat == true
+        run: |
+          mpv-winbuild/build64/install/bin/x86_64-w64-mingw32-gcc \
+            -O2 -ffunction-sections -fdata-sections \
+            -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 \
+            -Wall -Wextra -Werror \
+            -c scripts/libmpv/win7_compat_shims.c \
+            -o mpv-winbuild/build64/win7_compat_shims.o
+          ls -lh mpv-winbuild/build64/win7_compat_shims.o
+
       - name: Build libmpv-2.dll
         working-directory: mpv-winbuild/build64
         run: |
