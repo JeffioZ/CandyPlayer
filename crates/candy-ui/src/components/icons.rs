@@ -161,7 +161,7 @@ pub fn rasterize_svg_color_image(svg_bytes: &[u8], width_px: u32, height_px: u32
     let w = width_px.max(1);
     let h = height_px.max(1);
     let opts = usvg::Options::default();
-    if let Ok(tree) = usvg::Tree::from_data(svg_bytes, &opts)
+    if let Ok(tree) = usvg::Tree::from_data(svg_bytes, &opts, &usvg::Resolvers::default())
         && let Some(mut pixmap) = tiny_skia::Pixmap::new(w, h)
     {
         let sz = tree.size();

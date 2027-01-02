@@ -1,6 +1,6 @@
 //! Automatic GBK / Big5 / Shift-JIS / UTF-16 / UTF-8 encoding detection & pseudo-Latin1 ID3 tag repair.
 
-use chardetng::EncodingDetector;
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{UTF_8, UTF_16BE, UTF_16LE};
 
 /// Decode arbitrary subtitle, lyric, or playlist bytes into clean UTF-8 without mojibake.
@@ -21,9 +21,9 @@ pub fn decode_text_smart(bytes: &[u8]) -> String {
         return valid.to_string();
     }
 
-    let mut detector = EncodingDetector::new();
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
-    let enc = detector.guess(None, true);
+    let enc = detector.guess(None, Utf8Detection::Allow);
     if enc == UTF_8 {
         let (gbk_cow, _, had_err) = encoding_rs::GB18030.decode(bytes);
         if !had_err {
@@ -67,9 +67,9 @@ pub fn repair_pseudo_latin1(input: &str) -> String {
     if !has_adjacent_high {
         return input.to_string();
     }
-    let mut detector = EncodingDetector::new();
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
     detector.feed(&raw_bytes, true);
-    let enc = detector.guess(None, true);
+    let enc = detector.guess(None, Utf8Detection::Allow);
     // Do not force-redecode if detector believes this is Western European Windows-1252.
     if enc == encoding_rs::WINDOWS_1252 || enc == encoding_rs::ISO_8859_2 || enc == encoding_rs::ISO_8859_15 {
         return input.to_string();

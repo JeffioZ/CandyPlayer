@@ -213,7 +213,8 @@ END
 
     fn render_svg_to_multi_size_ico(svg_bytes: &[u8]) -> Vec<u8> {
         let opts = usvg::Options::default();
-        let tree = usvg::Tree::from_data(svg_bytes, &opts).expect("valid svg");
+        let tree =
+            usvg::Tree::from_data(svg_bytes, &opts, &usvg::Resolvers::default()).expect("valid svg");
         let svg_size = tree.size();
 
         let mut blobs: Vec<(u32, Vec<u8>)> = Vec::with_capacity(ICON_SIZES.len());

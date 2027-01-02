@@ -38,18 +38,18 @@ rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"
 
 # Pure-Rust audio tags, encoding auto-repair, XML/TTML/XSPF & zlib lyrics
 lofty = "0.26.0"
-chardetng = "0.1"
+chardetng = "1.0"
 encoding_rs = "0.8"
 quick-xml = { version = "0.43.0", features = ["encoding"] }
-flate2 = "1.1"
+flate2 = "1.2"
 
 # Runtime FFI, concurrency, vector graphics, image & file dialogs
 libloading = "0.9.1"
 parking_lot = "0.12"
 anyhow = "1.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-resvg = { version = "0.49.0", default-features = false }
-usvg = { version = "0.49.0", default-features = false }
+resvg = { version = "0.51.0", default-features = false }
+usvg = { version = "0.51.0", default-features = false }
 tiny-skia = "0.12.0"
 embed-resource = "3.0.12"
 raw-window-handle = "0.6"

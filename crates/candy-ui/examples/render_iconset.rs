@@ -38,7 +38,7 @@ fn main() -> Result<()> {
     let svg_bytes =
         fs::read(&svg_path).with_context(|| format!("failed to read {}", svg_path.display()))?;
     let opts = usvg::Options::default();
-    let tree = usvg::Tree::from_data(&svg_bytes, &opts)
+    let tree = usvg::Tree::from_data(&svg_bytes, &opts, &usvg::Resolvers::default())
         .with_context(|| format!("failed to parse SVG {}", svg_path.display()))?;
 
     for &sz in BASE_SIZES {
