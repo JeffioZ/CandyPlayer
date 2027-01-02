@@ -9,7 +9,7 @@ use crate::components::widgets::{
     paint_galley_centered_y, paint_text_centered_y, paint_top_specular_line, pill_group,
     secondary_button, truncate_text_to_width,
 };
-use crate::state::{ContextMenuKind, PlayerState, PlaylistEntry, PlaylistSource, PlaylistTab};
+use crate::state::{ContextMenuKind, PlayerState, PlaylistSource, PlaylistTab};
 use crate::theme::tokens::{
     FONT_LG, FONT_MD, FONT_SM, FONT_XS, RADIUS_MODAL, RADIUS_SM, ThemeTokens, font_medium,
     font_mono_semibold, font_semibold, format_timecode,
@@ -698,32 +698,17 @@ fn render_current_queue(
         return;
     }
 
-    let query = state.playlist_filter.trim().to_ascii_lowercase();
-    let media_filter = state.ui.playlist_media_filter;
-    let watch_filter = state.ui.playlist_watch_filter;
-    let filtered: Vec<(usize, PlaylistEntry)> = state
-        .playlist
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| match media_filter {
-            1 => !e.is_audio,
-            2 => e.is_audio,
-            _ => true,
-        })
-        .filter(|(_, e)| match watch_filter {
-            1 => !state.is_playlist_entry_watched(e),
-            2 => state.is_playlist_entry_watched(e),
-            _ => true,
-        })
-        .filter(|(_, e)| {
-            query.is_empty()
-                || e.title.to_ascii_lowercase().contains(&query)
-                || e.subtitle.to_ascii_lowercase().contains(&query)
-        })
-        .map(|(i, e)| (i, e.clone()))
-        .collect();
+    state.ensure_drawer_filter_cache();
+    let (filtered_len, all_audio) = {
+        let cache = state
+            .ui
+            .drawer_filter_cache
+            .as_ref()
+            .expect("populated by ensure_drawer_filter_cache");
+        (cache.indices.len(), cache.all_audio)
+    };
 
-    if filtered.is_empty() {
+    if filtered_len == 0 {
         let no_match = state.i18n.tr("playlist_no_match").to_string();
         let reset_lbl = state.i18n.tr("playlist_reset_filter").to_string();
         ui.vertical_centered(|ui| {
@@ -744,7 +729,6 @@ fn render_current_queue(
     }
 
     let thumb_mode = state.settings.general.playlist_thumbnail_view;
-    let all_audio = media_filter == 2 || filtered.iter().all(|(_, e)| e.is_audio);
     let row_h = if thumb_mode { 59.0 } else { 38.0 };
     let mut play_idx: Option<usize> = None;
     let mut toggle_sel: Option<usize> = None;
@@ -769,10 +753,17 @@ fn render_current_queue(
         ScrollArea::vertical()
             .id_salt("candy_playlist_queue_scroll")
             .auto_shrink([false, false])
-            .show_rows(ui, row_h, filtered.len(), |ui, range| {
+            .show_rows(ui, row_h, filtered_len, |ui, range| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for row_i in range {
-                    let (orig_idx, entry) = &filtered[row_i];
+                    let orig_idx = state
+                        .ui
+                        .drawer_filter_cache
+                        .as_ref()
+                        .expect("drawer cache")
+                        .indices[row_i];
+                    let entry = &state.playlist[orig_idx];
+                    let orig_idx = &orig_idx;
                     let is_active = state.current_index == Some(*orig_idx);
                     let is_checked = state.ui.playlist_selected.contains(orig_idx);
                     let is_dragging_self = drag_src == Some(*orig_idx);
@@ -1129,13 +1120,18 @@ fn render_current_queue(
             .playlist_last_selected_idx
             .or(state.current_index)
             .unwrap_or(target_idx);
-        let vis_anchor = filtered.iter().position(|(i, _)| *i == anchor_idx);
-        let vis_target = filtered.iter().position(|(i, _)| *i == target_idx);
-        if let (Some(a), Some(b)) = (vis_anchor, vis_target) {
-            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-            for (orig_i, _) in &filtered[lo..=hi] {
-                state.ui.playlist_selected.insert(*orig_i);
-            }
+        let range_slice: Option<Vec<usize>> = state.ui.drawer_filter_cache.as_ref().and_then(|c| {
+            let vis_anchor = c.indices.iter().position(|&i| i == anchor_idx)?;
+            let vis_target = c.indices.iter().position(|&i| i == target_idx)?;
+            let (lo, hi) = if vis_anchor <= vis_target {
+                (vis_anchor, vis_target)
+            } else {
+                (vis_target, vis_anchor)
+            };
+            Some(c.indices[lo..=hi].to_vec())
+        });
+        if let Some(to_select) = range_slice {
+            state.ui.playlist_selected.extend(to_select);
         } else {
             state.ui.playlist_selected.insert(target_idx);
         }
@@ -1562,7 +1558,6 @@ fn render_recent_tab(
     let today_start = candy_platform::local_day_start_unix_secs();
     let yesterday_start = today_start - 86_400;
     let week_start = today_start - 86_400 * 6;
-    let items = state.recent_history.clone();
     let d_today = state.i18n.tr("date_today").to_string();
     let d_yest = state.i18n.tr("date_yesterday").to_string();
     let d_week = state.i18n.tr("date_this_week").to_string();
@@ -1575,7 +1570,7 @@ fn render_recent_tab(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let mut last_bucket: Option<u8> = None;
-            for item in &items {
+            for item in &state.recent_history {
                 let (bucket_id, bucket_lbl) = if item.last_played_at >= today_start {
                     (0u8, d_today.as_str())
                 } else if item.last_played_at >= yesterday_start {
@@ -1598,6 +1593,9 @@ fn render_recent_tab(
 
                 let w = (ui.available_width() - 6.0).max(120.0);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
                 if resp.is_pointer_button_down_on() {
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(8), tokens.row_pressed);

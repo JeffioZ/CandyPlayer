@@ -21,7 +21,6 @@ use egui::{
     Align, Align2, Area, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order, Pos2, Rect,
     ScrollArea, Sense, Stroke, StrokeKind, TextWrapMode, Vec2,
 };
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn format_timecode(sec: f64) -> String {
@@ -707,88 +706,152 @@ pub fn render_quick_search_modal(
     let hint_select = state.i18n.tr("qs_hint_select").to_string();
     let hint_play = state.i18n.tr("action_play").to_string();
 
-    struct QuickSearchHit {
-        title: String,
-        subtitle: String,
-        badge: String,
-        playlist_idx: Option<usize>,
-        history_raw: Option<String>,
+    struct AsciiCi<'a>(&'a str);
+    impl PartialEq for AsciiCi<'_> {
+        #[inline]
+        fn eq(&self, other: &Self) -> bool {
+            self.0.eq_ignore_ascii_case(other.0)
+        }
+    }
+    impl Eq for AsciiCi<'_> {}
+    impl std::hash::Hash for AsciiCi<'_> {
+        #[inline]
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            for b in self.0.as_bytes() {
+                state.write_u8(b.to_ascii_lowercase());
+            }
+        }
     }
 
-    // Collect deduplicated playlist + SQLite history hits with multi-token whitespace matching.
-    let q = state.ui.quick_search_query.trim().to_ascii_lowercase();
-    let tokens_q: Vec<&str> = q.split_whitespace().collect();
-    let matches_all = |hay: &str| -> bool {
-        tokens_q.is_empty() || tokens_q.iter().all(|tok| hay.contains(tok))
-    };
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut hits: Vec<QuickSearchHit> = Vec::new();
-    for (idx, item) in state.playlist.iter().enumerate() {
-        let key = match &item.source {
-            PlaylistSource::LocalFile(p) => p.to_string_lossy().to_ascii_lowercase(),
-            PlaylistSource::RemoteUri(u) => u.to_ascii_lowercase(),
+    let playlist_rev = state
+        .ui
+        .playlist_cache_rev
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let playlist_len = state.playlist.len();
+    let history_len = state.recent_history.len();
+    let qs_cache_valid = state.ui.quick_search_cache.as_ref().is_some_and(|c| {
+        c.playlist_gen == state.playlist_gen
+            && c.playlist_rev == playlist_rev
+            && c.playlist_len == playlist_len
+            && c.history_rev == state.ui.history_cache_rev
+            && c.history_len == history_len
+            && c.query == state.ui.quick_search_query
+            && c.queue_tag == queue_tag
+            && c.recent_tag == recent_tag
+    });
+
+    if !qs_cache_valid {
+        let q = state.ui.quick_search_query.trim().to_ascii_lowercase();
+        let tokens_q: Vec<&str> = q.split_whitespace().collect();
+        let mut hist_in_playlist = vec![false; history_len];
+        let hist_map: std::collections::HashMap<AsciiCi<'_>, usize> = if history_len > 0 {
+            state
+                .recent_history
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (AsciiCi(h.path.as_str()), i))
+                .collect()
+        } else {
+            std::collections::HashMap::new()
         };
-        let hay = format!(
-            "{} {} {} {}",
-            item.title.to_ascii_lowercase(),
-            item.subtitle.to_ascii_lowercase(),
-            item.badge.to_ascii_lowercase(),
-            key
-        );
-        seen_keys.insert(key);
-        if matches_all(&hay) {
-            hits.push(QuickSearchHit {
-                title: item.title.clone(),
-                subtitle: if item.subtitle.is_empty() {
-                    queue_tag.clone()
-                } else {
-                    format!("{queue_tag} · {}", item.subtitle)
-                },
-                badge: item.badge.clone(),
-                playlist_idx: Some(idx),
-                history_raw: None,
+
+        let mut hits: Vec<crate::state::QuickSearchCachedHit> =
+            Vec::with_capacity(if tokens_q.is_empty() {
+                playlist_len + history_len
+            } else {
+                playlist_len.min(128)
             });
+
+        for (idx, item) in state.playlist.iter().enumerate() {
+            let key_cow = PlayerState::source_path_cow(&item.source);
+            let key_s = key_cow.as_ref();
+            if let Some(&hi) = hist_map.get(&AsciiCi(key_s)) {
+                hist_in_playlist[hi] = true;
+            }
+            let matched = tokens_q.is_empty()
+                || tokens_q.iter().all(|tok| {
+                    candy_core::util::contains_case_insensitive(&item.title, tok)
+                        || candy_core::util::contains_case_insensitive(&item.subtitle, tok)
+                        || candy_core::util::contains_case_insensitive(&item.badge, tok)
+                        || candy_core::util::contains_case_insensitive(key_s, tok)
+                });
+            if matched {
+                hits.push(crate::state::QuickSearchCachedHit {
+                    title: item.title.clone(),
+                    subtitle: if item.subtitle.is_empty() {
+                        queue_tag.clone()
+                    } else {
+                        format!("{queue_tag} · {}", item.subtitle)
+                    },
+                    badge: item.badge.clone(),
+                    playlist_idx: Some(idx),
+                    history_raw: None,
+                });
+            }
         }
+        for (hi, h) in state.recent_history.iter().enumerate() {
+            if hist_in_playlist[hi] {
+                continue;
+            }
+            let matched = tokens_q.is_empty()
+                || tokens_q.iter().all(|tok| {
+                    candy_core::util::contains_case_insensitive(&h.title, tok)
+                        || candy_core::util::contains_case_insensitive(&h.path, tok)
+                });
+            if matched {
+                let pos = h.duration_sec * f64::from(h.progress_ratio);
+                hits.push(crate::state::QuickSearchCachedHit {
+                    title: h.title.clone(),
+                    subtitle: format!("{recent_tag} · {}", format_timecode(pos)),
+                    badge: recent_tag.clone(),
+                    playlist_idx: None,
+                    history_raw: Some(h.path.clone()),
+                });
+            }
+        }
+        state.ui.quick_search_cache = Some(crate::state::QuickSearchCache {
+            playlist_gen: state.playlist_gen,
+            playlist_rev,
+            playlist_len,
+            history_rev: state.ui.history_cache_rev,
+            history_len,
+            query: state.ui.quick_search_query.clone(),
+            queue_tag: queue_tag.clone(),
+            recent_tag: recent_tag.clone(),
+            hits,
+        });
     }
-    for h in &state.recent_history {
-        let key = h.path.to_ascii_lowercase();
-        if seen_keys.contains(&key) {
-            continue;
-        }
-        let hay = format!("{} {}", h.title.to_ascii_lowercase(), key);
-        if matches_all(&hay) {
-            let pos = h.duration_sec * f64::from(h.progress_ratio);
-            hits.push(QuickSearchHit {
-                title: h.title.clone(),
-                subtitle: format!("{recent_tag} · {}", format_timecode(pos)),
-                badge: recent_tag.clone(),
-                playlist_idx: None,
-                history_raw: Some(h.path.clone()),
-            });
-        }
-    }
-    if !hits.is_empty() && state.ui.quick_search_selected >= hits.len() {
+
+    let hits_len = state
+        .ui
+        .quick_search_cache
+        .as_ref()
+        .map_or(0, |c| c.hits.len());
+    if hits_len > 0 && state.ui.quick_search_selected >= hits_len {
         state.ui.quick_search_selected = 0;
     }
 
-    let count_s = hits.len().to_string();
+    let count_s = hits_len.to_string();
     let count_lbl = state.i18n.tr_fmt("qs_count_fmt", &[("n", &count_s)]);
 
     let mut kb_moved = false;
-    if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !hits.is_empty() {
-        state.ui.quick_search_selected = (state.ui.quick_search_selected + 1) % hits.len();
+    if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && hits_len > 0 {
+        state.ui.quick_search_selected = (state.ui.quick_search_selected + 1) % hits_len;
         kb_moved = true;
     }
-    if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !hits.is_empty() {
-        state.ui.quick_search_selected =
-            (state.ui.quick_search_selected + hits.len() - 1) % hits.len();
+    if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && hits_len > 0 {
+        state.ui.quick_search_selected = (state.ui.quick_search_selected + hits_len - 1) % hits_len;
         kb_moved = true;
     }
     let pointer_moved = ctx.input(|i| i.pointer.delta().length_sq() > 0.5);
 
     let mut activate: Option<(Option<usize>, Option<String>)> = None;
     if ctx.input(|i| i.key_pressed(Key::Enter))
-        && let Some(hit) = hits.get(state.ui.quick_search_selected)
+        && let Some(hit) = state
+            .ui
+            .quick_search_cache
+            .as_ref()
+            .and_then(|c| c.hits.get(state.ui.quick_search_selected))
     {
         activate = Some((hit.playlist_idx, hit.history_raw.clone()));
     }
@@ -876,28 +939,56 @@ pub fn render_quick_search_modal(
 
                 // Scrollable results body (`60px` header + `list_h` + `34px` footer = exact `dialog_h`)
                 let list_h = (dialog_h - 60.0 - 34.0).max(80.0);
-                ScrollArea::vertical()
+                let row_h = 44.0f32;
+                let mut scroll = ScrollArea::vertical()
                     .id_salt("candy_qs_scroll")
                     .max_width(dialog_w)
                     .max_height(list_h)
-                    .min_scrolled_height(list_h)
-                    .show(ui, |ui| {
+                    .min_scrolled_height(list_h);
+                if kb_moved && hits_len > 0 {
+                    let row_stride = row_h + 3.0;
+                    let target_y = (state.ui.quick_search_selected as f32 * row_stride
+                        - (list_h - row_h) * 0.5)
+                        .max(0.0);
+                    scroll = scroll.vertical_scroll_offset(target_y);
+                }
+                if hits_len == 0 {
+                    scroll.show(ui, |ui| {
                         Frame::new()
                             .inner_margin(Margin::symmetric(10, 4))
                             .show(ui, |ui| {
                                 ui.set_width((dialog_w - 20.0).max(120.0));
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                if hits.is_empty() {
-                                    ui.vertical_centered(|ui| {
-                                        ui.add_space(((list_h - 28.0) * 0.42).max(16.0));
-                                        ui.label(
-                                            egui::RichText::new(&empty_msg)
-                                                .size(FONT_SM)
-                                                .color(tokens.fg_muted),
-                                        );
-                                    });
-                                } else {
-                                    for (i, hit) in hits.iter().enumerate() {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(((list_h - 28.0) * 0.42).max(16.0));
+                                    ui.label(
+                                        egui::RichText::new(&empty_msg)
+                                            .size(FONT_SM)
+                                            .color(tokens.fg_muted),
+                                    );
+                                });
+                            });
+                    });
+                } else {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.set_width((dialog_w - 20.0).max(120.0));
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            scroll
+                                .max_width((dialog_w - 20.0).max(120.0))
+                                .max_height((list_h - 8.0).max(60.0))
+                                .min_scrolled_height((list_h - 8.0).max(60.0))
+                                .show_rows(ui, row_h, hits_len, |ui, range| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    for i in range {
+                                        let Some(hit) = state
+                                            .ui
+                                            .quick_search_cache
+                                            .as_ref()
+                                            .and_then(|c| c.hits.get(i))
+                                        else {
+                                            continue;
+                                        };
                                         let sel = i == state.ui.quick_search_selected;
                                         let (r, resp) = ui.allocate_exact_size(
                                             Vec2::new(ui.available_width(), 44.0),
@@ -1017,9 +1108,6 @@ pub fn render_quick_search_modal(
                                             sub_font,
                                             tokens.fg_muted,
                                         );
-                                        if sel && kb_moved {
-                                            resp.scroll_to_me(None);
-                                        }
                                         if resp.hovered() {
                                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                             if pointer_moved {
@@ -1031,9 +1119,9 @@ pub fn render_quick_search_modal(
                                                 Some((hit.playlist_idx, hit.history_raw.clone()));
                                         }
                                     }
-                                }
-                            });
-                    });
+                                });
+                        });
+                }
 
                 // `34px` `pill_track` footer hugging bottom rounded corners with top divider
                 let fy = card_rect.bottom() - 34.0;

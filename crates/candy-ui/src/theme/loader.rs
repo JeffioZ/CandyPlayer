@@ -2,6 +2,7 @@
 
 use candy_core::config::settings::{UiLanguage, detect_os_locale_tag};
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 const I18N_ZH_CN: &str = include_str!("../../../../assets/i18n/zh-CN.json");
 const I18N_ZH_TW: &str = include_str!("../../../../assets/i18n/zh-TW.json");
@@ -9,24 +10,51 @@ const I18N_EN: &str = include_str!("../../../../assets/i18n/en.json");
 const I18N_JA: &str = include_str!("../../../../assets/i18n/ja.json");
 
 #[derive(Debug, Clone)]
+struct SharedDict(Arc<HashMap<String, String>>);
+
+impl std::ops::Deref for SharedDict {
+    type Target = HashMap<String, String>;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a SharedDict {
+    type Item = (&'a String, &'a String);
+    type IntoIter = std::collections::hash_map::Iter<'a, String, String>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct I18nDict {
-    entries: HashMap<String, String>,
+    entries: SharedDict,
 }
 
 impl I18nDict {
     pub fn load(lang: UiLanguage) -> Self {
+        static CACHE_ZH_CN: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
+        static CACHE_ZH_TW: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
+        static CACHE_EN: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
+        static CACHE_JA: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
+
         let effective = if lang == UiLanguage::System {
             lang.resolve_with_locale(&detect_os_locale_tag())
         } else {
             lang
         };
-        let raw = match effective {
-            UiLanguage::ZhCn | UiLanguage::System => I18N_ZH_CN,
-            UiLanguage::ZhTw => I18N_ZH_TW,
-            UiLanguage::En => I18N_EN,
-            UiLanguage::Ja => I18N_JA,
+        let (slot, raw) = match effective {
+            UiLanguage::ZhCn | UiLanguage::System => (&CACHE_ZH_CN, I18N_ZH_CN),
+            UiLanguage::ZhTw => (&CACHE_ZH_TW, I18N_ZH_TW),
+            UiLanguage::En => (&CACHE_EN, I18N_EN),
+            UiLanguage::Ja => (&CACHE_JA, I18N_JA),
         };
-        let entries = serde_json::from_str(raw).unwrap_or_default();
+        let entries = SharedDict(Arc::clone(
+            slot.get_or_init(|| Arc::new(serde_json::from_str(raw).unwrap_or_default())),
+        ));
         Self { entries }
     }
 

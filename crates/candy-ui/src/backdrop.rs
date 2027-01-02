@@ -139,27 +139,23 @@ pub fn decode_cover_if_changed(
     }))
 }
 
-/// Synthesize a crisp 256×256 anti-aliased procedural matte vinyl cover when an audio track has no embedded/sibling artwork.
-pub fn synthesize_vinyl_fallback_cover(accent: (u8, u8, u8), secondary: (u8, u8, u8)) -> ColorImage {
+#[derive(Clone, Copy)]
+struct VinylPixelCoeffs {
+    bg_sec: f32,
+    bg_acc: f32,
+    disc_mask: f32,
+    vinyl_base: f32,
+    vinyl_acc: f32,
+    label_mask: f32,
+    label_acc: f32,
+    hole_mask: f32,
+}
+
+static VINYL_COEFFS_256: LazyLock<Box<[VinylPixelCoeffs]>> = LazyLock::new(|| {
     const N: usize = 256;
-    let mut rgba = vec![0u8; N * N * 4];
     let half = N as f32 * 0.5;
-    let aa = 1.5 / half; // ~1.5px smoothstep transition width
-
-    #[inline]
-    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
-    #[inline]
-    fn lerp3(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) {
-        (
-            a.0 + (b.0 - a.0) * t,
-            a.1 + (b.1 - a.1) * t,
-            a.2 + (b.2 - a.2) * t,
-        )
-    }
-
+    let aa = 1.5 / half;
+    let mut table = Vec::with_capacity(N * N);
     for y in 0..N {
         for x in 0..N {
             let px = x as f32 + 0.5;
@@ -171,53 +167,99 @@ pub fn synthesize_vinyl_fallback_cover(accent: (u8, u8, u8), secondary: (u8, u8,
             let dist = dx.hypot(dy);
 
             let bg_t = (u * 0.6 + v * 0.4).clamp(0.0, 1.0);
-            let bg = (
-                secondary.0 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
-                    + accent.0 as f32 * 0.22 * (1.0 - dist.min(1.0)),
-                secondary.1 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
-                    + accent.1 as f32 * 0.22 * (1.0 - dist.min(1.0)),
-                secondary.2 as f32 * (0.45 + 0.55 * (1.0 - bg_t))
-                    + accent.2 as f32 * 0.22 * (1.0 - dist.min(1.0)),
-            );
+            let bg_sec = 0.45 + 0.55 * (1.0 - bg_t);
+            let bg_acc = 0.22 * (1.0 - dist.min(1.0));
 
-            // Vinyl disc body + fine grooves + anisotropic diagonal sheen + anti-aliased accent rim
             let disc_mask = 1.0 - smoothstep(0.78 - aa, 0.78 + aa, dist);
             let groove = ((dist * 54.0).sin() * 0.5 + 0.5) * 10.0;
-            let sheen = ((dx * 0.7 - dy * 0.7).abs()).powf(3.0) * 28.0;
+            let d = (dx * 0.7 - dy * 0.7).abs();
+            let sheen = d * d * d * 28.0;
             let rim_band = (1.0 - smoothstep(0.0, 0.016, (dist - 0.772).abs())) * disc_mask;
-            let vinyl = (
-                16.0 + groove + sheen * (accent.0 as f32 / 255.0) + accent.0 as f32 * 0.35 * rim_band,
-                18.0 + groove + sheen * (accent.1 as f32 / 255.0) + accent.1 as f32 * 0.35 * rim_band,
-                24.0 + groove + sheen * (accent.2 as f32 / 255.0) + accent.2 as f32 * 0.35 * rim_band,
-            );
-            let mut col = lerp3(bg, vinyl, disc_mask);
+            let vinyl_acc = sheen * (1.0 / 255.0) + 0.35 * rim_band;
 
-            // Center label disc
             let label_mask = 1.0 - smoothstep(0.28 - aa, 0.28 + aa, dist);
-            if label_mask > 0.0 {
-                let label_t = (dist / 0.28).clamp(0.0, 1.0);
-                let label_col = (
-                    accent.0 as f32 * (1.0 - 0.35 * label_t),
-                    accent.1 as f32 * (1.0 - 0.35 * label_t),
-                    accent.2 as f32 * (1.0 - 0.35 * label_t),
-                );
-                col = lerp3(col, label_col, label_mask);
-            }
-
-            // Center spindle hole
+            let label_acc = if label_mask > 0.0 {
+                1.0 - 0.35 * (dist / 0.28).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let hole_mask = 1.0 - smoothstep(0.06 - aa, 0.06 + aa, dist);
-            if hole_mask > 0.0 {
-                col = lerp3(col, (12.0, 14.0, 20.0), hole_mask);
-            }
-
-            let idx = (y * N + x) * 4;
-            rgba[idx] = col.0.round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = col.1.round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = col.2.round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 3] = 255;
+            table.push(VinylPixelCoeffs {
+                bg_sec,
+                bg_acc,
+                disc_mask,
+                vinyl_base: groove,
+                vinyl_acc,
+                label_mask,
+                label_acc,
+                hole_mask,
+            });
         }
     }
-    ColorImage::from_rgba_unmultiplied([N, N], &rgba)
+    table.into_boxed_slice()
+});
+
+static VINYL_IMAGE_CACHE: LazyLock<
+    std::sync::Mutex<Vec<(((u8, u8, u8), (u8, u8, u8)), ColorImage)>>,
+> = LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(8)));
+
+/// Synthesize a crisp 256×256 anti-aliased procedural matte vinyl cover when an audio track has no embedded/sibling artwork.
+pub fn synthesize_vinyl_fallback_cover(accent: (u8, u8, u8), secondary: (u8, u8, u8)) -> ColorImage {
+    let key = (accent, secondary);
+    {
+        let cache = VINYL_IMAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, img)) = cache.iter().find(|(k, _)| *k == key) {
+            return img.clone();
+        }
+    }
+
+    const N: usize = 256;
+    let coeffs = &*VINYL_COEFFS_256;
+    let (ar, ag, ab) = (f32::from(accent.0), f32::from(accent.1), f32::from(accent.2));
+    let (sr, sg, sb) = (
+        f32::from(secondary.0),
+        f32::from(secondary.1),
+        f32::from(secondary.2),
+    );
+    let mut pixels = Vec::with_capacity(N * N);
+
+    for c in coeffs.iter() {
+        let mut r = sr * c.bg_sec + ar * c.bg_acc;
+        let mut g = sg * c.bg_sec + ag * c.bg_acc;
+        let mut b = sb * c.bg_sec + ab * c.bg_acc;
+
+        if c.disc_mask > 0.0 {
+            let vr = 16.0 + c.vinyl_base + ar * c.vinyl_acc;
+            let vg = 18.0 + c.vinyl_base + ag * c.vinyl_acc;
+            let vb = 24.0 + c.vinyl_base + ab * c.vinyl_acc;
+            r += (vr - r) * c.disc_mask;
+            g += (vg - g) * c.disc_mask;
+            b += (vb - b) * c.disc_mask;
+        }
+        if c.label_mask > 0.0 {
+            r += (ar * c.label_acc - r) * c.label_mask;
+            g += (ag * c.label_acc - g) * c.label_mask;
+            b += (ab * c.label_acc - b) * c.label_mask;
+        }
+        if c.hole_mask > 0.0 {
+            r += (12.0 - r) * c.hole_mask;
+            g += (14.0 - g) * c.hole_mask;
+            b += (20.0 - b) * c.hole_mask;
+        }
+        pixels.push(egui::Color32::from_rgba_unmultiplied(
+            r.round().clamp(0.0, 255.0) as u8,
+            g.round().clamp(0.0, 255.0) as u8,
+            b.round().clamp(0.0, 255.0) as u8,
+            255,
+        ));
+    }
+    let img = ColorImage::new([N, N], pixels);
+    let mut cache = VINYL_IMAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 8 {
+        cache.remove(0);
+    }
+    cache.push((key, img.clone()));
+    img
 }
 
 /// Extract a perceptually balanced, dark-cinema-safe 3-tone palette from an RGB pixel grid.
@@ -347,10 +389,116 @@ pub fn blend_rgba(prev: &[u8], curr: &[u8], alpha: f32) -> Vec<u8> {
     out
 }
 
+#[derive(Clone, Copy)]
+struct BackdropBasisPixel {
+    a_top: f32,
+    a_bot: f32,
+    a_g1: f32,
+    a_g2: f32,
+    a_g3: f32,
+    dither: f32,
+}
+
+static BACKDROP_BASIS_320X180: LazyLock<Box<[BackdropBasisPixel]>> = LazyLock::new(|| {
+    let w = BACKDROP_W;
+    let h = BACKDROP_H;
+    let clouds: [(f32, f32, f32, f32, f32); 4] = [
+        (0.24, 0.34, 0.5 / (0.54 * 0.54), 0.5 / (0.58 * 0.58), 0.42),
+        (0.80, 0.72, 0.5 / (0.56 * 0.56), 0.5 / (0.60 * 0.60), 0.36),
+        (0.58, 0.16, 0.5 / (0.52 * 0.52), 0.5 / (0.52 * 0.52), 0.24),
+        (0.46, 0.64, 0.5 / (0.66 * 0.66), 0.5 / (0.66 * 0.66), 0.18),
+    ];
+    let inv_w = 1.0 / w as f32;
+    let inv_h = 1.0 / h as f32;
+    let mut table = Vec::with_capacity(w * h);
+
+    for y in 0..h {
+        let yf = y as f32;
+        let v = (yf + 0.5) * inv_h;
+        let dy_vig = (v - 0.48) * 1.15;
+        let dy_vig2 = dy_vig * dy_vig;
+        let wy: [f32; 4] = std::array::from_fn(|i| {
+            let dv = v - clouds[i].1;
+            (-(dv * dv * clouds[i].3)).exp()
+        });
+        for x in 0..w {
+            let xf = x as f32;
+            let u = (xf + 0.5) * inv_w;
+            let diag = smoothstep(0.0, 1.0, u * 0.55 + v * 0.45);
+
+            // Track exact linear blend weights of [base_top, base_bottom, g1, g2, g3]
+            // across all 4 clouds (folding g4 = 0.55*g1 + 0.45*g2 into g1 & g2).
+            let mut a_top = 1.0 - diag;
+            let mut a_bot = diag;
+            let mut a_g1 = 0.0f32;
+            let mut a_g2 = 0.0f32;
+            let mut a_g3 = 0.0f32;
+
+            for i in 0..4 {
+                let du = u - clouds[i].0;
+                let w_c = clouds[i].4 * (-(du * du * clouds[i].2)).exp() * wy[i];
+                let keep = 1.0 - w_c;
+                a_top *= keep;
+                a_bot *= keep;
+                a_g1 *= keep;
+                a_g2 *= keep;
+                a_g3 *= keep;
+                match i {
+                    0 => a_g1 += w_c,
+                    1 => a_g2 += w_c,
+                    2 => a_g3 += w_c,
+                    _ => {
+                        a_g1 += w_c * 0.55;
+                        a_g2 += w_c * 0.45;
+                    }
+                }
+            }
+
+            let dx_vig = (u - 0.50) * 1.15;
+            let dist = (dx_vig * dx_vig + dy_vig2).sqrt();
+            let vig = 1.0 - 0.30 * smoothstep(0.18, 1.08, dist);
+
+            let n1 = interleaved_gradient_noise(xf, yf);
+            let n2 = interleaved_gradient_noise(xf + 17.0, yf + 31.0);
+            let dither = (n1 + n2 - 1.0) * 0.85;
+
+            table.push(BackdropBasisPixel {
+                a_top: a_top * vig,
+                a_bot: a_bot * vig,
+                a_g1: a_g1 * vig,
+                a_g2: a_g2 * vig,
+                a_g3: a_g3 * vig,
+                dither,
+            });
+        }
+    }
+    table.into_boxed_slice()
+});
+
+static BACKDROP_IMAGE_CACHE: LazyLock<
+    std::sync::Mutex<Vec<(AudioBackdropPalette, ColorImage)>>,
+> = LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(8)));
+
 /// Rasterize a smooth, banding-free `320×180` linear-light Gaussian backdrop directly into an `egui::ColorImage`.
 pub fn build_backdrop_color_image(p: AudioBackdropPalette) -> ColorImage {
+    {
+        let cache = BACKDROP_IMAGE_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, img)) = cache.iter().find(|(k, _)| *k == p) {
+            return img.clone();
+        }
+    }
     let rgba = rasterize_backdrop_rgba(p, BACKDROP_W, BACKDROP_H);
-    rgba_to_color_image(&rgba)
+    let img = rgba_to_color_image(&rgba);
+    let mut cache = BACKDROP_IMAGE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 8 {
+        cache.remove(0);
+    }
+    cache.push((p, img.clone()));
+    img
 }
 
 pub fn rasterize_backdrop_rgba(p: AudioBackdropPalette, w: usize, h: usize) -> Vec<u8> {
@@ -359,6 +507,41 @@ pub fn rasterize_backdrop_rgba(p: AudioBackdropPalette, w: usize, h: usize) -> V
     let g1 = rgb_to_linear(p.primary_glow);
     let g2 = rgb_to_linear(p.secondary_glow);
     let g3 = rgb_to_linear(p.accent_bloom);
+
+    if w == BACKDROP_W && h == BACKDROP_H {
+        let basis = &*BACKDROP_BASIS_320X180;
+        let lut = linear_to_srgb_lut();
+        let mut out = vec![0u8; w * h * 4];
+        for (px, chunk) in basis.iter().zip(out.chunks_exact_mut(4)) {
+            let r = px.a_top * base_top[0]
+                + px.a_bot * base_bottom[0]
+                + px.a_g1 * g1[0]
+                + px.a_g2 * g2[0]
+                + px.a_g3 * g3[0];
+            let g = px.a_top * base_top[1]
+                + px.a_bot * base_bottom[1]
+                + px.a_g1 * g1[1]
+                + px.a_g2 * g2[1]
+                + px.a_g3 * g3[1];
+            let b = px.a_top * base_top[2]
+                + px.a_bot * base_bottom[2]
+                + px.a_g1 * g1[2]
+                + px.a_g2 * g2[2]
+                + px.a_g3 * g3[2];
+            chunk[0] = (linear_to_srgb_255_with_lut(lut, r) + px.dither)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            chunk[1] = (linear_to_srgb_255_with_lut(lut, g) + px.dither)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            chunk[2] = (linear_to_srgb_255_with_lut(lut, b) + px.dither)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            chunk[3] = 255;
+        }
+        return out;
+    }
+
     let g4 = [
         g1[0] * 0.55 + g2[0] * 0.45,
         g1[1] * 0.55 + g2[1] * 0.45,
@@ -374,6 +557,7 @@ pub fn rasterize_backdrop_rgba(p: AudioBackdropPalette, w: usize, h: usize) -> V
 
     let inv_w = 1.0 / w.max(1) as f32;
     let inv_h = 1.0 / h.max(1) as f32;
+    let lut = linear_to_srgb_lut();
     let mut out = vec![0u8; w * h * 4];
 
     for y in 0..h {
@@ -413,9 +597,15 @@ pub fn rasterize_backdrop_rgba(p: AudioBackdropPalette, w: usize, h: usize) -> V
             let dither = (n1 + n2 - 1.0) * 0.85;
 
             let idx = row_offset + x * 4;
-            out[idx] = (linear_to_srgb_255(r) + dither).clamp(0.0, 255.0).round() as u8;
-            out[idx + 1] = (linear_to_srgb_255(g) + dither).clamp(0.0, 255.0).round() as u8;
-            out[idx + 2] = (linear_to_srgb_255(b) + dither).clamp(0.0, 255.0).round() as u8;
+            out[idx] = (linear_to_srgb_255_with_lut(lut, r) + dither)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            out[idx + 1] = (linear_to_srgb_255_with_lut(lut, g) + dither)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            out[idx + 2] = (linear_to_srgb_255_with_lut(lut, b) + dither)
+                .clamp(0.0, 255.0)
+                .round() as u8;
             out[idx + 3] = 255;
         }
     }
@@ -500,12 +690,13 @@ fn relative_luma((r, g, b): (u8, u8, u8)) -> f32 {
     0.2126 * srgb_u8_to_linear(r) + 0.7152 * srgb_u8_to_linear(g) + 0.0722 * srgb_u8_to_linear(b)
 }
 
-fn linear_to_srgb_255(lin: f32) -> f32 {
-    const N: usize = 4096;
-    static LUT: LazyLock<Box<[f32; N + 1]>> = LazyLock::new(|| {
-        let mut arr = Box::new([0.0f32; N + 1]);
+const SRGB_LUT_N: usize = 4096;
+
+fn linear_to_srgb_lut() -> &'static [f32; SRGB_LUT_N + 1] {
+    static LUT: LazyLock<Box<[f32; SRGB_LUT_N + 1]>> = LazyLock::new(|| {
+        let mut arr = Box::new([0.0f32; SRGB_LUT_N + 1]);
         for (i, slot) in arr.iter_mut().enumerate() {
-            let x = i as f32 / N as f32;
+            let x = i as f32 / SRGB_LUT_N as f32;
             let srgb = if x <= 0.003_130_8 {
                 12.92 * x
             } else {
@@ -515,11 +706,16 @@ fn linear_to_srgb_255(lin: f32) -> f32 {
         }
         arr
     });
+    &LUT
+}
+
+#[inline]
+fn linear_to_srgb_255_with_lut(lut: &[f32; SRGB_LUT_N + 1], lin: f32) -> f32 {
     let clamped = lin.clamp(0.0, 1.0);
-    let scaled = clamped * N as f32;
-    let idx = (scaled as usize).min(N - 1);
+    let scaled = clamped * SRGB_LUT_N as f32;
+    let idx = (scaled as usize).min(SRGB_LUT_N - 1);
     let frac = scaled - idx as f32;
-    LUT[idx] + (LUT[idx + 1] - LUT[idx]) * frac
+    lut[idx] + (lut[idx + 1] - lut[idx]) * frac
 }
 
 #[inline]

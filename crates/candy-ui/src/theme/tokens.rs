@@ -581,6 +581,14 @@ fn register_blob_face(
 /// TTC face-name resolution (`Microsoft YaHei UI` on Win10/11, `PingFangUI.ttc` SC on macOS 13–15,
 /// `NotoSans` on Linux), CJK priority right behind the primary OS face, and crisp platform hinting.
 pub fn setup_candy_fonts(ctx: &egui::Context) -> Option<String> {
+    static CACHED_FONTS: std::sync::OnceLock<(FontDefinitions, Option<String>)> =
+        std::sync::OnceLock::new();
+    let (fonts, loaded_cjk) = CACHED_FONTS.get_or_init(build_candy_font_definitions);
+    ctx.set_fonts(fonts.clone());
+    loaded_cjk.clone()
+}
+
+fn build_candy_font_definitions() -> (FontDefinitions, Option<String>) {
     let mut fonts = FontDefinitions::default();
     let prop_tail = fonts
         .families
@@ -1060,8 +1068,7 @@ pub fn setup_candy_fonts(ctx: &egui::Context) -> Option<String> {
         ),
     );
 
-    ctx.set_fonts(fonts);
-    loaded_cjk
+    (fonts, loaded_cjk)
 }
 
 pub fn apply_candy_visuals(ctx: &egui::Context, tokens: &ThemeTokens) {

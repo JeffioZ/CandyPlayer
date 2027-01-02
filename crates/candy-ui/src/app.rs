@@ -76,7 +76,8 @@ impl CandyApp {
         let loaded_cjk_font = setup_candy_fonts(egui_ctx);
         let i18n = I18nDict::load(settings.general.language);
         let db_path = resolve_migrated_db_path(&data_paths);
-        let history = LibraryDb::open(&db_path).ok().map(HistoryRepo::new);
+        let shared_db = LibraryDb::open(&db_path).ok();
+        let history = shared_db.as_ref().cloned().map(HistoryRepo::new);
         let recent_history = history
             .as_ref()
             .and_then(|r| r.list_all().ok())
@@ -95,8 +96,11 @@ impl CandyApp {
             &data_paths.keymaps_toml,
         );
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
-        let persisted_playlist = crate::state::load_persisted_playlist(&db_path);
-        let (db_tx, db_worker) = crate::state::spawn_db_writer(db_path);
+        let persisted_playlist = shared_db
+            .as_ref()
+            .map(crate::state::load_persisted_playlist_from_db)
+            .unwrap_or_default();
+        let (db_tx, db_worker) = crate::state::spawn_db_writer_with_db(shared_db);
         let init_sub_scale =
             (f64::from(settings.av.subtitle_font_size_px) / 20.0).clamp(0.7, 1.6);
 

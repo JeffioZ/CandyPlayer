@@ -186,14 +186,14 @@ impl HistoryRepo {
                  FROM history_items ORDER BY last_played_at DESC",
             )?;
             let rows = stmt.query_map([], |row| {
-                let kind_s: String = row.get(2)?;
-                let orig_s: String = row.get(3)?;
+                let kind_s = row.get_ref(2)?.as_str()?;
+                let orig_s = row.get_ref(3)?.as_str()?;
                 let ratio: f64 = row.get(5)?;
                 Ok(HistoryEntry {
                     path: row.get(0)?,
                     title: row.get(1)?,
-                    media_kind: MediaKind::from_db_str(&kind_s, MediaKind::default()),
-                    origin: MediaOrigin::from_db_str(&orig_s),
+                    media_kind: MediaKind::from_db_str(kind_s, MediaKind::default()),
+                    origin: MediaOrigin::from_db_str(orig_s),
                     duration_sec: row.get(4)?,
                     progress_ratio: ratio as f32,
                     format_tags: row.get(6)?,

@@ -6,7 +6,6 @@ use crate::subtitle::lyrics_ext::{
 };
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -109,37 +108,40 @@ pub fn parse_lyrics_str(raw: &str, format_hint: &str) -> LyricDocument {
     }
 
     let hint = format_hint.to_ascii_lowercase();
-    if hint == "ttml" || trimmed.starts_with("<?xml") || trimmed.contains("<tt") {
-        let doc = parse_ttml(trimmed);
-        if !doc.lines.is_empty() {
-            return doc;
+    let is_explicit_lrc = (hint == "lrc" || hint == "elrc") && !trimmed.starts_with("<?xml");
+    if !is_explicit_lrc {
+        if hint == "ttml" || trimmed.starts_with("<?xml") || trimmed.contains("<tt") {
+            let doc = parse_ttml(trimmed);
+            if !doc.lines.is_empty() {
+                return doc;
+            }
         }
-    }
-    if hint == "yrc"
-        || trimmed
-            .lines()
-            .any(|l| l.trim_start().starts_with('[') && l.contains("]("))
-    {
-        let doc = parse_yrc(trimmed);
-        if !doc.lines.is_empty() {
-            return doc;
+        if hint == "yrc"
+            || trimmed
+                .lines()
+                .any(|l| l.trim_start().starts_with('[') && l.contains("]("))
+        {
+            let doc = parse_yrc(trimmed);
+            if !doc.lines.is_empty() {
+                return doc;
+            }
         }
-    }
-    if hint == "srt" || hint == "vtt" || trimmed.contains("-->") {
-        let doc = parse_srt_vtt(trimmed);
-        if !doc.lines.is_empty() {
-            return doc;
+        if hint == "srt" || hint == "vtt" || trimmed.contains("-->") {
+            let doc = parse_srt_vtt(trimmed);
+            if !doc.lines.is_empty() {
+                return doc;
+            }
         }
-    }
-    if hint == "ass"
-        || hint == "ssa"
-        || trimmed
-            .lines()
-            .any(|l| l.trim_start().get(..9).is_some_and(|p| p.eq_ignore_ascii_case("dialogue:")))
-    {
-        let doc = parse_ass_dialogue(trimmed);
-        if !doc.lines.is_empty() {
-            return doc;
+        if hint == "ass"
+            || hint == "ssa"
+            || trimmed
+                .lines()
+                .any(|l| l.trim_start().get(..9).is_some_and(|p| p.eq_ignore_ascii_case("dialogue:")))
+        {
+            let doc = parse_ass_dialogue(trimmed);
+            if !doc.lines.is_empty() {
+                return doc;
+            }
         }
     }
 
@@ -196,11 +198,13 @@ fn apply_offset_ms(ms: u64, offset_ms: i64) -> u64 {
 }
 
 fn parse_lrc_or_elrc(text: &str) -> LyricDocument {
-    let mut map: BTreeMap<u64, LyricLine> = BTreeMap::new();
+    let mut lines: Vec<LyricLine> = Vec::with_capacity(64);
     let mut clear_markers: Vec<u64> = Vec::new();
     let mut has_word_sync = false;
     let mut has_bilingual = false;
     let mut global_offset_ms: i64 = 0;
+    let mut is_sorted = true;
+    let mut stamps: Vec<u64> = Vec::with_capacity(4);
 
     for raw_line in text.lines().map(str::trim) {
         if !raw_line.starts_with('[') {
@@ -217,7 +221,7 @@ fn parse_lrc_or_elrc(text: &str) -> LyricDocument {
         }
 
         let mut rest = raw_line;
-        let mut stamps = Vec::new();
+        stamps.clear();
         while let Some(after_open) = rest.strip_prefix('[') {
             let Some(close_idx) = after_open.find(']') else {
                 break;
@@ -237,58 +241,108 @@ fn parse_lrc_or_elrc(text: &str) -> LyricDocument {
         }
         let body = rest.trim();
         if body.is_empty() {
-            clear_markers.extend(stamps);
+            clear_markers.extend_from_slice(&stamps);
             continue;
         }
-        let (clean_text, base_words) = parse_elrc_words(body, stamps[0], -global_offset_ms);
+        let first_stamp = stamps[0];
+        let (clean_text, base_words) = parse_elrc_words(body, first_stamp, -global_offset_ms);
         if !base_words.is_empty() {
             has_word_sync = true;
         }
 
-        let first_stamp = stamps[0];
-        for ms in stamps {
-            let shifted_words = if base_words.is_empty() || ms == first_stamp {
-                base_words.clone()
-            } else {
-                let delta = ms as i128 - first_stamp as i128;
-                base_words
-                    .iter()
-                    .map(|w| LyricWordSpan {
-                        start_ms: (w.start_ms as i128 + delta).max(0) as u64,
-                        duration_ms: w.duration_ms,
-                        text: w.text.clone(),
-                    })
-                    .collect()
-            };
-            if let Some(existing) = map.get_mut(&ms) {
-                if existing.translation.is_none() && clean_text != existing.text {
-                    existing.translation = Some(clean_text.clone());
-                    has_bilingual = true;
+        if stamps.len() == 1 {
+            let ms = first_stamp;
+            if let Some(last) = lines.last_mut() {
+                if last.start_ms == ms {
+                    if last.translation.is_none() && clean_text != last.text {
+                        last.translation = Some(clean_text);
+                        has_bilingual = true;
+                    }
+                    continue;
                 }
-            } else {
-                map.insert(
-                    ms,
-                    LyricLine {
-                        start_ms: ms,
-                        end_ms: None,
-                        text: clean_text.clone(),
-                        translation: None,
-                        words: shifted_words,
-                    },
-                );
+                if ms < last.start_ms {
+                    is_sorted = false;
+                }
+            }
+            lines.push(LyricLine {
+                start_ms: ms,
+                end_ms: None,
+                text: clean_text,
+                translation: None,
+                words: base_words,
+            });
+        } else {
+            for &ms in &stamps {
+                let shifted_words = if base_words.is_empty() || ms == first_stamp {
+                    base_words.clone()
+                } else {
+                    let delta = ms as i128 - first_stamp as i128;
+                    base_words
+                        .iter()
+                        .map(|w| LyricWordSpan {
+                            start_ms: (w.start_ms as i128 + delta).max(0) as u64,
+                            duration_ms: w.duration_ms,
+                            text: w.text.clone(),
+                        })
+                        .collect()
+                };
+                if let Some(last) = lines.last_mut() {
+                    if last.start_ms == ms {
+                        if last.translation.is_none() && clean_text != last.text {
+                            last.translation = Some(clean_text.clone());
+                            has_bilingual = true;
+                        }
+                        continue;
+                    }
+                    if ms < last.start_ms {
+                        is_sorted = false;
+                    }
+                }
+                lines.push(LyricLine {
+                    start_ms: ms,
+                    end_ms: None,
+                    text: clean_text.clone(),
+                    translation: None,
+                    words: shifted_words,
+                });
             }
         }
     }
 
-    clear_markers.sort_unstable();
-    let mut lines: Vec<LyricLine> = map.into_values().collect();
+    if !is_sorted {
+        // Stable sort preserves first-seen order for identical timestamps so bilingual merge matches BTreeMap.
+        lines.sort_by_key(|l| l.start_ms);
+        let mut merged: Vec<LyricLine> = Vec::with_capacity(lines.len());
+        for line in lines {
+            if let Some(last) = merged.last_mut()
+                && last.start_ms == line.start_ms
+            {
+                if last.translation.is_none() && line.text != last.text {
+                    last.translation = Some(line.text);
+                    has_bilingual = true;
+                }
+                continue;
+            }
+            merged.push(line);
+        }
+        lines = merged;
+    }
+
+    if !clear_markers.is_empty() {
+        clear_markers.sort_unstable();
+    }
     for i in 0..lines.len() {
         let start = lines[i].start_ms;
         let next_start = lines.get(i + 1).map(|n| n.start_ms);
-        let clear_after = clear_markers
-            .iter()
-            .copied()
-            .find(|&m| m > start && next_start.is_none_or(|ns| m < ns));
+        let clear_after = if clear_markers.is_empty() {
+            None
+        } else {
+            let pos = clear_markers.partition_point(|&m| m <= start);
+            clear_markers
+                .get(pos)
+                .copied()
+                .filter(|&m| next_start.is_none_or(|ns| m < ns))
+        };
         if lines[i].end_ms.is_none() {
             lines[i].end_ms = clear_after.or(next_start);
         }
@@ -358,18 +412,23 @@ fn parse_elrc_words(body: &str, line_start_ms: u64, offset_ms: i64) -> (String, 
         return (body.to_string(), Vec::new());
     }
 
-    let plain: String = marks.iter().map(|(_, w)| w.as_str()).collect();
+    let total_plain_len: usize = marks.iter().map(|(_, w)| w.len()).sum();
+    let mut plain = String::with_capacity(total_plain_len);
+    for (_, w) in &marks {
+        plain.push_str(w);
+    }
     let mut spans = Vec::with_capacity(marks.len());
-    for i in 0..marks.len() {
-        let next_ts = marks
-            .get(i + 1)
+    let mut iter = marks.into_iter().peekable();
+    while let Some((start_ms, text)) = iter.next() {
+        let next_ts = iter
+            .peek()
             .map(|(t, _)| *t)
             .or(trailing_end_ts)
-            .unwrap_or_else(|| marks[i].0.saturating_add(350));
+            .unwrap_or_else(|| start_ms.saturating_add(350));
         spans.push(LyricWordSpan {
-            start_ms: marks[i].0,
-            duration_ms: next_ts.saturating_sub(marks[i].0).max(40),
-            text: marks[i].1.clone(),
+            start_ms,
+            duration_ms: next_ts.saturating_sub(start_ms).max(40),
+            text,
         });
     }
     (plain, spans)

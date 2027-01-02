@@ -38,20 +38,51 @@ enum UndoRecord {
     FullSnapshot(Vec<PlaylistItem>),
 }
 
+struct LastPlaylistSig {
+    len: usize,
+    hash: u64,
+    total_changes: u64,
+    data_version: i64,
+}
+
 pub struct PlaylistRepo {
     db: LibraryDb,
     undo_snapshot: Mutex<Option<UndoRecord>>,
+    last_write_sig: Mutex<Option<LastPlaylistSig>>,
+}
+
+fn hash_playlist_slice(items: &[&PlaylistItem]) -> u64 {
+    let mut h = crate::util::Fnv1a64::default();
+    h.update(&(items.len() as u64).to_le_bytes());
+    for item in items {
+        h.update(item.path.as_bytes());
+        h.update(&[0xff]);
+        h.update(item.title.as_bytes());
+        h.update(&[0xff]);
+        h.update(item.folder_group.as_bytes());
+        h.update(&[0xff]);
+        h.update(item.media_kind.as_db_str().as_bytes());
+        h.update(item.origin.as_db_str().as_bytes());
+        h.update(&item.duration_sec.to_bits().to_le_bytes());
+        h.update(item.format_tags.as_bytes());
+        h.update(&[0xff]);
+        h.update(item.artist.as_bytes());
+        h.update(&[0xff]);
+        h.update(item.album.as_bytes());
+        h.update(&item.added_unix.to_le_bytes());
+    }
+    h.finish()
 }
 
 fn map_playlist_row(row: &Row<'_>, col_offset: usize) -> rusqlite::Result<PlaylistItem> {
-    let kind_s: String = row.get(col_offset + 3)?;
-    let orig_s: String = row.get(col_offset + 4)?;
+    let kind_s = row.get_ref(col_offset + 3)?.as_str()?;
+    let orig_s = row.get_ref(col_offset + 4)?.as_str()?;
     Ok(PlaylistItem {
         path: row.get(col_offset)?,
         title: row.get(col_offset + 1)?,
         folder_group: row.get(col_offset + 2)?,
-        media_kind: MediaKind::from_db_str(&kind_s, MediaKind::Video),
-        origin: MediaOrigin::from_db_str(&orig_s),
+        media_kind: MediaKind::from_db_str(kind_s, MediaKind::Video),
+        origin: MediaOrigin::from_db_str(orig_s),
         duration_sec: row.get(col_offset + 5)?,
         format_tags: row.get(col_offset + 6)?,
         artist: row.get(col_offset + 7)?,
@@ -71,6 +102,7 @@ impl PlaylistRepo {
         Self {
             db,
             undo_snapshot: Mutex::new(None),
+            last_write_sig: Mutex::new(None),
         }
     }
 
@@ -101,8 +133,126 @@ impl PlaylistRepo {
             .filter(|item| seen.insert(item.path.as_str()))
             .take(PLAYLIST_SOFT_LIMIT)
             .collect();
-        self.db.with_conn(|conn| {
+        let digest = hash_playlist_slice(&deduped);
+
+        let new_sig = self.db.with_conn(|conn| {
+            let cur_total_changes = conn.total_changes();
+            let cur_data_version: i64 =
+                conn.query_row("PRAGMA data_version;", [], |r| r.get(0))?;
+            if let Some(prev) = self.last_write_sig.lock().as_ref()
+                && prev.len == deduped.len()
+                && prev.hash == digest
+                && prev.total_changes == cur_total_changes
+                && prev.data_version == cur_data_version
+            {
+                return Ok(None);
+            }
+
+            let existing = Self::list_all_with_order(conn)?;
+
+            // Fast path 1: exact no-op when playlist contents & order are identical.
+            if existing.len() == deduped.len()
+                && existing
+                    .iter()
+                    .enumerate()
+                    .all(|(idx, (ord, old))| *ord == idx as i64 && old == deduped[idx])
+            {
+                return Ok(Some(LastPlaylistSig {
+                    len: deduped.len(),
+                    hash: digest,
+                    total_changes: conn.total_changes(),
+                    data_version: cur_data_version,
+                }));
+            }
+
             let tx = conn.transaction()?;
+
+            // Fast path 2: incremental diff when existing playlist is non-empty.
+            if !existing.is_empty() && !deduped.is_empty() {
+                let mut old_by_path: std::collections::HashMap<&str, (i64, &PlaylistItem)> =
+                    std::collections::HashMap::with_capacity(existing.len());
+                for (ord, item) in &existing {
+                    old_by_path.insert(item.path.as_str(), (*ord, item));
+                }
+
+                let mut fts_upserts: Vec<&PlaylistItem> = Vec::new();
+                let mut row_upserts: Vec<(i64, &PlaylistItem)> = Vec::new();
+                for (idx, item) in deduped.iter().enumerate() {
+                    let target_ord = idx as i64;
+                    match old_by_path.remove(item.path.as_str()) {
+                        Some((old_ord, old_item)) => {
+                            if old_ord != target_ord || old_item != *item {
+                                row_upserts.push((target_ord, item));
+                            }
+                            if old_item.title != item.title
+                                || old_item.artist != item.artist
+                                || old_item.album != item.album
+                                || old_item.format_tags != item.format_tags
+                                || old_item.origin != item.origin
+                            {
+                                fts_upserts.push(item);
+                            }
+                        }
+                        None => {
+                            row_upserts.push((target_ord, item));
+                            fts_upserts.push(item);
+                        }
+                    }
+                }
+                let removed_paths: Vec<&str> = old_by_path.keys().copied().collect();
+                let fts_changes = fts_upserts.len() + removed_paths.len();
+
+                // Apply surgical row & FTS diff when FTS churn is small (e.g. sort/reorder/append/edit).
+                if fts_changes * 4 <= deduped.len().max(16) {
+                    if !removed_paths.is_empty() {
+                        let mut del = tx.prepare_cached("DELETE FROM playlist_items WHERE path = ?1")?;
+                        for p in &removed_paths {
+                            del.execute(params![p])?;
+                        }
+                    }
+                    if !row_upserts.is_empty() {
+                        let mut ins = tx.prepare_cached(INSERT_SQL)?;
+                        for (ord, item) in row_upserts {
+                            ins.execute(params![
+                                ord,
+                                item.path,
+                                item.title,
+                                item.folder_group,
+                                item.media_kind.as_db_str(),
+                                item.origin.as_db_str(),
+                                item.duration_sec,
+                                item.format_tags,
+                                item.artist,
+                                item.album,
+                                item.added_unix,
+                            ])?;
+                        }
+                    }
+                    for p in &removed_paths {
+                        search_fts::delete_fts_if_orphan_tx(&tx, p)?;
+                    }
+                    for item in fts_upserts {
+                        search_fts::upsert_fts_tx(
+                            &tx,
+                            &item.path,
+                            &item.title,
+                            &item.artist,
+                            &item.album,
+                            &item.format_tags,
+                            item.origin,
+                        )?;
+                    }
+                    tx.commit()?;
+                    let dv: i64 = conn.query_row("PRAGMA data_version;", [], |r| r.get(0))?;
+                    return Ok(Some(LastPlaylistSig {
+                        len: deduped.len(),
+                        hash: digest,
+                        total_changes: conn.total_changes(),
+                        data_version: dv,
+                    }));
+                }
+            }
+
             tx.execute("DELETE FROM playlist_items", [])?;
             {
                 let mut ins = tx.prepare_cached(INSERT_SQL)?;
@@ -124,8 +274,18 @@ impl PlaylistRepo {
             }
             search_fts::rebuild_fts_tx(&tx)?;
             tx.commit()?;
-            Ok(())
-        })
+            let dv: i64 = conn.query_row("PRAGMA data_version;", [], |r| r.get(0))?;
+            Ok(Some(LastPlaylistSig {
+                len: deduped.len(),
+                hash: digest,
+                total_changes: conn.total_changes(),
+                data_version: dv,
+            }))
+        })?;
+        if let Some(sig) = new_sig {
+            *self.last_write_sig.lock() = Some(sig);
+        }
+        Ok(())
     }
 
     /// O(log N) single-path removal storing only the removed row delta for instant Undo.

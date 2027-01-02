@@ -542,9 +542,8 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
         let doc = state.lyrics.as_ref().expect("checked is_some above");
         if doc.is_timed {
             doc.lines
-                .iter()
-                .rposition(|l| l.start_ms <= pos_ms)
-                .unwrap_or(0)
+                .partition_point(|l| l.start_ms <= pos_ms)
+                .saturating_sub(1)
         } else {
             0
         }
@@ -598,10 +597,63 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
         }
     }
 
+    // Shrink row width by `32px` (16px padding + 8px scrollbar clearance) so lines never clip scrollbar.
+    let row_w = (rect.width() - 32.0).max(120.0);
+    let line_count = state.lyrics.as_ref().map_or(0, |d| d.lines.len());
+    let cache_valid = state.ui.lyrics_layout_cache.as_ref().is_some_and(|c| {
+        c.track_gen == track_gen
+            && c.line_count == line_count
+            && c.width_bits == row_w.to_bits()
+            && c.main_px_bits == main_px.to_bits()
+            && c.show_bilingual == show_bilingual
+    });
+    if !cache_valid && let Some(doc) = state.lyrics.as_ref() {
+        let est_chars_per_line = ((row_w - 24.0) / (main_px * 0.62)).max(10.0);
+        let est_trans_chars = ((row_w - 24.0) / (trans_px * 0.62)).max(12.0);
+        let mut row_heights = Vec::with_capacity(doc.lines.len());
+        let mut prefix_y = Vec::with_capacity(doc.lines.len() + 1);
+        let mut y = 0.0f32;
+        for line in &doc.lines {
+            prefix_y.push(y);
+            let main_lines = (line.text.chars().count().max(1) as f32 / est_chars_per_line)
+                .ceil()
+                .max(1.0);
+            let mut h = 14.0 + main_lines * (main_px * 1.32);
+            if show_bilingual && let Some(trans) = &line.translation {
+                let trans_lines = (trans.chars().count().max(1) as f32 / est_trans_chars)
+                    .ceil()
+                    .max(1.0);
+                h += 3.0 + trans_lines * (trans_px * 1.32);
+            }
+            let stride = h + 4.0;
+            row_heights.push(stride);
+            y += stride;
+        }
+        prefix_y.push(y);
+        state.ui.lyrics_layout_cache = Some(crate::state::LyricsLayoutCache {
+            track_gen,
+            line_count: doc.lines.len(),
+            width_bits: row_w.to_bits(),
+            main_px_bits: main_px.to_bits(),
+            show_bilingual,
+            row_heights,
+            prefix_y,
+            total_height: y,
+        });
+    }
+
     let mut seek_target: Option<f64> = None;
     let mut new_hovered_idx: Option<usize> = None;
     let mut active_row_center_in_content: Option<f32> = None;
+    let mut measured_updates: Vec<(usize, f32)> = Vec::new();
     if let Some(doc) = state.lyrics.as_ref() {
+        let top_pad = rect.height() * 0.22;
+        let bot_pad = rect.height() * 0.28;
+        let cache = state
+            .ui
+            .lyrics_layout_cache
+            .as_ref()
+            .expect("lyrics layout cache populated");
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             let mut sa = ScrollArea::vertical()
                 .id_salt(("candy_lrc_scroller", cur_idx, track_gen))
@@ -609,13 +661,26 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
             if let Some(y) = applied_scroll_y {
                 sa = sa.vertical_scroll_offset(y);
             }
-            let out = sa.show(ui, |ui| {
+            let out = sa.show_viewport(ui, |ui, viewport| {
                 let content_top = ui.cursor().top();
-                ui.add_space(rect.height() * 0.22);
-                // Shrink row width by `32px` (16px padding + 8px scrollbar clearance) so lines never clip scrollbar.
-                let row_w = (rect.width() - 32.0).max(120.0);
                 let edge_zone = 36.0f32;
-                for (idx, line) in doc.lines.iter().enumerate() {
+                let vis_top = (viewport.top() - top_pad - 80.0).max(0.0);
+                let vis_bot = (viewport.bottom() - top_pad + 80.0).max(0.0);
+                let first_vis = cache
+                    .prefix_y
+                    .partition_point(|&y| y < vis_top)
+                    .saturating_sub(1)
+                    .min(doc.lines.len());
+                let last_vis = cache
+                    .prefix_y
+                    .partition_point(|&y| y <= vis_bot)
+                    .min(doc.lines.len());
+
+                let lead_space = top_pad + cache.prefix_y.get(first_vis).copied().unwrap_or(0.0);
+                ui.add_space(lead_space);
+
+                for idx in first_vis..last_vis {
+                    let line = &doc.lines[idx];
                     let is_active = doc.is_timed && idx == active_idx;
                     let is_hovered_line = doc.is_timed && prev_hovered_idx == Some(idx);
                     let dist = idx.abs_diff(active_idx);
@@ -673,6 +738,10 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
                         })
                         .response
                         .interact(Sense::click());
+                    let actual_stride = resp_outer.rect.height() + 4.0;
+                    if (actual_stride - cache.row_heights[idx]).abs() > 1.5 {
+                        measured_updates.push((idx, actual_stride));
+                    }
                     // Borderless hover feedback painted strictly behind the lyrics text.
                     if resp_outer.hovered() && doc.is_timed {
                         new_hovered_idx = Some(idx);
@@ -693,14 +762,26 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
                     if resp_outer.clicked() && doc.is_timed {
                         ui.ctx()
                             .data_mut(|d| d.insert_temp(manual_pause_id, None::<Instant>));
-                        state.ui.last_lyric_active_idx = None;
                         seek_target =
                             Some((line.start_ms as f64 / 1000.0 + lyrics_offset_sec).max(0.0));
                     }
                     ui.add_space(4.0);
                 }
-                ui.add_space(rect.height() * 0.28);
+                let trail_y = cache
+                    .prefix_y
+                    .get(last_vis)
+                    .copied()
+                    .unwrap_or(cache.total_height);
+                ui.add_space((cache.total_height - trail_y).max(0.0) + bot_pad);
             });
+            if active_row_center_in_content.is_none()
+                && doc.is_timed
+                && active_idx < cache.row_heights.len()
+            {
+                active_row_center_in_content = Some(
+                    top_pad + cache.prefix_y[active_idx] + cache.row_heights[active_idx] * 0.5,
+                );
+            }
             let actual_y = out.state.clamped_offset().y;
             let max_scroll = (out.content_size.y - rect.height()).max(0.0);
             if doc.is_timed
@@ -716,7 +797,8 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
                 if (desired_y - actual_y).abs() > 0.5 {
                     ui.ctx().request_repaint();
                 } else {
-                    state.ui.last_lyric_active_idx = Some(active_idx);
+                    // Applied immediately after releasing `cache` borrow below.
+                    active_row_center_in_content = Some(f32::NEG_INFINITY);
                 }
             } else {
                 ui.ctx().data_mut(|d| {
@@ -726,6 +808,27 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
             }
         });
     }
+    if active_row_center_in_content == Some(f32::NEG_INFINITY) {
+        state.ui.last_lyric_active_idx = Some(active_idx);
+    }
+    if !measured_updates.is_empty()
+        && let Some(cache) = state.ui.lyrics_layout_cache.as_mut()
+    {
+        for (idx, h) in measured_updates {
+            if idx < cache.row_heights.len() {
+                cache.row_heights[idx] = h;
+            }
+        }
+        let mut y = 0.0f32;
+        for (i, &h) in cache.row_heights.iter().enumerate() {
+            cache.prefix_y[i] = y;
+            y += h;
+        }
+        if let Some(last) = cache.prefix_y.last_mut() {
+            *last = y;
+        }
+        cache.total_height = y;
+    }
     ui.ctx()
         .data_mut(|d| d.insert_temp(hover_line_id, new_hovered_idx));
     if new_hovered_idx != prev_hovered_idx {
@@ -733,6 +836,7 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
     }
 
     if let Some(sec) = seek_target {
+        state.ui.last_lyric_active_idx = None;
         state.seek_to(sec);
     }
 }

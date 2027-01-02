@@ -211,11 +211,20 @@ pub fn spawn_db_writer(
     std::sync::mpsc::Sender<DbWriteCmd>,
     Option<std::thread::JoinHandle<()>>,
 ) {
+    let db = candy_core::storage::db::LibraryDb::open(&db_path).ok();
+    spawn_db_writer_with_db(db)
+}
+
+pub fn spawn_db_writer_with_db(
+    db: Option<candy_core::storage::db::LibraryDb>,
+) -> (
+    std::sync::mpsc::Sender<DbWriteCmd>,
+    Option<std::thread::JoinHandle<()>>,
+) {
     let (tx, rx) = std::sync::mpsc::channel::<DbWriteCmd>();
     let handle = std::thread::Builder::new()
         .name("candy-db-writer".into())
         .spawn(move || {
-            let db = candy_core::storage::db::LibraryDb::open(&db_path).ok();
             let history_repo = db.as_ref().cloned().map(HistoryRepo::new);
             let playlist_repo = db
                 .as_ref()
@@ -539,6 +548,55 @@ pub struct OverlayUiState {
     pub scrub_thumb_inflight: std::collections::HashSet<(PathBuf, u64)>,
     pub scrub_thumb_failed: std::collections::HashSet<(PathBuf, u64)>,
     pub current_play_count: u32,
+    pub(crate) playlist_cache_rev: std::sync::atomic::AtomicU64,
+    pub(crate) history_cache_rev: u64,
+    pub(crate) drawer_filter_cache: Option<DrawerFilterCache>,
+    pub(crate) quick_search_cache: Option<QuickSearchCache>,
+    pub(crate) lyrics_layout_cache: Option<LyricsLayoutCache>,
+}
+
+pub(crate) struct DrawerFilterCache {
+    pub playlist_gen: u64,
+    pub playlist_rev: u64,
+    pub playlist_len: usize,
+    pub history_rev: u64,
+    pub history_len: usize,
+    pub media_filter: usize,
+    pub watch_filter: usize,
+    pub query: String,
+    pub indices: Vec<usize>,
+    pub all_audio: bool,
+}
+
+pub(crate) struct QuickSearchCachedHit {
+    pub title: String,
+    pub subtitle: String,
+    pub badge: String,
+    pub playlist_idx: Option<usize>,
+    pub history_raw: Option<String>,
+}
+
+pub(crate) struct QuickSearchCache {
+    pub playlist_gen: u64,
+    pub playlist_rev: u64,
+    pub playlist_len: usize,
+    pub history_rev: u64,
+    pub history_len: usize,
+    pub query: String,
+    pub queue_tag: String,
+    pub recent_tag: String,
+    pub hits: Vec<QuickSearchCachedHit>,
+}
+
+pub(crate) struct LyricsLayoutCache {
+    pub track_gen: u64,
+    pub line_count: usize,
+    pub width_bits: u32,
+    pub main_px_bits: u32,
+    pub show_bilingual: bool,
+    pub row_heights: Vec<f32>,
+    pub prefix_y: Vec<f32>,
+    pub total_height: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -656,6 +714,11 @@ impl Default for OverlayUiState {
             scrub_thumb_inflight: std::collections::HashSet::new(),
             scrub_thumb_failed: std::collections::HashSet::new(),
             current_play_count: 1,
+            playlist_cache_rev: std::sync::atomic::AtomicU64::new(0),
+            history_cache_rev: 0,
+            drawer_filter_cache: None,
+            quick_search_cache: None,
+            lyrics_layout_cache: None,
         }
     }
 }
@@ -751,16 +814,28 @@ impl PlayerState {
                 let _ = candy_core::storage::playlist_repo::PlaylistRepo::new(db).replace_all(&[]);
             }
             self.recent_history.clear();
+            self.ui.history_cache_rev = self.ui.history_cache_rev.wrapping_add(1);
             self.playlist.clear();
             self.current_index = None;
         }
     }
 
     pub fn persist_playlist_async(&self) {
+        self.ui
+            .playlist_cache_rev
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.db_tx.is_none() {
+            return;
+        }
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
+        let dur_map: std::collections::HashMap<&str, f64> = self
+            .recent_history
+            .iter()
+            .map(|h| (h.path.as_str(), h.duration_sec))
+            .collect();
         let items: Vec<candy_core::storage::playlist_repo::PlaylistItem> = self
             .playlist
             .iter()
@@ -771,12 +846,7 @@ impl PlayerState {
                     }
                     PlaylistSource::RemoteUri(u) => (u.clone(), MediaOrigin::Stream),
                 };
-                let dur = self
-                    .recent_history
-                    .iter()
-                    .find(|h| h.path == path)
-                    .map(|h| h.duration_sec)
-                    .unwrap_or(0.0);
+                let dur = dur_map.get(path.as_str()).copied().unwrap_or(0.0);
                 candy_core::storage::playlist_repo::PlaylistItem {
                     path,
                     title: e.title.clone(),
@@ -800,7 +870,98 @@ impl PlayerState {
 
     pub fn remove_history_entry(&mut self, path: &str) {
         self.recent_history.retain(|h| h.path != path);
+        self.ui.history_cache_rev = self.ui.history_cache_rev.wrapping_add(1);
         self.enqueue_db_write(DbWriteCmd::RemoveHistoryEntry(path.to_string()));
+    }
+
+    #[inline]
+    pub(crate) fn source_path_cow(source: &PlaylistSource) -> std::borrow::Cow<'_, str> {
+        match source {
+            PlaylistSource::LocalFile(p) => p.to_string_lossy(),
+            PlaylistSource::RemoteUri(u) => std::borrow::Cow::Borrowed(u.as_str()),
+        }
+    }
+
+    /// Cached drawer filter indices + `all_audio` flag (O(1) on warm frames, O(N+H) on filter/playlist change).
+    pub(crate) fn ensure_drawer_filter_cache(&mut self) {
+        let playlist_rev = self
+            .ui
+            .playlist_cache_rev
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let playlist_len = self.playlist.len();
+        let history_len = self.recent_history.len();
+        let media_filter = self.ui.playlist_media_filter;
+        let watch_filter = self.ui.playlist_watch_filter;
+
+        let cache_valid = self.ui.drawer_filter_cache.as_ref().is_some_and(|c| {
+            c.playlist_gen == self.playlist_gen
+                && c.playlist_rev == playlist_rev
+                && c.playlist_len == playlist_len
+                && c.history_rev == self.ui.history_cache_rev
+                && c.history_len == history_len
+                && c.media_filter == media_filter
+                && c.watch_filter == watch_filter
+                && c.query == self.playlist_filter
+        });
+        if cache_valid {
+            return;
+        }
+
+        let q = self.playlist_filter.trim().to_ascii_lowercase();
+        let watched_set: Option<std::collections::HashSet<&str>> = (watch_filter != 0).then(|| {
+            self.recent_history
+                .iter()
+                .filter(|h| h.progress_ratio >= 0.90)
+                .map(|h| h.path.as_str())
+                .collect()
+        });
+
+        let mut indices = Vec::with_capacity(if q.is_empty() && media_filter == 0 && watch_filter == 0 {
+            playlist_len
+        } else {
+            playlist_len.min(256)
+        });
+        let mut all_audio = true;
+        for (i, e) in self.playlist.iter().enumerate() {
+            match media_filter {
+                1 if e.is_audio => continue,
+                2 if !e.is_audio => continue,
+                _ => {}
+            }
+            if let Some(ref watched) = watched_set {
+                let key = Self::source_path_cow(&e.source);
+                let is_watched = watched.contains(key.as_ref());
+                if (watch_filter == 1 && is_watched) || (watch_filter == 2 && !is_watched) {
+                    continue;
+                }
+            }
+            if !q.is_empty()
+                && !candy_core::util::contains_case_insensitive(&e.title, &q)
+                && !candy_core::util::contains_case_insensitive(&e.subtitle, &q)
+            {
+                continue;
+            }
+            if !e.is_audio {
+                all_audio = false;
+            }
+            indices.push(i);
+        }
+        if media_filter == 2 {
+            all_audio = true;
+        }
+
+        self.ui.drawer_filter_cache = Some(DrawerFilterCache {
+            playlist_gen: self.playlist_gen,
+            playlist_rev,
+            playlist_len,
+            history_rev: self.ui.history_cache_rev,
+            history_len,
+            media_filter,
+            watch_filter,
+            query: self.playlist_filter.clone(),
+            indices,
+            all_audio,
+        });
     }
 
     /// Unified visible playlist indices honoring Mini Mode audio-only filter, media-type filter,
@@ -819,6 +980,15 @@ impl PlayerState {
             }
         }
         let q = self.playlist_filter.trim().to_ascii_lowercase();
+        let q_has_space = q.contains(' ');
+        let watched_set: Option<std::collections::HashSet<&str>> =
+            (self.ui.playlist_watch_filter != 0).then(|| {
+                self.recent_history
+                    .iter()
+                    .filter(|h| h.progress_ratio >= 0.90)
+                    .map(|h| h.path.as_str())
+                    .collect()
+            });
         self.playlist
             .iter()
             .enumerate()
@@ -829,29 +999,29 @@ impl PlayerState {
                 if self.ui.playlist_media_filter == 2 && !e.is_audio {
                     return false;
                 }
-                if self.ui.playlist_watch_filter != 0 {
-                    let path_str = match &e.source {
-                        PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
-                        PlaylistSource::RemoteUri(u) => u.clone(),
-                    };
-                    let ratio = self
-                        .recent_history
-                        .iter()
-                        .find(|h| h.path == path_str)
-                        .map(|h| h.progress_ratio)
-                        .unwrap_or(0.0);
-                    let watched = ratio >= 0.90;
-                    if self.ui.playlist_watch_filter == 1 && watched {
+                if let Some(ref watched) = watched_set {
+                    let key = Self::source_path_cow(&e.source);
+                    let is_watched = watched.contains(key.as_ref());
+                    if self.ui.playlist_watch_filter == 1 && is_watched {
                         return false;
                     }
-                    if self.ui.playlist_watch_filter == 2 && !watched {
+                    if self.ui.playlist_watch_filter == 2 && !is_watched {
                         return false;
                     }
                 }
                 if !q.is_empty() {
-                    let hay = format!("{} {} {}", e.title, e.subtitle, e.badge).to_ascii_lowercase();
-                    if !hay.contains(&q) {
-                        return false;
+                    let direct = candy_core::util::contains_case_insensitive(&e.title, &q)
+                        || candy_core::util::contains_case_insensitive(&e.subtitle, &q)
+                        || candy_core::util::contains_case_insensitive(&e.badge, &q);
+                    if !direct {
+                        if !q_has_space {
+                            return false;
+                        }
+                        let hay =
+                            format!("{} {} {}", e.title, e.subtitle, e.badge).to_ascii_lowercase();
+                        if !hay.contains(&q) {
+                            return false;
+                        }
                     }
                 }
                 true
@@ -2098,6 +2268,7 @@ impl PlayerState {
         if self.recent_history.len() > 200 {
             self.recent_history.truncate(200);
         }
+        self.ui.history_cache_rev = self.ui.history_cache_rev.wrapping_add(1);
     }
 
     fn enqueue_db_write(&self, cmd: DbWriteCmd) {
@@ -3275,58 +3446,66 @@ impl PlayerState {
     }
 
     pub fn is_playlist_entry_watched(&self, entry: &PlaylistEntry) -> bool {
-        let key = match &entry.source {
-            PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
-            PlaylistSource::RemoteUri(u) => u.clone(),
-        };
+        let key = Self::source_path_cow(&entry.source);
         self.recent_history
             .iter()
-            .find(|h| h.path == key)
+            .find(|h| h.path == key.as_ref())
             .is_some_and(|h| h.progress_ratio >= 0.90)
     }
 
     pub fn sort_playlist(&mut self, mode: usize) {
-        let orig_cur = self.current_index;
-        let mut tagged: Vec<(bool, PlaylistEntry)> = self
-            .playlist
-            .drain(..)
-            .enumerate()
-            .map(|(i, e)| (orig_cur == Some(i), e))
-            .collect();
-        match mode {
-            // 0 = Name Asc (natural sort), 1 = Name Desc, 2 = Duration Desc, 3 = Added order (keep)
-            0 => tagged.sort_by(|(_, a), (_, b)| natural_cmp_title(&a.title, &b.title)),
-            1 => tagged.sort_by(|(_, a), (_, b)| natural_cmp_title(&b.title, &a.title)),
-            2 => {
-                let dur_of = |e: &PlaylistEntry| -> f64 {
-                    let key = match &e.source {
-                        PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
-                        PlaylistSource::RemoteUri(u) => u.clone(),
-                    };
-                    self.recent_history
+        let n = self.playlist.len();
+        if n > 1 && matches!(mode, 0 | 1 | 2) {
+            let mut order: Vec<usize> = (0..n).collect();
+            match mode {
+                // 0 = Name Asc (natural sort), 1 = Name Desc, 2 = Duration Desc
+                0 => {
+                    let pl = &self.playlist;
+                    order.sort_by(|&a, &b| natural_cmp_title(&pl[a].title, &pl[b].title));
+                }
+                1 => {
+                    let pl = &self.playlist;
+                    order.sort_by(|&a, &b| natural_cmp_title(&pl[b].title, &pl[a].title));
+                }
+                2 => {
+                    let dur_map: std::collections::HashMap<&str, f64> = self
+                        .recent_history
                         .iter()
-                        .find(|h| h.path == key)
-                        .map(|h| h.duration_sec)
-                        .unwrap_or(0.0)
-                };
-                let mut keyed: Vec<(f64, bool, PlaylistEntry)> = tagged
-                    .into_iter()
-                    .map(|(is_cur, e)| (dur_of(&e), is_cur, e))
-                    .collect();
-                keyed.sort_by(|(da, _, a), (db, _, b)| {
-                    db.partial_cmp(da)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| natural_cmp_title(&a.title, &b.title))
-                });
-                tagged = keyed
-                    .into_iter()
-                    .map(|(_, is_cur, e)| (is_cur, e))
-                    .collect();
+                        .map(|h| (h.path.as_str(), h.duration_sec))
+                        .collect();
+                    let durs: Vec<f64> = self
+                        .playlist
+                        .iter()
+                        .map(|e| {
+                            let key = Self::source_path_cow(&e.source);
+                            dur_map.get(key.as_ref()).copied().unwrap_or(0.0)
+                        })
+                        .collect();
+                    let pl = &self.playlist;
+                    order.sort_by(|&a, &b| {
+                        durs[b]
+                            .partial_cmp(&durs[a])
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| natural_cmp_title(&pl[a].title, &pl[b].title))
+                    });
+                }
+                _ => {}
             }
-            _ => {}
+            let orig_cur = self.current_index;
+            let mut new_cur = None;
+            let mut slots: Vec<Option<PlaylistEntry>> =
+                self.playlist.drain(..).map(Some).collect();
+            self.playlist.reserve(n);
+            for (new_idx, old_idx) in order.into_iter().enumerate() {
+                if orig_cur == Some(old_idx) {
+                    new_cur = Some(new_idx);
+                }
+                if let Some(entry) = slots[old_idx].take() {
+                    self.playlist.push(entry);
+                }
+            }
+            self.current_index = new_cur;
         }
-        self.current_index = tagged.iter().position(|(is_cur, _)| *is_cur);
-        self.playlist = tagged.into_iter().map(|(_, e)| e).collect();
         self.ui.playlist_selected.clear();
         self.persist_playlist_async();
         let key = match mode {
@@ -3897,6 +4076,7 @@ impl PlayerState {
                             existing.album = self.track_album.clone();
                             existing.format_tags = self.track_spec_badge.clone();
                             let updated = existing.clone();
+                            self.ui.history_cache_rev = self.ui.history_cache_rev.wrapping_add(1);
                             self.enqueue_db_write(DbWriteCmd::UpsertHistory(updated));
                         }
                     }
@@ -4639,7 +4819,14 @@ pub fn load_persisted_playlist(db_path: &Path) -> Vec<PlaylistEntry> {
     let Ok(db) = candy_core::storage::db::LibraryDb::open(db_path) else {
         return Vec::new();
     };
-    let Ok(items) = candy_core::storage::playlist_repo::PlaylistRepo::new(db).list_all() else {
+    load_persisted_playlist_from_db(&db)
+}
+
+pub fn load_persisted_playlist_from_db(
+    db: &candy_core::storage::db::LibraryDb,
+) -> Vec<PlaylistEntry> {
+    let Ok(items) = candy_core::storage::playlist_repo::PlaylistRepo::new(db.clone()).list_all()
+    else {
         return Vec::new();
     };
     items
@@ -4827,40 +5014,9 @@ fn extract_ffmpeg_frame_non_black(
     None
 }
 
+#[inline]
 pub fn natural_cmp_title(a: &str, b: &str) -> std::cmp::Ordering {
-    let mut ia = a.chars().peekable();
-    let mut ib = b.chars().peekable();
-    loop {
-        match (ia.peek().copied(), ib.peek().copied()) {
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
-            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
-                let mut na = 0u64;
-                while let Some(d) = ia.peek().and_then(|c| c.to_digit(10)) {
-                    na = na.saturating_mul(10).saturating_add(u64::from(d));
-                    ia.next();
-                }
-                let mut nb = 0u64;
-                while let Some(d) = ib.peek().and_then(|c| c.to_digit(10)) {
-                    nb = nb.saturating_mul(10).saturating_add(u64::from(d));
-                    ib.next();
-                }
-                let ord = na.cmp(&nb);
-                if ord != std::cmp::Ordering::Equal {
-                    return ord;
-                }
-            }
-            (Some(ca), Some(cb)) => {
-                ia.next();
-                ib.next();
-                let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
-                if ord != std::cmp::Ordering::Equal {
-                    return ord;
-                }
-            }
-        }
-    }
+    candy_core::playlist::sort::natural_cmp(a, b)
 }
 
 pub fn parse_time_input(raw: &str) -> Option<f64> {

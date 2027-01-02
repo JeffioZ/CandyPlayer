@@ -201,19 +201,18 @@ pub fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_ascii() {
         let nb = needle_lower.as_bytes();
         let hb = haystack.as_bytes();
-        if nb.len() > hb.len() {
+        let nlen = nb.len();
+        if nlen > hb.len() {
             return false;
         }
         let first = nb[0];
-        let limit = hb.len() - nb.len();
+        let first_alt = first.to_ascii_uppercase();
+        let limit = hb.len() - nlen;
+        let tail = &nb[1..];
         let mut i = 0;
         while i <= limit {
-            if hb[i].to_ascii_lowercase() == first
-                && hb[i + 1..i + nb.len()]
-                    .iter()
-                    .zip(&nb[1..])
-                    .all(|(h, n)| h.to_ascii_lowercase() == *n)
-            {
+            let b = hb[i];
+            if (b == first || b == first_alt) && hb[i + 1..i + nlen].eq_ignore_ascii_case(tail) {
                 return true;
             }
             i += 1;
