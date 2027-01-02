@@ -576,14 +576,7 @@ fn render_tab_general(
                     _ => PinMode::Always,
                 };
                 state.pin_mode = state.settings.general.pin_mode;
-                let on_top = matches!(state.pin_mode, PinMode::Always)
-                    || (matches!(state.pin_mode, PinMode::WhilePlaying) && state.is_playing());
-                state.last_applied_on_top = on_top;
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if on_top {
-                    egui::WindowLevel::AlwaysOnTop
-                } else {
-                    egui::WindowLevel::Normal
-                }));
+                state.sync_window_always_on_top(ctx, false);
                 state.save_settings();
             }
         });
@@ -2099,9 +2092,7 @@ fn render_tab_advanced(
                     state.stealth_armed = false;
                     state.stealth_hidden = false;
                     state.apply_engine_smart_policy();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                        egui::WindowLevel::Normal,
-                    ));
+                    state.sync_window_always_on_top(ctx, true);
                     candy_platform::video_host::set_global_edge_snap(
                         state.settings.general.edge_snap,
                     );

@@ -327,6 +327,7 @@ pub struct PlayerState {
     // Platform services, logging, multi-monitor HDR/EDR context & overlay states
     pub platform: Arc<dyn candy_platform::PlatformServices>,
     pub logger: Option<candy_core::logging::LogController>,
+    pub native_window_raw: Option<isize>,
     pub window_center_px: Option<(i32, i32)>,
     pub edr_headroom: f32,
     pub keymaps: candy_core::config::keymaps::KeymapTable,
@@ -1012,6 +1013,37 @@ impl PlayerState {
         self.show_toast(format!("快捷键方案已切换为 {preset:?}"));
     }
 
+    /// Whether the OS window should currently be pinned above normal desktop windows.
+    /// Always yields (`false`) while a native OS file/folder dialog is open so system pickers
+    /// are never hidden behind a pinned player or always-on-top Mini Bar.
+    pub fn desired_window_always_on_top(&self) -> bool {
+        compute_window_always_on_top(
+            self.ui.dialog_open,
+            self.mini_mode,
+            self.pin_mode,
+            self.is_playing(),
+        )
+    }
+
+    /// Synchronize window topmost state across BOTH the native OS handle (instant Win32
+    /// `ui_hwnd`+`video_hwnd` / macOS `NSWindow` update with zero frame-delay race) AND
+    /// `egui` `ViewportCommand::WindowLevel` (keeps `winit` and Linux/Wayland in sync).
+    pub fn sync_window_always_on_top(&mut self, ctx: &egui::Context, force: bool) {
+        let want = self.desired_window_always_on_top();
+        if !force && want == self.last_applied_on_top {
+            return;
+        }
+        self.last_applied_on_top = want;
+        if let Some(raw) = self.native_window_raw {
+            candy_platform::video_host::set_topmost_raw(raw, want);
+        }
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if want {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
+    }
+
     fn spawn_bg_dialog<F>(&mut self, name: &'static str, job: F)
     where
         F: FnOnce() -> Option<BgTaskResult> + Send + 'static,
@@ -1022,6 +1054,10 @@ impl PlayerState {
         self.ui.dialog_open = true;
         let tx = self.bg_tx.clone();
         let ctx = self.egui_ctx.clone();
+        // Synchronously drop HWND_TOPMOST / NSFloatingWindowLevel BEFORE opening the OS dialog
+        // so Windows Explorer / macOS NSOpenPanel is never obscured behind our pinned window!
+        self.sync_window_always_on_top(&ctx, false);
+
         #[cfg(target_os = "macos")]
         {
             let _ = name;
@@ -1032,16 +1068,36 @@ impl PlayerState {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            struct DialogDoneGuard {
+                sent: bool,
+                tx: std::sync::mpsc::Sender<BgTaskResult>,
+                ctx: egui::Context,
+            }
+            impl Drop for DialogDoneGuard {
+                fn drop(&mut self) {
+                    if !self.sent {
+                        let _ = self.tx.send(BgTaskResult::DialogCancelled);
+                        self.ctx.request_repaint();
+                    }
+                }
+            }
             if std::thread::Builder::new()
                 .name(name.into())
                 .spawn(move || {
+                    let mut guard = DialogDoneGuard {
+                        sent: false,
+                        tx: tx.clone(),
+                        ctx: ctx.clone(),
+                    };
                     let res = job().unwrap_or(BgTaskResult::DialogCancelled);
                     let _ = tx.send(res);
+                    guard.sent = true;
                     ctx.request_repaint();
                 })
                 .is_err()
             {
                 self.ui.dialog_open = false;
+                self.sync_window_always_on_top(&self.egui_ctx.clone(), false);
                 self.show_toast_kind("无法启动后台文件对话框线程", ToastKind::Warning, None);
             }
         }
@@ -2809,14 +2865,7 @@ impl PlayerState {
         self.settings.general.pin_mode = self.pin_mode;
         self.save_settings();
         let on_top = self.pin_mode != PinMode::Off;
-        if !self.mini_mode {
-            self.last_applied_on_top = on_top;
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if on_top {
-                egui::WindowLevel::AlwaysOnTop
-            } else {
-                egui::WindowLevel::Normal
-            }));
-        }
+        self.sync_window_always_on_top(ctx, false);
         self.show_toast(if on_top { "窗口已置顶" } else { "已取消窗口置顶" });
     }
 
@@ -2860,19 +2909,9 @@ impl PlayerState {
             self.apply_engine_smart_policy();
             // Position, size, and maximize restoration are applied atomically in `shell.rs`
             // using live monitor work-area clamping (zero stale-size Frame N flash).
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            self.sync_window_always_on_top(ctx, false);
         } else {
-            let want_on_top = match self.pin_mode {
-                PinMode::Off => false,
-                PinMode::Always => true,
-                PinMode::WhilePlaying => self.is_playing(),
-            };
-            self.last_applied_on_top = want_on_top;
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if want_on_top {
-                egui::WindowLevel::AlwaysOnTop
-            } else {
-                egui::WindowLevel::Normal
-            }));
+            self.sync_window_always_on_top(ctx, false);
             if self.backdrop_dirty_while_mini
                 && self.is_audio_stage()
                 && let (Some(pal), Some(rgba)) = (self.current_palette, self.backdrop_rgba.as_ref())
@@ -2910,16 +2949,14 @@ impl PlayerState {
 
     pub fn open_files_dialog(&mut self, _ctx: &egui::Context) {
         self.spawn_bg_dialog("candy-dlg-open-files", || {
+            let exts: Vec<&'static str> = candy_core::associations::FORMAT_CATALOG
+                .iter()
+                .filter(|e| matches!(e.role, ExtensionMediaRole::Video | ExtensionMediaRole::Audio))
+                .map(|e| e.ext)
+                .collect();
             rfd::FileDialog::new()
                 .set_title("选择视频或音频文件 — CandyPlayer")
-                .add_filter(
-                    "媒体文件",
-                    &[
-                        "mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m2ts", "wmv", "rmvb",
-                        "iso", "flac", "mp3", "wav", "m4a", "aac", "ogg", "opus", "ape", "alac",
-                        "wv", "dsf",
-                    ],
-                )
+                .add_filter("媒体文件", &exts)
                 .pick_files()
                 .map(BgTaskResult::OpenFiles)
         });
@@ -3517,22 +3554,9 @@ impl PlayerState {
             }
         }
 
-        // Sync `PinMode::WhilePlaying` (and `Always`/`Off`) window level only on state transitions.
-        if !self.mini_mode {
-            let want_on_top = match self.pin_mode {
-                PinMode::Off => false,
-                PinMode::Always => true,
-                PinMode::WhilePlaying => self.is_playing(),
-            };
-            if want_on_top != self.last_applied_on_top {
-                self.last_applied_on_top = want_on_top;
-                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if want_on_top {
-                    egui::WindowLevel::AlwaysOnTop
-                } else {
-                    egui::WindowLevel::Normal
-                }));
-            }
-        }
+        // Sync always-on-top state (PinMode::Always / WhilePlaying / Mini Mode) while yielding
+        // whenever a native OS file/folder dialog is open (`dialog_open == true`).
+        self.sync_window_always_on_top(ctx, false);
 
         if let Some(started) = self.backdrop_fade_started {
             let fade_secs = motion::backdrop_fade_secs();
@@ -4110,9 +4134,48 @@ pub fn is_hwdec_effectively_active(hwdec: &str) -> bool {
         && !s.eq_ignore_ascii_case("auto-copy")
 }
 
+/// Pure policy for whether the player window should currently be `AlwaysOnTop`.
+/// Always returns `false` while an OS file/folder dialog is open so native dialogs are
+/// never obscured behind a pinned player or Mini Bar.
+#[inline]
+pub fn compute_window_always_on_top(
+    dialog_open: bool,
+    mini_mode: bool,
+    pin_mode: PinMode,
+    is_playing: bool,
+) -> bool {
+    if dialog_open {
+        return false;
+    }
+    if mini_mode {
+        return true;
+    }
+    match pin_mode {
+        PinMode::Off => false,
+        PinMode::Always => true,
+        PinMode::WhilePlaying => is_playing,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn always_on_top_yields_to_native_dialogs_and_restores_cleanly() {
+        // Pinned always -> yields when dialog opens, restores when dialog closes.
+        assert!(compute_window_always_on_top(false, false, PinMode::Always, false));
+        assert!(!compute_window_always_on_top(true, false, PinMode::Always, false));
+
+        // Pinned while playing -> yields when dialog opens even mid-playback.
+        assert!(compute_window_always_on_top(false, false, PinMode::WhilePlaying, true));
+        assert!(!compute_window_always_on_top(true, false, PinMode::WhilePlaying, true));
+        assert!(!compute_window_always_on_top(false, false, PinMode::WhilePlaying, false));
+
+        // Mini Mode is always-on-top normally, yet yields when an OS picker opens.
+        assert!(compute_window_always_on_top(false, true, PinMode::Off, false));
+        assert!(!compute_window_always_on_top(true, true, PinMode::Off, false));
+    }
 
     #[test]
     fn goto_time_parser_supports_sec_mmss_and_hhmmss() {

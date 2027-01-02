@@ -215,6 +215,7 @@ impl CandyApp {
             last_saved_pos_at: Instant::now(),
             platform,
             logger,
+            native_window_raw: None,
             window_center_px: None,
             edr_headroom: 1.0,
             keymaps,
@@ -252,6 +253,13 @@ impl CandyApp {
             last_applied_hdr_dimmed,
             last_applied_subpixel_binning,
             frame_snapshot,
+        }
+    }
+
+    pub fn set_native_window_raw(&mut self, ctx: &egui::Context, raw: Option<isize>) {
+        self.state.native_window_raw = raw;
+        if self.state.desired_window_always_on_top() {
+            self.state.sync_window_always_on_top(ctx, true);
         }
     }
 

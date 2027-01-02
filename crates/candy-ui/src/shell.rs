@@ -408,6 +408,12 @@ impl CandyShellRunner {
             initial_scale,
         );
         app.set_initial_window_state(geom.logical_w, geom.logical_h, geom.start_maximized);
+        #[cfg(target_family = "windows")]
+        app.set_native_window_raw(&egui_ctx, (hwnd_raw != 0).then_some(hwnd_raw));
+        #[cfg(target_os = "macos")]
+        app.set_native_window_raw(&egui_ctx, (ns_view_raw != 0).then_some(ns_view_raw));
+        #[cfg(not(any(target_family = "windows", target_os = "macos")))]
+        app.set_native_window_raw(&egui_ctx, None);
 
         #[cfg(target_os = "macos")]
         {
@@ -1179,6 +1185,13 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
                             host.toggle_maximize();
                         }
                     }
+                }
+                #[cfg(target_family = "windows")]
+                ViewportCommand::WindowLevel(level) if rt.hdr_host.is_some() => {
+                    if let Some(host) = &rt.hdr_host {
+                        host.set_always_on_top(*level == egui::WindowLevel::AlwaysOnTop);
+                    }
+                    forward_cmds.push(cmd.clone());
                 }
                 #[cfg(target_family = "windows")]
                 ViewportCommand::StartDrag if rt.hdr_host.is_some() => {
