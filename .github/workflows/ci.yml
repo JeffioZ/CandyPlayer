@@ -96,25 +96,28 @@ jobs:
           New-Item -ItemType Directory -Force -Path $ownDir | Out-Null
           $libmpvTag = gh release list --repo "${{ github.repository }}" --limit 20 --json tagName --jq '[.[] | select(.tagName | startswith("libmpv-"))][0].tagName' 2>$null
           if ($LASTEXITCODE -eq 0 -and $libmpvTag -and $libmpvTag -ne "null") {
-            gh release download $libmpvTag --repo "${{ github.repository }}" --pattern "CandyPlayer-libmpv-windows-win7-x86-64.7z" -D $ownDir 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              $archive = Get-ChildItem -Path $ownDir -Filter "*.7z" | Select-Object -First 1
-              if ($archive) {
-                7z e -y -r "-o$ownDir" $archive.FullName "libmpv-2.dll"
-                $candidate = Join-Path $ownDir "libmpv-2.dll"
-                if (Test-Path $candidate) {
-                  $dllPath = $candidate
-                  $dllSource = "win7-release"
+            foreach ($pattern in @("CandyPlayer-libmpv-windows-x86_64.7z", "CandyPlayer-libmpv-windows-win7-x86-64.7z")) {
+              gh release download $libmpvTag --repo "${{ github.repository }}" --pattern $pattern -D $ownDir 2>$null
+              if ($LASTEXITCODE -eq 0) {
+                $archive = Get-ChildItem -Path $ownDir -Filter "*.7z" | Select-Object -First 1
+                if ($archive) {
+                  7z e -y -r "-o$ownDir" $archive.FullName "libmpv-2.dll"
+                  $candidate = Join-Path $ownDir "libmpv-2.dll"
+                  if (Test-Path $candidate) {
+                    $dllPath = $candidate
+                    $dllSource = "universal-release"
+                    break
+                  }
                 }
               }
             }
           }
 
-          # 2. Prefer latest successful build-libmpv.yml workflow artifact (Win7 universal first, then standard)
+          # 2. Prefer latest successful build-libmpv.yml workflow artifact (universal first, then UCRT fallback)
           if (-not $dllPath) {
             $runId = gh run list --repo "${{ github.repository }}" --workflow build-libmpv.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId' 2>$null
             if ($LASTEXITCODE -eq 0 -and $runId -and $runId -ne "null") {
-              foreach ($artName in @("libmpv-windows-win7-x86-64", "libmpv-windows-x86-64")) {
+              foreach ($artName in @("libmpv-windows-x86_64", "libmpv-windows-win7-x86-64", "libmpv-windows-ucrt-x86_64", "libmpv-windows-x86-64")) {
                 $artDir = Join-Path $mpvDir $artName
                 New-Item -ItemType Directory -Force -Path $artDir | Out-Null
                 gh run download $runId --repo "${{ github.repository }}" -n $artName -D $artDir 2>$null
@@ -122,7 +125,7 @@ jobs:
                   $candidate = Get-ChildItem -Path $artDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
                   if ($candidate) {
                     $dllPath = $candidate.FullName
-                    $dllSource = if ($artName -like "*win7*") { "win7-artifact" } else { "repo-ucrt-artifact" }
+                    $dllSource = if ($artName -eq "libmpv-windows-x86_64" -or $artName -eq "libmpv-windows-win7-x86-64") { "universal-artifact" } else { "repo-ucrt-artifact" }
                     break
                   }
                 }
@@ -149,9 +152,9 @@ jobs:
           python scripts/libmpv/smoke_test.py "$dllPath" --strict
           if ($LASTEXITCODE -ne 0) { throw "Windows libmpv smoke_test.py --strict failed" }
 
-          if ($dllSource -eq "win7-release" -or $dllSource -eq "win7-artifact") {
+          if ($dllSource -eq "universal-release" -or $dllSource -eq "universal-artifact") {
             python scripts/windows/verify_win7_pe.py "$dllPath"
-            if ($LASTEXITCODE -ne 0) { throw "Win7-targeted libmpv-2.dll ($dllSource) failed strict Win7 SP1 PE audit!" }
+            if ($LASTEXITCODE -ne 0) { throw "Universal libmpv-2.dll ($dllSource) failed strict Win7 SP1 PE audit!" }
           } else {
             Write-Warning "Using UCRT libmpv-2.dll ($dllSource); dispatch build-libmpv.yml with win7_compat=true for zero-KB Win7 SP1 msvcrt libmpv-2.dll."
             python scripts/windows/verify_win7_pe.py "$dllPath" --advisory

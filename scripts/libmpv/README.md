@@ -8,10 +8,10 @@
 
 ### 必保能力（与代码依赖逐项对齐）
 - **画质与双渲染后端**：`vo=gpu-next`、`libplacebo`、`shaderc`、`spirv-cross`、`lcms2`（ICC / 3D LUT）
-  - **Windows（单 DLL 双后端通用）**：同时启用 `d3d11` + `d3d-hwaccel`（`d3d11va`，供 Win10/11 真 10-bit HDR 直通）、`gl` + `gl-win32`（供 Win7 SP1 及兼容模式 `vo=libmpv` OpenGL Render API）与 `vulkan`。
+  - **Windows（单 DLL 双后端通用）**：默认产出 `CandyPlayer-libmpv-windows-x86_64.7z`，同时启用 `d3d11` + `d3d-hwaccel`（`d3d11va`，供 Win10/11 真 10-bit HDR 直通）与 `gl` + `gl-win32`（供 Win7 SP1 及兼容模式 `vo=libmpv` OpenGL Render API）；在 `win7_compat=true` 下禁用 `vulkan` 与 `win32-smtc` 以消除非系统 DLL / WinRT 静态依赖。
   - **macOS**：正式发布与 CI 默认使用精简自包含 `media-kit` `libmpv`（`scripts/macos/bundle_mediakit_libmpv.sh`，`vo=libmpv` 零拷贝 `IOSurface` + 原生 Metal 16-bit EDR 合成 + `VideoToolbox` 硬解，体积约 11 MB）；本目录中的 `build_macos_libmpv.sh` 保留用于需要同时包含 `gl` + `libplacebo` / `MoltenVK` 的自定义构建场景。
 - **Windows 7 SP1 通用兼容模式（`--win7-compat`）**：
-  - 将 MinGW-w64 交叉工具链默认 CRT 切换为 Windows 7 系统原生 `msvcrt`（彻底消除 `ucrtbase.dll` / `api-ms-win-crt-*` 静态依赖），并将默认 API 宏锁定为 `_WIN32_WINNT=0x0601` / `WINVER=0x0601`。
+  - 将 MinGW-w64 交叉工具链默认 CRT 切换为 Windows 7 系统原生 `msvcrt`（彻底消除 `ucrtbase.dll` / `api-ms-win-crt-*` 静态依赖），将默认 API 宏锁定为 `_WIN32_WINNT=0x0601` / `WINVER=0x0601`，并通过 `scripts/libmpv/win7_compat_shims.c` 在链接阶段为 Win8+/Win10+ 系统 API 提供运行时动态透传与 Win7 SP1 回退。
   - 在 CI 验收阶段强制执行 `scripts/windows/verify_win7_pe.py` 严格 PE 导入表审计，确保同一个 `libmpv-2.dll` 可同时在 Windows 7 SP1 ~ Windows 11 上直接加载。
 - **原盘与协议**：`libbluray`（`bd://`）、`dvdnav`（`dvd://`）
 - **音频与滤镜**：`libswresample`（原生 `audio-swresample-o` 人声增强下混）、`libavfilter`（含 `vf=hflip,vflip` 翻转及自定义滤镜）、`librubberband`、`spdif` 复用器（AC-3 / E-AC-3 / TrueHD / DTS / DTS-HD 源码直通）
