@@ -171,11 +171,38 @@ pub enum BgTaskResult {
     },
     ContactSheetDone(Result<PathBuf, String>),
     GifExportDone(Result<PathBuf, String>),
+    MediaInfoLoaded {
+        track_gen: u64,
+        path: PathBuf,
+        report: String,
+    },
+    PlaylistThumbLoaded {
+        path: PathBuf,
+        rgba: Vec<u8>,
+        w: u32,
+        h: u32,
+    },
+    PlaylistThumbFailed(PathBuf),
+    ScrubThumbLoaded {
+        path: PathBuf,
+        bucket_sec: u64,
+        rgba: Vec<u8>,
+        w: u32,
+        h: u32,
+    },
+    ScrubThumbFailed(PathBuf, u64),
+    GyroDetected {
+        track_gen: u64,
+        label: &'static str,
+    },
 }
 
 pub enum DbWriteCmd {
     UpsertHistory(HistoryEntry),
+    RemoveHistoryEntry(String),
     SaveMediaState(candy_core::state::media_state::MediaState),
+    ReplacePlaylist(Vec<candy_core::storage::playlist_repo::PlaylistItem>),
+    ClearPlaylist,
 }
 
 pub fn spawn_db_writer(
@@ -188,17 +215,37 @@ pub fn spawn_db_writer(
     let handle = std::thread::Builder::new()
         .name("candy-db-writer".into())
         .spawn(move || {
-            let repo = candy_core::storage::db::LibraryDb::open(&db_path)
-                .ok()
-                .map(HistoryRepo::new);
+            let db = candy_core::storage::db::LibraryDb::open(&db_path).ok();
+            let history_repo = db.as_ref().cloned().map(HistoryRepo::new);
+            let playlist_repo = db
+                .as_ref()
+                .cloned()
+                .map(candy_core::storage::playlist_repo::PlaylistRepo::new);
             while let Ok(cmd) = rx.recv() {
-                if let Some(repo) = &repo {
-                    match cmd {
-                        DbWriteCmd::UpsertHistory(entry) => {
+                match cmd {
+                    DbWriteCmd::UpsertHistory(entry) => {
+                        if let Some(repo) = &history_repo {
                             let _ = repo.upsert_history(&entry);
                         }
-                        DbWriteCmd::SaveMediaState(ms) => {
+                    }
+                    DbWriteCmd::RemoveHistoryEntry(path) => {
+                        if let Some(repo) = &history_repo {
+                            let _ = repo.remove_entry(&path);
+                        }
+                    }
+                    DbWriteCmd::SaveMediaState(ms) => {
+                        if let Some(repo) = &history_repo {
                             let _ = repo.save_media_state(ms);
+                        }
+                    }
+                    DbWriteCmd::ReplacePlaylist(items) => {
+                        if let Some(repo) = &playlist_repo {
+                            let _ = repo.replace_all(&items);
+                        }
+                    }
+                    DbWriteCmd::ClearPlaylist => {
+                        if let Some(repo) = &playlist_repo {
+                            let _ = repo.replace_all(&[]);
                         }
                     }
                 }
@@ -378,9 +425,14 @@ pub fn decode_file_url_to_path(raw: &str) -> Option<PathBuf> {
 pub enum ToastKind {
     #[default]
     Info,
+    Play,
+    Pause,
+    Seek,
+    Speed,
     Success,
     Warning,
     Volume,
+    VolumeMute,
 }
 
 #[derive(Debug, Clone)]
@@ -411,11 +463,13 @@ pub struct OverlayUiState {
     pub playlist_sort_mode: usize,
     pub playlist_select_mode: bool,
     pub playlist_selected: std::collections::HashSet<usize>,
+    pub playlist_last_selected_idx: Option<usize>,
     pub playlist_clear_confirm_until: Option<Instant>,
     pub playlist_loop_menu_open: bool,
     pub playlist_sort_menu_open: bool,
     pub playlist_more_menu_open: bool,
     pub undo_deleted_playlist: Option<(Vec<PlaylistEntry>, Option<usize>, StageMode, Instant)>,
+    pub undo_deleted_count: usize,
     pub folder_import_remember: bool,
     pub show_quick_search: bool,
     pub quick_search_query: String,
@@ -439,6 +493,7 @@ pub struct OverlayUiState {
     pub dialog_open: bool,
     pub export_busy: bool,
     pub error_card: Option<(String, String, Option<String>)>,
+    pub error_card_is_danger: bool,
     pub recording_hotkey_id: Option<String>,
     pub hotkey_conflict_notice: Option<String>,
     pub factory_reset_confirm_until: Option<Instant>,
@@ -469,6 +524,35 @@ pub struct OverlayUiState {
     pub cached_monitors: Option<(Instant, Vec<candy_platform::MonitorDescriptor>)>,
     pub last_monitor_key: Option<(String, bool)>,
     pub mpv_error_details_open: bool,
+    pub drag_cursor_pos: Option<egui::Pos2>,
+    pub drag_hovered: bool,
+    pub fit_video_pending: bool,
+    pub pending_smart_resize: Option<SmartResizeRequest>,
+    pub boss_hidden: bool,
+    pub hold_right_key: Option<egui::Key>,
+    pub mediainfo_cache: Option<(PathBuf, String)>,
+    pub mediainfo_loading_for: Option<PathBuf>,
+    pub playlist_thumbs: std::collections::HashMap<PathBuf, egui::TextureHandle>,
+    pub playlist_thumbs_inflight: std::collections::HashSet<PathBuf>,
+    pub playlist_thumbs_failed: std::collections::HashSet<PathBuf>,
+    pub scrub_thumb_cache: std::collections::HashMap<(PathBuf, u64), egui::TextureHandle>,
+    pub scrub_thumb_inflight: std::collections::HashSet<(PathBuf, u64)>,
+    pub scrub_thumb_failed: std::collections::HashSet<(PathBuf, u64)>,
+    pub current_play_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SmartResizeRequest {
+    AutoFit {
+        mode: candy_core::config::settings::OpenWindowBehavior,
+        video_w: u32,
+        video_h: u32,
+    },
+    ManualScale {
+        factor: f32,
+        video_w: u32,
+        video_h: u32,
+    },
 }
 
 impl Default for OverlayUiState {
@@ -494,11 +578,13 @@ impl Default for OverlayUiState {
             playlist_sort_mode: 0,
             playlist_select_mode: false,
             playlist_selected: std::collections::HashSet::new(),
+            playlist_last_selected_idx: None,
             playlist_clear_confirm_until: None,
             playlist_loop_menu_open: false,
             playlist_sort_menu_open: false,
             playlist_more_menu_open: false,
             undo_deleted_playlist: None,
+            undo_deleted_count: 0,
             folder_import_remember: false,
             show_quick_search: false,
             quick_search_query: String::new(),
@@ -522,6 +608,7 @@ impl Default for OverlayUiState {
             dialog_open: false,
             export_busy: false,
             error_card: None,
+            error_card_is_danger: false,
             recording_hotkey_id: None,
             hotkey_conflict_notice: None,
             factory_reset_confirm_until: None,
@@ -554,6 +641,21 @@ impl Default for OverlayUiState {
             cached_monitors: None,
             last_monitor_key: None,
             mpv_error_details_open: false,
+            drag_cursor_pos: None,
+            drag_hovered: false,
+            fit_video_pending: false,
+            pending_smart_resize: None,
+            boss_hidden: false,
+            hold_right_key: None,
+            mediainfo_cache: None,
+            mediainfo_loading_for: None,
+            playlist_thumbs: std::collections::HashMap::new(),
+            playlist_thumbs_inflight: std::collections::HashSet::new(),
+            playlist_thumbs_failed: std::collections::HashSet::new(),
+            scrub_thumb_cache: std::collections::HashMap::new(),
+            scrub_thumb_inflight: std::collections::HashSet::new(),
+            scrub_thumb_failed: std::collections::HashSet::new(),
+            current_play_count: 1,
         }
     }
 }
@@ -561,6 +663,17 @@ impl Default for OverlayUiState {
 impl PlayerState {
     pub fn is_decoder_missing(&self) -> bool {
         self.mpv_init_error.is_some()
+    }
+
+    pub fn any_modal_open(&self) -> bool {
+        self.show_settings
+            || self.show_open_url
+            || self.show_goto_time
+            || self.pending_folder_import.is_some()
+            || self.ui.show_quick_search
+            || self.ui.show_contact_sheet
+            || self.ui.show_gif_snap
+            || self.ui.error_card.is_some()
     }
 
     pub fn request_mpv_reload(&mut self, custom_path: Option<PathBuf>) {
@@ -633,8 +746,254 @@ impl PlayerState {
             if let Some(repo) = &self.history {
                 let _ = repo.clear_all();
             }
+            let db_path = self.data_dir.join("library.sqlite");
+            if let Ok(db) = candy_core::storage::db::LibraryDb::open(&db_path) {
+                let _ = candy_core::storage::playlist_repo::PlaylistRepo::new(db).replace_all(&[]);
+            }
             self.recent_history.clear();
+            self.playlist.clear();
+            self.current_index = None;
         }
+    }
+
+    pub fn persist_playlist_async(&self) {
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let items: Vec<candy_core::storage::playlist_repo::PlaylistItem> = self
+            .playlist
+            .iter()
+            .map(|e| {
+                let (path, origin) = match &e.source {
+                    PlaylistSource::LocalFile(p) => {
+                        (p.to_string_lossy().into_owned(), MediaOrigin::Local)
+                    }
+                    PlaylistSource::RemoteUri(u) => (u.clone(), MediaOrigin::Stream),
+                };
+                let dur = self
+                    .recent_history
+                    .iter()
+                    .find(|h| h.path == path)
+                    .map(|h| h.duration_sec)
+                    .unwrap_or(0.0);
+                candy_core::storage::playlist_repo::PlaylistItem {
+                    path,
+                    title: e.title.clone(),
+                    folder_group: e.subtitle.clone(),
+                    media_kind: if e.is_audio {
+                        MediaKind::Audio
+                    } else {
+                        MediaKind::Video
+                    },
+                    origin,
+                    duration_sec: dur,
+                    format_tags: e.badge.clone(),
+                    artist: String::new(),
+                    album: String::new(),
+                    added_unix: now_unix,
+                }
+            })
+            .collect();
+        self.enqueue_db_write(DbWriteCmd::ReplacePlaylist(items));
+    }
+
+    pub fn remove_history_entry(&mut self, path: &str) {
+        self.recent_history.retain(|h| h.path != path);
+        self.enqueue_db_write(DbWriteCmd::RemoveHistoryEntry(path.to_string()));
+    }
+
+    /// Unified visible playlist indices honoring Mini Mode audio-only filter, media-type filter,
+    /// watch-status filter, and live search filter (used by Select All, Ctrl+A, step_playlist, and EOF).
+    pub fn visible_playlist_indices(&self) -> Vec<usize> {
+        if self.mini_mode {
+            let audio_only: Vec<usize> = self
+                .playlist
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.is_audio)
+                .map(|(i, _)| i)
+                .collect();
+            if !audio_only.is_empty() {
+                return audio_only;
+            }
+        }
+        let q = self.playlist_filter.trim().to_ascii_lowercase();
+        self.playlist
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                if self.ui.playlist_media_filter == 1 && e.is_audio {
+                    return false;
+                }
+                if self.ui.playlist_media_filter == 2 && !e.is_audio {
+                    return false;
+                }
+                if self.ui.playlist_watch_filter != 0 {
+                    let path_str = match &e.source {
+                        PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
+                        PlaylistSource::RemoteUri(u) => u.clone(),
+                    };
+                    let ratio = self
+                        .recent_history
+                        .iter()
+                        .find(|h| h.path == path_str)
+                        .map(|h| h.progress_ratio)
+                        .unwrap_or(0.0);
+                    let watched = ratio >= 0.90;
+                    if self.ui.playlist_watch_filter == 1 && watched {
+                        return false;
+                    }
+                    if self.ui.playlist_watch_filter == 2 && !watched {
+                        return false;
+                    }
+                }
+                if !q.is_empty() {
+                    let hay = format!("{} {} {}", e.title, e.subtitle, e.badge).to_ascii_lowercase();
+                    if !hay.contains(&q) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn advance_pending_folder_queue(&mut self, ctx: &egui::Context) {
+        let remaining = std::mem::take(&mut self.pending_folder_remaining);
+        let auto_play = self.pending_folder_auto_play;
+        self.pending_folder_auto_play = true;
+        if !remaining.is_empty() {
+            self.ingest_paths(ctx, &remaining, auto_play);
+        }
+    }
+
+    pub fn request_mediainfo_if_needed(&mut self, ctx: &egui::Context) {
+        let Some(path) = self
+            .current_index
+            .and_then(|i| self.playlist.get(i))
+            .and_then(|e| match &e.source {
+                PlaylistSource::LocalFile(p) => Some(p.clone()),
+                PlaylistSource::RemoteUri(_) => None,
+            })
+        else {
+            return;
+        };
+        if self
+            .ui
+            .mediainfo_cache
+            .as_ref()
+            .is_some_and(|(p, _)| *p == path)
+            || self.ui.mediainfo_loading_for.as_ref() == Some(&path)
+        {
+            return;
+        }
+        self.ui.mediainfo_loading_for = Some(path.clone());
+        let track_gen = self.track_gen;
+        let tx = self.bg_tx.clone();
+        let ctx_clone = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("candy-mediainfo".into())
+            .spawn(move || {
+                let report = candy_engine::mediainfo::inspect_mediainfo_report(&path);
+                let _ = tx.send(BgTaskResult::MediaInfoLoaded {
+                    track_gen,
+                    path,
+                    report,
+                });
+                ctx_clone.request_repaint();
+            });
+    }
+
+    pub fn request_playlist_thumb(&mut self, ctx: &egui::Context, path: &Path, is_audio: bool) {
+        if self.ui.playlist_thumbs.contains_key(path)
+            || self.ui.playlist_thumbs_inflight.contains(path)
+            || self.ui.playlist_thumbs_failed.contains(path)
+            || self.ui.playlist_thumbs_inflight.len() >= 4
+        {
+            return;
+        }
+        let pb = path.to_path_buf();
+        self.ui.playlist_thumbs_inflight.insert(pb.clone());
+        let platform = Arc::clone(&self.platform);
+        let tx = self.bg_tx.clone();
+        let ctx_clone = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("candy-pl-thumb".into())
+            .spawn(move || {
+                let decoded: Option<(u32, u32, Vec<u8>)> = if is_audio {
+                    candy_core::audio_meta::cover::extract_embedded_cover_bytes(&pb)
+                        .or_else(|| {
+                            candy_core::audio_meta::cover::find_sibling_cover(&pb)
+                                .and_then(|cp| std::fs::read(cp).ok())
+                        })
+                        .and_then(|bytes| {
+                            let img = image::load_from_memory(&bytes).ok()?;
+                            let thumb = img.thumbnail(128, 128).to_rgba8();
+                            let (w, h) = thumb.dimensions();
+                            Some((w, h, thumb.into_raw()))
+                        })
+                } else {
+                    platform
+                        .extract_media_thumbnail_bgra(&pb, 160, 96)
+                        .map(|(w, h, mut bgra)| {
+                            for px in bgra.as_chunks_mut::<4>().0 {
+                                px.swap(0, 2);
+                            }
+                            (w, h, bgra)
+                        })
+                        .or_else(|| extract_ffmpeg_frame_rgba(&pb, 5, 160, 90))
+                };
+                match decoded {
+                    Some((w, h, rgba)) if w > 0 && h > 0 && rgba.len() == (w * h * 4) as usize => {
+                        let _ = tx.send(BgTaskResult::PlaylistThumbLoaded {
+                            path: pb,
+                            rgba,
+                            w,
+                            h,
+                        });
+                    }
+                    _ => {
+                        let _ = tx.send(BgTaskResult::PlaylistThumbFailed(pb));
+                    }
+                }
+                ctx_clone.request_repaint();
+            });
+    }
+
+    pub fn request_scrub_thumb(&mut self, ctx: &egui::Context, path: &Path, bucket_sec: u64) {
+        let key = (path.to_path_buf(), bucket_sec);
+        if self.ui.scrub_thumb_cache.contains_key(&key)
+            || self.ui.scrub_thumb_inflight.contains(&key)
+            || self.ui.scrub_thumb_failed.contains(&key)
+            || self.ui.scrub_thumb_inflight.len() >= 2
+        {
+            return;
+        }
+        self.ui.scrub_thumb_inflight.insert(key.clone());
+        let pb = path.to_path_buf();
+        let tx = self.bg_tx.clone();
+        let ctx_clone = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("candy-scrub-thumb".into())
+            .spawn(move || {
+                match extract_ffmpeg_frame_rgba(&pb, bucket_sec, 164, 92) {
+                    Some((w, h, rgba)) => {
+                        let _ = tx.send(BgTaskResult::ScrubThumbLoaded {
+                            path: pb,
+                            bucket_sec,
+                            rgba,
+                            w,
+                            h,
+                        });
+                    }
+                    None => {
+                        let _ = tx.send(BgTaskResult::ScrubThumbFailed(pb, bucket_sec));
+                    }
+                }
+                ctx_clone.request_repaint();
+            });
     }
 
     /// Push HDR/SDR tone mapping, macOS Metal EDR PQ output, SDR gamma fix, HDR 120nit UI/subtitle
@@ -831,7 +1190,26 @@ impl PlayerState {
     }
 
     pub fn wants_screen_awake(&self) -> bool {
-        self.media_loaded && self.is_playing()
+        self.media_loaded
+            && self.is_playing()
+            && self.stage_mode == StageMode::Video
+            && !self.audio_only_mode
+            && !self.mini_mode
+    }
+
+    pub fn silence_before_exit(&mut self) {
+        let _ = self.engine.set_muted(true);
+        let _ = self.engine.set_volume(0);
+        let _ = self.engine.set_paused(true);
+        self.telemetry.paused = true;
+    }
+
+    pub fn request_auto_fit_video(&mut self) {
+        if self.settings.general.open_window_behavior
+            != candy_core::config::settings::OpenWindowBehavior::KeepWindow
+        {
+            self.ui.fit_video_pending = true;
+        }
     }
 
     pub fn wants_cursor_hidden(&self) -> bool {
@@ -864,7 +1242,7 @@ impl PlayerState {
     }
 
     pub fn on_audio_endpoint_disconnected(&mut self) {
-        if self.is_playing() {
+        if self.settings.playback.pause_on_headphone_unplug && self.is_playing() {
             self.toggle_play_pause();
             self.show_toast("音频输出设备已断开，已自动暂停");
         }
@@ -1105,6 +1483,7 @@ impl PlayerState {
 
     pub fn ingest_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf], auto_play: bool) {
         let mut added_entries = Vec::new();
+        let mut handled_auxiliary = false;
         for (i, path) in paths.iter().enumerate() {
             if path.is_dir() {
                 let folder_auto_play = auto_play && added_entries.is_empty();
@@ -1129,9 +1508,77 @@ impl PlayerState {
                         ctx_clone.request_repaint();
                     });
                 return;
-            } else if let Some(entry) = entry_from_local_path(path, None) {
-                added_entries.push(entry);
             }
+            match classify_path(path) {
+                Some(ExtensionMediaRole::Subtitle) => {
+                    handled_auxiliary = true;
+                    if self.current_index.is_some() {
+                        match self.engine.add_external_subtitle(path) {
+                            Ok(()) => {
+                                self.show_toast_kind("已加载外挂字幕", ToastKind::Success, None);
+                            }
+                            Err(e) => {
+                                self.show_toast_kind(
+                                    format!("加载字幕失败: {e}"),
+                                    ToastKind::Warning,
+                                    None,
+                                );
+                            }
+                        }
+                    } else {
+                        self.show_toast_kind("请先播放视频再拖入字幕", ToastKind::Warning, None);
+                    }
+                }
+                Some(ExtensionMediaRole::Lyrics) => {
+                    handled_auxiliary = true;
+                    if let Some(doc) = load_lyrics_from_file(path) {
+                        self.lyrics = Some(doc);
+                        self.show_lyrics_panel = true;
+                        self.show_toast_kind("已加载外挂歌词", ToastKind::Success, None);
+                    } else {
+                        self.show_toast_kind("歌词文件解析失败", ToastKind::Warning, None);
+                    }
+                }
+                Some(ExtensionMediaRole::Playlist) => {
+                    handled_auxiliary = true;
+                    if let Ok(imported) = candy_core::playlist::io::import_playlist_file(path) {
+                        for item in imported {
+                            if item.path_or_url.contains("://") {
+                                let title = item
+                                    .title
+                                    .unwrap_or_else(|| clean_remote_title(&item.path_or_url));
+                                added_entries.push(PlaylistEntry {
+                                    source: PlaylistSource::RemoteUri(item.path_or_url),
+                                    title,
+                                    subtitle: "网络流".into(),
+                                    is_audio: false,
+                                    badge: "STREAM".into(),
+                                });
+                            } else {
+                                let p = PathBuf::from(&item.path_or_url);
+                                if p.exists()
+                                    && let Some(mut entry) = entry_from_local_path(&p, None)
+                                {
+                                    if let Some(t) = item.title.filter(|s| !s.trim().is_empty()) {
+                                        entry.title = t;
+                                    }
+                                    added_entries.push(entry);
+                                }
+                            }
+                        }
+                    } else {
+                        self.show_toast_kind("播放列表文件解析失败", ToastKind::Warning, None);
+                    }
+                }
+                _ => {
+                    if let Some(entry) = entry_from_local_path(path, None) {
+                        added_entries.push(entry);
+                    }
+                }
+            }
+        }
+        if added_entries.is_empty() && handled_auxiliary {
+            return;
         }
         let single_file_for_siblings = if auto_play
             && self.settings.playback.auto_queue_siblings
@@ -1186,8 +1633,30 @@ impl PlayerState {
         auto_play: bool,
     ) {
         use candy_core::config::settings::FolderDropBehavior;
+        if scan.direct_files.is_empty() && scan.subdir_files.is_empty() {
+            let folder_name = scan
+                .root_dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| scan.root_dir.display().to_string());
+            self.show_toast_kind(
+                format!("文件夹「{folder_name}」中未找到可播放的音视频文件"),
+                ToastKind::Warning,
+                None,
+            );
+            if !remaining.is_empty() {
+                self.ingest_paths(ctx, &remaining, auto_play);
+            }
+            return;
+        }
         let behavior = self.settings.playback.folder_drop_behavior;
-        if !scan.subdir_files.is_empty() && behavior == FolderDropBehavior::Ask {
+        // Even if `CurrentOnly` is saved, prompt when only subdirectories contain playable media
+        // so dropping a season-folder root never dead-ends with an error.
+        let should_prompt = !scan.subdir_files.is_empty()
+            && (behavior == FolderDropBehavior::Ask
+                || (behavior == FolderDropBehavior::CurrentOnly && scan.direct_files.is_empty()));
+        if should_prompt {
+            self.ui.folder_import_remember = false;
             self.pending_folder_import = Some(scan);
             self.pending_folder_remaining = remaining;
             self.pending_folder_auto_play = auto_play;
@@ -1226,6 +1695,7 @@ impl PlayerState {
     }
 
     pub fn confirm_folder_import(&mut self, ctx: &egui::Context, include_subdirs: bool) {
+        self.ui.folder_import_remember = false;
         let Some(scan) = self.pending_folder_import.take() else {
             return;
         };
@@ -1242,15 +1712,59 @@ impl PlayerState {
         auto_play: bool,
     ) {
         if added_entries.is_empty() {
-            self.show_toast("未发现受支持的视频或音频文件");
+            self.show_toast_kind("未发现受支持的视频或音频文件", ToastKind::Warning, None);
             return;
         }
-        let first_new_index = self.playlist.len();
-        let count = added_entries.len();
-        self.playlist.extend(added_entries);
-        self.show_toast(format!("已加入 {count} 个媒体文件"));
-        if auto_play || self.current_index.is_none() {
-            self.play_index(ctx, first_new_index);
+        let mut existing_keys: std::collections::HashMap<String, usize> = self
+            .playlist
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (playlist_source_key(&e.source), i))
+            .collect();
+
+        let mut first_target_index: Option<usize> = None;
+        let mut newly_added = 0usize;
+        for entry in added_entries {
+            let key = playlist_source_key(&entry.source);
+            if let Some(&existing_idx) = existing_keys.get(&key) {
+                if first_target_index.is_none() {
+                    first_target_index = Some(existing_idx);
+                }
+            } else {
+                let idx = self.playlist.len();
+                if first_target_index.is_none() {
+                    first_target_index = Some(idx);
+                }
+                existing_keys.insert(key, idx);
+                self.playlist.push(entry);
+                newly_added += 1;
+            }
+        }
+        if newly_added > 0 {
+            if matches!(self.ui.playlist_sort_mode, 1 | 2) {
+                let active_key = first_target_index
+                    .and_then(|i| self.playlist.get(i))
+                    .map(|e| playlist_source_key(&e.source));
+                self.sort_playlist(self.ui.playlist_sort_mode);
+                if let Some(ak) = active_key {
+                    first_target_index = self
+                        .playlist
+                        .iter()
+                        .position(|e| playlist_source_key(&e.source) == ak);
+                }
+            } else {
+                self.persist_playlist_async();
+            }
+            self.show_toast_kind(
+                format!("已加入 {newly_added} 个媒体文件"),
+                ToastKind::Success,
+                None,
+            );
+        }
+        if let Some(target_idx) = first_target_index
+            && (auto_play || self.current_index.is_none())
+        {
+            self.play_index(ctx, target_idx);
         }
     }
 
@@ -1259,12 +1773,13 @@ impl PlayerState {
         if trimmed.is_empty() {
             return;
         }
-        let title = trimmed
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&trimmed)
-            .to_string();
+        if let Some(existing_idx) = self.playlist.iter().position(|e| {
+            matches!(&e.source, PlaylistSource::RemoteUri(u) if u == &trimmed)
+        }) {
+            self.play_index(ctx, existing_idx);
+            return;
+        }
+        let title = clean_remote_title(&trimmed);
         let entry = PlaylistEntry {
             source: PlaylistSource::RemoteUri(trimmed),
             title,
@@ -1274,6 +1789,7 @@ impl PlayerState {
         };
         let idx = self.playlist.len();
         self.playlist.push(entry);
+        self.persist_playlist_async();
         self.play_index(ctx, idx);
     }
 
@@ -1286,6 +1802,20 @@ impl PlayerState {
         let Some(entry) = self.playlist.get(idx).cloned() else {
             return;
         };
+        // Pre-check missing local file BEFORE tearing down active playback or polluting history.
+        if let PlaylistSource::LocalFile(ref path) = entry.source
+            && !path.is_file()
+        {
+            self.ui.error_card_is_danger = false;
+            self.ui.error_card = Some((
+                self.i18n.tr("err_file_missing_title").to_string(),
+                self.i18n.tr("err_file_missing_body").to_string(),
+                Some(path.to_string_lossy().into_owned()),
+            ));
+            ctx.request_repaint();
+            return;
+        }
+
         self.persist_current_position_force();
         self.cancel_power_countdown();
         // Opening a video while in Mini Audio Mode cleanly restores the main window
@@ -1309,15 +1839,29 @@ impl PlayerState {
         self.active_popover = None;
         self.ui.last_lyric_active_idx = None;
         self.ui.error_card = None;
+        self.ui.error_card_is_danger = false;
         self.ui.secondary_sub_id = None;
+        self.ui.intro_skip_sec = None;
+        self.ui.outro_skip_sec = None;
+        self.ui.audio_delay_ms = 0;
+        self.sub_delay_sec = 0.0;
+        self.video_tune = VideoTuneState::default();
+        self.ui.mediainfo_cache = None;
+        self.ui.mediainfo_loading_for = None;
+        self.ui.scrub_thumb_cache.clear();
+        self.ui.scrub_thumb_inflight.clear();
+        self.ui.scrub_thumb_failed.clear();
         self.ui.hold_right_pressed_at = None;
+        self.ui.hold_right_key = None;
         self.ui.hold_right_pre_speed = None;
         self.ui.hold_right_triggered = false;
         self.ui.hold_speed_active = None;
-        // Reset sticky libmpv track selection so a previous multi-track file never silences a 1-track file.
+        // Reset sticky libmpv track selection & delays so previous file settings never bleed over.
         let _ = self.engine.set_property_str("aid", "auto");
         let _ = self.engine.set_property_str("sid", "auto");
         let _ = self.engine.set_property_str("secondary-sid", "no");
+        let _ = self.engine.set_property_str("audio-delay", "0");
+        let _ = self.engine.set_property_str("sub-delay", "0");
         // Reset telemetry & resume-save guards cleanly so old track EOF/duration never bleed into the new track.
         self.telemetry = EngineTelemetry::default();
         self.telemetry.paused = false;
@@ -1328,7 +1872,8 @@ impl PlayerState {
         self.last_persisted_pos_sec = -1.0;
         self.cached_fingerprint = None;
 
-        if !self.settings.playback.keep_speed_across_episodes {
+        // Switching to Audio ALWAYS resets speed to 1.0x even if `keep_speed_across_episodes` is enabled.
+        if entry.is_audio || !self.settings.playback.keep_speed_across_episodes {
             self.speed = 1.0;
         }
 
@@ -1341,6 +1886,7 @@ impl PlayerState {
         match entry.source {
             PlaylistSource::RemoteUri(uri) => {
                 self.ui.loading_since = Some(Instant::now());
+                self.ui.current_play_count = 1;
                 self.stage_mode = StageMode::Video;
                 self.filename = entry.title.clone();
                 self.track_title = entry.title;
@@ -1355,13 +1901,15 @@ impl PlayerState {
                 if !prev_was_video_stage || prev_was_audio_only {
                     self.apply_engine_smart_policy();
                 }
+                self.request_auto_fit_video();
                 if let Err(err) = self
                     .engine
                     .load_remote_uri(&uri, 0.0, &RemoteStreamOptions::default())
                 {
                     self.ui.loading_since = None;
+                    self.ui.error_card_is_danger = true;
                     self.ui.error_card = Some((
-                        self.i18n.tr("err_file_missing_title").to_string(),
+                        self.i18n.tr("err_network_title").to_string(),
                         format!("{err}"),
                         Some(uri),
                     ));
@@ -1369,10 +1917,14 @@ impl PlayerState {
                 let _ = self.engine.set_speed(self.speed);
                 let _ = self.engine.set_volume(self.volume);
                 let _ = self.engine.set_muted(self.muted);
+                self.apply_video_tune();
             }
             PlaylistSource::LocalFile(path) => {
                 self.ui.loading_since = Some(Instant::now());
                 let saved_ms = self.load_saved_media_state(&path);
+                self.ui.current_play_count = saved_ms
+                    .as_ref()
+                    .map_or(1, |m| m.play_count.saturating_add(1));
                 let start_sec = if self.settings.playback.resume_playback {
                     saved_ms
                         .as_ref()
@@ -1383,12 +1935,8 @@ impl PlayerState {
                     0.0
                 };
                 if let Some(ms) = &saved_ms {
-                    if ms.intro_skip_sec.is_some() {
-                        self.ui.intro_skip_sec = ms.intro_skip_sec;
-                    }
-                    if ms.outro_skip_sec.is_some() {
-                        self.ui.outro_skip_sec = ms.outro_skip_sec;
-                    }
+                    self.ui.intro_skip_sec = ms.intro_skip_sec;
+                    self.ui.outro_skip_sec = ms.outro_skip_sec;
                 }
 
                 self.filename = path
@@ -1423,6 +1971,7 @@ impl PlayerState {
                     if !prev_was_video_stage || prev_was_audio_only {
                         self.apply_engine_smart_policy();
                     }
+                    self.request_auto_fit_video();
                     self.track_title = display_stem(&path);
                     self.track_artist.clear();
                     self.track_album.clear();
@@ -1431,11 +1980,45 @@ impl PlayerState {
 
                 if let Err(err) = self.engine.load_media(&path, start_sec) {
                     self.ui.loading_since = None;
+                    self.ui.error_card_is_danger = true;
                     self.ui.error_card = Some((
-                        self.i18n.tr("err_file_missing_title").to_string(),
+                        self.i18n.tr("err_corrupt_title").to_string(),
                         format!("{err}"),
                         Some(path.to_string_lossy().into_owned()),
                     ));
+                } else if !entry.is_audio {
+                    // Honor `auto_load_sibling_fonts` toggle (`mpv/client.rs` mounts sibling Fonts/ by default).
+                    if !self.settings.av.auto_load_sibling_fonts {
+                        let _ = self.engine.set_property_str("sub-fonts-dir", "");
+                    }
+                    // Auto-load fuzzy / Subs/ companion subtitles matching GPUI `controller.rs`.
+                    for sub in candy_core::subtitle::matcher::find_companion_subtitles(&path) {
+                        let _ = self.engine.add_external_subtitle(&sub);
+                    }
+                    // Probe action-camera IMU gyro metadata off the UI thread when enabled.
+                    if self.settings.av.gyro_stabilization {
+                        let gp = path.clone();
+                        let tx = self.bg_tx.clone();
+                        let ctx_clone = ctx.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("candy-gyro-probe".into())
+                            .spawn(move || {
+                                use candy_engine::gyro::{GyroTrackKind, probe_gyro_metadata};
+                                let label = match probe_gyro_metadata(&gp) {
+                                    GyroTrackKind::None => None,
+                                    GyroTrackKind::GoProGpmf => Some("GoPro GPMF"),
+                                    GyroTrackKind::CameraMotionCamm => Some("CAMM IMU"),
+                                    GyroTrackKind::AppleQuickTimeIMU => Some("Apple IMU"),
+                                };
+                                if let Some(lbl) = label {
+                                    let _ = tx.send(BgTaskResult::GyroDetected {
+                                        track_gen: cur_track_gen,
+                                        label: lbl,
+                                    });
+                                    ctx_clone.request_repaint();
+                                }
+                            });
+                    }
                 }
                 if let Some(ms) = &saved_ms {
                     if let Some(aid) = ms.audio_track_id {
@@ -1525,9 +2108,13 @@ impl PlayerState {
                 DbWriteCmd::UpsertHistory(entry) => {
                     let _ = repo.upsert_history(&entry);
                 }
+                DbWriteCmd::RemoveHistoryEntry(path) => {
+                    let _ = repo.remove_entry(&path);
+                }
                 DbWriteCmd::SaveMediaState(ms) => {
                     let _ = repo.save_media_state(ms);
                 }
+                DbWriteCmd::ReplacePlaylist(_) | DbWriteCmd::ClearPlaylist => {}
             }
         }
     }
@@ -1646,7 +2233,7 @@ impl PlayerState {
             secondary_sub_id: self.telemetry.secondary_sub_id,
             intro_skip_sec: self.ui.intro_skip_sec,
             outro_skip_sec: self.ui.outro_skip_sec,
-            play_count: 1,
+            play_count: self.ui.current_play_count.max(1),
             last_played_unix: now_unix,
         };
         self.update_in_memory_recent_history(history_entry.clone());
@@ -1923,6 +2510,11 @@ impl PlayerState {
         let _ = self.engine.set_paused(next);
         self.telemetry.paused = next;
         self.hud_last_activity = Instant::now();
+        if next {
+            self.show_toast_kind("暂停", ToastKind::Pause, None);
+        } else {
+            self.show_toast_kind("播放", ToastKind::Play, None);
+        }
     }
 
     pub fn seek_to(&mut self, target_sec: f64) {
@@ -1945,6 +2537,26 @@ impl PlayerState {
         self.hud_last_activity = Instant::now();
     }
 
+    pub fn seek_to_with_hud(&mut self, target_sec: f64) {
+        let dur = self.active_duration_sec().max(0.0);
+        let clamped = target_sec.clamp(0.0, dur);
+        self.seek_to(clamped);
+        let meter = if dur > 0.1 {
+            Some((clamped / dur) as f32)
+        } else {
+            None
+        };
+        self.show_toast_kind(
+            format!(
+                "{} / {}",
+                format_timecode(clamped, false),
+                format_timecode(dur, false)
+            ),
+            ToastKind::Seek,
+            meter,
+        );
+    }
+
     pub fn seek_relative(&mut self, delta: f64) {
         if self.current_index.is_none() {
             return;
@@ -1952,11 +2564,20 @@ impl PlayerState {
         let dur = self.active_duration_sec().max(0.0);
         let next = (self.active_position_sec() + delta).clamp(0.0, dur);
         self.seek_to(next);
-        self.show_toast(format!(
-            "{} {}",
-            if delta >= 0.0 { "快进" } else { "快退" },
-            format_timecode(next, false)
-        ));
+        let meter = if dur > 0.1 {
+            Some((next / dur) as f32)
+        } else {
+            None
+        };
+        self.show_toast_kind(
+            format!(
+                "{} {}",
+                if delta >= 0.0 { "快进" } else { "快退" },
+                format_timecode(next, false)
+            ),
+            ToastKind::Seek,
+            meter,
+        );
     }
 
     pub fn step_playlist(&mut self, ctx: &egui::Context, delta: isize) {
@@ -1964,50 +2585,37 @@ impl PlayerState {
             self.show_toast("播放列表为空");
             return;
         }
-        // In Mini Audio Mode, step strictly among audio tracks when any audio track exists.
-        if self.mini_mode {
-            let audio_indices: Vec<usize> = self
-                .playlist
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.is_audio)
-                .map(|(i, _)| i)
-                .collect();
-            if !audio_indices.is_empty() {
-                let len = audio_indices.len();
-                let pos = self
-                    .current_index
-                    .and_then(|c| audio_indices.iter().position(|&i| i == c))
-                    .unwrap_or(0);
-                let next_pos = match self.loop_mode {
-                    LoopMode::LoopSingle if delta == 0 => pos,
-                    LoopMode::Shuffle if len > 1 => {
-                        let seed = self.last_frame_instant.elapsed().subsec_nanos() as usize;
-                        (pos + 1 + (seed % (len - 1))) % len
-                    }
-                    _ => (pos as isize + delta).rem_euclid(len as isize) as usize,
-                };
-                self.play_index(ctx, audio_indices[next_pos]);
-                return;
-            }
-        }
-        let len = self.playlist.len();
-        let cur = self.current_index.unwrap_or(0);
-        let next = match self.loop_mode {
-            LoopMode::LoopSingle if delta == 0 => cur,
+        let queue = self.visible_playlist_indices();
+        let active_queue: Vec<usize> = if queue.is_empty() {
+            (0..self.playlist.len()).collect()
+        } else {
+            queue
+        };
+        let len = active_queue.len();
+        let pos = self
+            .current_index
+            .and_then(|c| active_queue.iter().position(|&i| i == c))
+            .unwrap_or(0);
+        let next_pos = match self.loop_mode {
+            LoopMode::LoopSingle if delta == 0 => pos,
             LoopMode::Shuffle if len > 1 => {
                 let seed = self.last_frame_instant.elapsed().subsec_nanos() as usize;
-                (cur + 1 + (seed % (len - 1))) % len
+                (pos + 1 + (seed % (len - 1))) % len
             }
-            _ => (cur as isize + delta).rem_euclid(len as isize) as usize,
+            _ => (pos as isize + delta).rem_euclid(len as isize) as usize,
         };
-        self.play_index(ctx, next);
+        self.play_index(ctx, active_queue[next_pos]);
     }
 
     pub fn stop_playback(&mut self) {
         self.persist_current_position_force();
         self.cancel_power_countdown();
         let _ = self.engine.stop();
+        // Reset ephemeral >100% volume boost on stop (1:1 with GPUI `controller_ops.rs`).
+        if self.volume > 100 {
+            self.volume = 100;
+            let _ = self.engine.set_volume(100);
+        }
         self.track_gen = self.track_gen.wrapping_add(1);
         self.current_index = None;
         self.media_loaded = false;
@@ -2038,10 +2646,14 @@ impl PlayerState {
         self.ui.loading_since = None;
         self.ui.last_lyric_active_idx = None;
         self.ui.hold_right_pressed_at = None;
+        self.ui.hold_right_key = None;
         self.ui.hold_right_pre_speed = None;
         self.ui.hold_right_triggered = false;
         self.ui.hold_speed_active = None;
         self.ui.error_card = None;
+        self.ui.error_card_is_danger = false;
+        self.ui.mediainfo_cache = None;
+        self.ui.mediainfo_loading_for = None;
         let ctx = self.egui_ctx.clone();
         self.clear_audio_stage_media(&ctx);
         motion::reset_enter(&ctx, "candy_empty_stage_enter");
@@ -2064,7 +2676,12 @@ impl PlayerState {
             self.settings.playback.volume_percent = self.volume as u8;
         }
         let meter = (f32::from(self.volume) / 100.0).clamp(0.0, 1.0);
-        self.show_toast_kind(format!("音量 {}%", self.volume), ToastKind::Volume, Some(meter));
+        let kind = if self.volume == 0 {
+            ToastKind::VolumeMute
+        } else {
+            ToastKind::Volume
+        };
+        self.show_toast_kind(format!("音量 {}%", self.volume), kind, Some(meter));
     }
 
     pub fn toggle_mute(&mut self) {
@@ -2077,7 +2694,11 @@ impl PlayerState {
         };
         self.show_toast_kind(
             if self.muted { "已静音" } else { "已恢复音量" },
-            ToastKind::Volume,
+            if self.muted {
+                ToastKind::VolumeMute
+            } else {
+                ToastKind::Volume
+            },
             Some(meter),
         );
     }
@@ -2086,7 +2707,7 @@ impl PlayerState {
         self.set_speed_quiet(next);
         let rate = format!("{:.2}", self.speed);
         let msg = self.i18n.tr_fmt("hud_speed_fmt", &[("rate", &rate)]);
-        self.show_toast(msg);
+        self.show_toast_kind(msg, ToastKind::Speed, None);
     }
 
     pub fn set_speed_quiet(&mut self, next: f64) {
@@ -2096,29 +2717,32 @@ impl PlayerState {
     }
 
     pub fn apply_window_scale_preset(&mut self, ctx: &egui::Context, idx: usize) {
-        if self.mini_mode || self.is_fullscreen {
+        if self.mini_mode {
             return;
         }
-        if self.is_maximized {
-            self.is_maximized = false;
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        if self.is_fullscreen {
+            self.toggle_fullscreen(ctx);
         }
         let scales = [0.5f32, 1.0, 1.5, 2.0];
-        let s = scales.get(idx).copied().unwrap_or(1.0);
+        let factor = scales.get(idx).copied().unwrap_or(1.0);
         self.ui.window_scale_preset = Some(idx);
-        let base_w = if self.telemetry.video_width > 64 {
-            self.telemetry.video_width as f32
+        let vw = if self.telemetry.video_width >= 64 {
+            self.telemetry.video_width
         } else {
-            1120.0
+            1280
         };
-        let base_h = if self.telemetry.video_height > 64 {
-            self.telemetry.video_height as f32
+        let vh = if self.telemetry.video_height >= 64 {
+            self.telemetry.video_height
         } else {
-            680.0
+            720
         };
-        let target_w = (base_w * s).clamp(480.0, 2560.0);
-        let target_h = (base_h * s).clamp(270.0, 1440.0);
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(target_w, target_h)));
+        self.ui.fit_video_pending = false;
+        self.ui.pending_smart_resize = Some(SmartResizeRequest::ManualScale {
+            factor,
+            video_w: vw,
+            video_h: vh,
+        });
+        ctx.request_repaint();
     }
 
     pub fn set_audio_only_mode(&mut self, enabled: bool) {
@@ -2342,23 +2966,35 @@ impl PlayerState {
                     PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
                     PlaylistSource::RemoteUri(u) => u.clone(),
                 };
+                let duration_sec = self
+                    .recent_history
+                    .iter()
+                    .find(|h| h.path == path_or_url)
+                    .map(|h| h.duration_sec)
+                    .filter(|&d| d > 0.5);
                 candy_core::playlist::io::ImportedEntry {
                     path_or_url,
                     title: Some(item.title.clone()),
-                    duration_sec: None,
+                    duration_sec,
                 }
             })
             .collect();
         let out = candy_core::playlist::io::export_m3u8(&entries);
-        match std::fs::write(path, out) {
-            Ok(()) => self.show_toast("已导出播放列表"),
-            Err(err) => self.show_toast_kind(format!("导出播放列表失败: {err}"), ToastKind::Warning, None),
+        match candy_core::config::atomic_write_bytes(path, out.as_bytes()) {
+            Ok(()) => self.show_toast_kind("已导出播放列表", ToastKind::Success, None),
+            Err(err) => self.show_toast_kind(
+                format!("导出播放列表失败: {err}"),
+                ToastKind::Warning,
+                None,
+            ),
         }
     }
 
     pub fn prune_missing_playlist_items(&mut self) {
         let before = self.playlist.len();
+        let snapshot_before = self.playlist.clone();
         let orig_cur = self.current_index;
+        let orig_stage = self.stage_mode;
         let active_is_missing = orig_cur.and_then(|i| self.playlist.get(i)).is_some_and(
             |e| matches!(&e.source, PlaylistSource::LocalFile(p) if !p.exists()),
         );
@@ -2385,11 +3021,15 @@ impl PlayerState {
             self.current_index = new_cur;
         }
         let removed = before.saturating_sub(self.playlist.len());
-        self.show_toast(if removed > 0 {
-            format!("已清理 {removed} 个失效项")
+        if removed > 0 {
+            self.ui.undo_deleted_playlist =
+                Some((snapshot_before, orig_cur, orig_stage, Instant::now()));
+            self.ui.undo_deleted_count = removed;
+            self.persist_playlist_async();
+            self.show_toast_kind(format!("已清理 {removed} 个失效项"), ToastKind::Success, None);
         } else {
-            "未发现失效媒体项".into()
-        });
+            self.show_toast("未发现失效媒体项");
+        }
     }
 
     pub fn move_selected_playlist_items(&mut self, delta: isize) {
@@ -2429,6 +3069,29 @@ impl PlayerState {
             }
         }
         self.current_index = cur_idx;
+        self.persist_playlist_async();
+    }
+
+    pub fn move_playlist_item(&mut self, from: usize, to: usize) {
+        let len = self.playlist.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let item = self.playlist.remove(from);
+        self.playlist.insert(to, item);
+        if let Some(cur) = self.current_index {
+            self.current_index = Some(if cur == from {
+                to
+            } else if from < cur && cur <= to {
+                cur - 1
+            } else if to <= cur && cur < from {
+                cur + 1
+            } else {
+                cur
+            });
+        }
+        self.ui.playlist_selected.clear();
+        self.persist_playlist_async();
     }
 
     pub fn add_sibling_episodes_for_index(&mut self, ctx: &egui::Context, index: usize) {
@@ -2501,6 +3164,7 @@ impl PlayerState {
             self.stage_mode,
             Instant::now(),
         ));
+        self.ui.undo_deleted_count = 1;
         let orig_cur = self.current_index;
         // Stop & persist resume position BEFORE mutating `self.playlist` when removing the active track!
         if orig_cur == Some(idx) {
@@ -2528,6 +3192,7 @@ impl PlayerState {
         {
             self.current_index = Some(cur - 1);
         }
+        self.persist_playlist_async();
     }
 
     pub fn remove_selected_playlist_items(&mut self) {
@@ -2542,6 +3207,7 @@ impl PlayerState {
             Instant::now(),
         ));
         let sel = std::mem::take(&mut self.ui.playlist_selected);
+        self.ui.undo_deleted_count = sel.len();
         let orig_cur = self.current_index;
         let active_removed = orig_cur.is_some_and(|c| sel.contains(&c));
         // Persist & stop BEFORE draining `self.playlist` so the active track's progress is never lost!
@@ -2567,6 +3233,7 @@ impl PlayerState {
             self.current_index = new_cur;
         }
         self.ui.playlist_select_mode = false;
+        self.persist_playlist_async();
     }
 
     pub fn clear_playlist_with_undo(&mut self) {
@@ -2574,6 +3241,7 @@ impl PlayerState {
             return;
         }
         self.playlist_gen = self.playlist_gen.wrapping_add(1);
+        self.ui.undo_deleted_count = self.playlist.len();
         self.ui.undo_deleted_playlist = Some((
             self.playlist.clone(),
             self.current_index,
@@ -2585,6 +3253,7 @@ impl PlayerState {
         self.playlist.clear();
         self.ui.playlist_selected.clear();
         self.ui.playlist_select_mode = false;
+        self.enqueue_db_write(DbWriteCmd::ClearPlaylist);
     }
 
     pub fn undo_playlist_delete(&mut self, ctx: &egui::Context) {
@@ -2594,6 +3263,7 @@ impl PlayerState {
             self.playlist = prev_list;
             self.current_index = prev_idx;
             self.ui.playlist_selected.clear();
+            self.persist_playlist_async();
             if was_stopped
                 && prev_stage != StageMode::Empty
                 && let Some(idx) = prev_idx
@@ -2658,6 +3328,7 @@ impl PlayerState {
         self.current_index = tagged.iter().position(|(is_cur, _)| *is_cur);
         self.playlist = tagged.into_iter().map(|(_, e)| e).collect();
         self.ui.playlist_selected.clear();
+        self.persist_playlist_async();
         let key = match mode {
             0 => "pl_sort_name_asc",
             1 => "pl_sort_name_desc",
@@ -2666,7 +3337,7 @@ impl PlayerState {
         };
         let label = self.i18n.tr(key).to_string();
         let msg = self.i18n.tr_fmt("hud_pl_sort_fmt", &[("mode", &label)]);
-        self.show_toast(msg);
+        self.show_toast_kind(msg, ToastKind::Success, None);
     }
 
     pub fn set_ab_loop_point(&mut self) {
@@ -2852,9 +3523,28 @@ impl PlayerState {
         if !self.settings.general.boss_key_enabled {
             return;
         }
-        let _ = self.engine.set_paused(true);
-        self.telemetry.paused = true;
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        self.ui.boss_hidden = !self.ui.boss_hidden;
+        if self.ui.boss_hidden {
+            let _ = self.engine.set_paused(true);
+            let _ = self.engine.set_muted(true);
+            self.telemetry.paused = true;
+            self.muted = true;
+            self.stealth_hidden = true;
+            if let Some(raw) = self.native_window_raw {
+                candy_platform::video_host::set_stealth_cloaked_raw(raw, true);
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        } else {
+            self.stealth_hidden = false;
+            if let Some(raw) = self.native_window_raw {
+                candy_platform::video_host::set_stealth_cloaked_raw(raw, false);
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        ctx.request_repaint();
     }
 
     pub fn toggle_pin(&mut self, ctx: &egui::Context) {
@@ -2866,7 +3556,15 @@ impl PlayerState {
         self.save_settings();
         let on_top = self.pin_mode != PinMode::Off;
         self.sync_window_always_on_top(ctx, false);
-        self.show_toast(if on_top { "窗口已置顶" } else { "已取消窗口置顶" });
+        self.show_toast_kind(
+            if on_top {
+                "窗口已置顶"
+            } else {
+                "已取消窗口置顶"
+            },
+            ToastKind::Success,
+            None,
+        );
     }
 
     pub fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
@@ -2875,9 +3573,17 @@ impl PlayerState {
         }
         self.is_fullscreen = !self.is_fullscreen;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.is_fullscreen));
+        if !self.is_fullscreen {
+            // Re-assert AlwaysOnTop when leaving OS fullscreen in case DWM/AppKit cleared it.
+            self.sync_window_always_on_top(ctx, true);
+        }
     }
 
     pub fn toggle_mini_mode(&mut self, ctx: &egui::Context) {
+        // Guard entering Mini Audio Mode strictly to Audio stage (never collapse Empty or active Video).
+        if !self.mini_mode && !self.is_audio_stage() {
+            return;
+        }
         let was_fullscreen = self.is_fullscreen;
         if was_fullscreen {
             self.is_fullscreen = false;
@@ -2951,12 +3657,20 @@ impl PlayerState {
         self.spawn_bg_dialog("candy-dlg-open-files", || {
             let exts: Vec<&'static str> = candy_core::associations::FORMAT_CATALOG
                 .iter()
-                .filter(|e| matches!(e.role, ExtensionMediaRole::Video | ExtensionMediaRole::Audio))
+                .filter(|e| {
+                    matches!(
+                        e.role,
+                        ExtensionMediaRole::Video
+                            | ExtensionMediaRole::Audio
+                            | ExtensionMediaRole::Playlist
+                    )
+                })
                 .map(|e| e.ext)
                 .collect();
             rfd::FileDialog::new()
-                .set_title("选择视频或音频文件 — CandyPlayer")
-                .add_filter("媒体文件", &exts)
+                .set_title("选择视频、音频或播放列表 — CandyPlayer")
+                .add_filter("媒体与播放列表", &exts)
+                .add_filter("所有文件", &["*"])
                 .pick_files()
                 .map(BgTaskResult::OpenFiles)
         });
@@ -2973,6 +3687,10 @@ impl PlayerState {
 
     pub fn resume_last_or_open(&mut self, ctx: &egui::Context) {
         if let Some(entry) = self.recent_history.first().cloned() {
+            if candy_network::is_remote_uri(&entry.path) || entry.path.contains("://") {
+                self.open_remote_uri(ctx, entry.path);
+                return;
+            }
             let p = PathBuf::from(&entry.path);
             if p.exists() {
                 self.ingest_paths(ctx, &[p], true);
@@ -2988,7 +3706,12 @@ impl PlayerState {
         {
             return custom.clone();
         }
-        self.data_dir.join("screenshots")
+        let default_dir = candy_core::config::settings::default_screenshot_dir();
+        if default_dir.as_os_str().is_empty() {
+            self.data_dir.join("screenshots")
+        } else {
+            default_dir
+        }
     }
 
     pub fn resolved_screenshot_dir(&self) -> PathBuf {
@@ -3098,12 +3821,13 @@ impl PlayerState {
                             self.playlist.extend(before_entries);
                             self.playlist.extend(after_entries);
                         }
+                        self.persist_playlist_async();
                         if notify {
                             let n_s = added_count.to_string();
                             let msg = self
                                 .i18n
                                 .tr_fmt("hud_siblings_added_fmt", &[("n", &n_s)]);
-                            self.show_toast(msg);
+                            self.show_toast_kind(msg, ToastKind::Success, None);
                         }
                     } else if notify {
                         let msg = self.i18n.tr("hud_siblings_none").to_string();
@@ -3186,7 +3910,7 @@ impl PlayerState {
                     if let Some(doc) = load_lyrics_from_file(&path) {
                         self.lyrics = Some(doc);
                         self.show_lyrics_panel = true;
-                        self.show_toast("已加载外挂歌词");
+                        self.show_toast_kind("已加载外挂歌词", ToastKind::Success, None);
                     } else {
                         self.show_toast_kind("歌词文件解析失败", ToastKind::Warning, None);
                     }
@@ -3194,7 +3918,7 @@ impl PlayerState {
                 BgTaskResult::ExternalAudio(path) => {
                     self.ui.dialog_open = false;
                     match self.engine.add_external_audio(&path) {
-                        Ok(()) => self.show_toast("已加载外挂音轨"),
+                        Ok(()) => self.show_toast_kind("已加载外挂音轨", ToastKind::Success, None),
                         Err(e) => {
                             self.show_toast_kind(format!("加载音轨失败: {e}"), ToastKind::Warning, None)
                         }
@@ -3203,7 +3927,7 @@ impl PlayerState {
                 BgTaskResult::ExternalSubtitle(path) => {
                     self.ui.dialog_open = false;
                     match self.engine.add_external_subtitle(&path) {
-                        Ok(()) => self.show_toast("已加载外挂字幕"),
+                        Ok(()) => self.show_toast_kind("已加载外挂字幕", ToastKind::Success, None),
                         Err(e) => {
                             self.show_toast_kind(format!("加载字幕失败: {e}"), ToastKind::Warning, None)
                         }
@@ -3221,7 +3945,7 @@ impl PlayerState {
                     self.ui.dialog_open = false;
                     self.settings.playback.screenshot_dir = Some(folder);
                     self.save_settings();
-                    self.show_toast("已更新截图保存目录");
+                    self.show_toast_kind("已更新截图保存目录", ToastKind::Success, None);
                 }
                 BgTaskResult::HeadFingerprint {
                     track_gen,
@@ -3242,6 +3966,7 @@ impl PlayerState {
                 }
                 BgTaskResult::ContactSheetDone(result) => {
                     self.ui.export_busy = false;
+                    self.ui.show_contact_sheet = false;
                     match result {
                         Ok(out) => self.show_toast_kind(
                             format!("缩略图已保存: {}", out.display()),
@@ -3257,6 +3982,7 @@ impl PlayerState {
                 }
                 BgTaskResult::GifExportDone(result) => {
                     self.ui.export_busy = false;
+                    self.ui.show_gif_snap = false;
                     match result {
                         Ok(out) => self.show_toast_kind(
                             format!("GIF 已导出: {}", out.display()),
@@ -3268,6 +3994,75 @@ impl PlayerState {
                             ToastKind::Warning,
                             None,
                         ),
+                    }
+                }
+                BgTaskResult::MediaInfoLoaded {
+                    track_gen,
+                    path,
+                    report,
+                } => {
+                    if self.ui.mediainfo_loading_for.as_ref() == Some(&path) {
+                        self.ui.mediainfo_loading_for = None;
+                    }
+                    if track_gen == self.track_gen {
+                        self.ui.mediainfo_cache = Some((path, report));
+                    }
+                }
+                BgTaskResult::PlaylistThumbLoaded { path, rgba, w, h } => {
+                    self.ui.playlist_thumbs_inflight.remove(&path);
+                    if self.ui.playlist_thumbs.len() >= 192 {
+                        self.ui.playlist_thumbs.clear();
+                    }
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba,
+                    );
+                    let tex = upload_texture(
+                        ctx,
+                        format!("candy_pl_thumb_{}", path.display()),
+                        img,
+                    );
+                    self.ui.playlist_thumbs.insert(path, tex);
+                }
+                BgTaskResult::PlaylistThumbFailed(path) => {
+                    self.ui.playlist_thumbs_inflight.remove(&path);
+                    self.ui.playlist_thumbs_failed.insert(path);
+                }
+                BgTaskResult::ScrubThumbLoaded {
+                    path,
+                    bucket_sec,
+                    rgba,
+                    w,
+                    h,
+                } => {
+                    let key = (path.clone(), bucket_sec);
+                    self.ui.scrub_thumb_inflight.remove(&key);
+                    if self.ui.scrub_thumb_cache.len() >= 64 {
+                        self.ui.scrub_thumb_cache.clear();
+                    }
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba,
+                    );
+                    let tex = upload_texture(
+                        ctx,
+                        format!("candy_scrub_{}_{}", path.display(), bucket_sec),
+                        img,
+                    );
+                    self.ui.scrub_thumb_cache.insert(key, tex);
+                }
+                BgTaskResult::ScrubThumbFailed(path, bucket_sec) => {
+                    let key = (path, bucket_sec);
+                    self.ui.scrub_thumb_inflight.remove(&key);
+                    self.ui.scrub_thumb_failed.insert(key);
+                }
+                BgTaskResult::GyroDetected { track_gen, label } => {
+                    if track_gen == self.track_gen {
+                        self.show_toast_kind(
+                            format!("检测到陀螺仪防抖元数据 ({label})"),
+                            ToastKind::Success,
+                            None,
+                        );
                     }
                 }
             }
@@ -3357,6 +4152,7 @@ impl PlayerState {
             let prev_hdr = self.telemetry.certification.is_hdr_active;
             let prev_surround = self.telemetry.audio_channels >= 6;
             self.telemetry = self.engine.poll_telemetry();
+            self.ui.secondary_sub_id = self.telemetry.secondary_sub_id;
             let just_loaded = self.telemetry.file_loaded && !prev_loaded;
             if self.telemetry.file_loaded || self.telemetry.duration_sec > 0.5 {
                 self.media_loaded = true;
@@ -3558,6 +4354,29 @@ impl PlayerState {
         // whenever a native OS file/folder dialog is open (`dialog_open == true`).
         self.sync_window_always_on_top(ctx, false);
 
+        // Smart Window Sizing (`OpenWindowBehavior::FitVideo` / `FitAspect`): trigger centered
+        // DPI-aware resize once decoded video dimensions (`>= 64×64`) arrive.
+        if self.ui.fit_video_pending
+            && self.stage_mode == StageMode::Video
+            && !self.audio_only_mode
+            && !self.mini_mode
+            && !self.is_fullscreen
+            && !self.is_maximized
+            && self.telemetry.video_width >= 64
+            && self.telemetry.video_height >= 64
+        {
+            self.ui.fit_video_pending = false;
+            let mode = self.settings.general.open_window_behavior;
+            if mode != candy_core::config::settings::OpenWindowBehavior::KeepWindow {
+                self.ui.pending_smart_resize = Some(SmartResizeRequest::AutoFit {
+                    mode,
+                    video_w: self.telemetry.video_width,
+                    video_h: self.telemetry.video_height,
+                });
+                ctx.request_repaint();
+            }
+        }
+
         if let Some(started) = self.backdrop_fade_started {
             let fade_secs = motion::backdrop_fade_secs();
             if !self.mini_mode && started.elapsed().as_secs_f32() < fade_secs + 0.05 {
@@ -3598,7 +4417,11 @@ impl PlayerState {
                     }
                     other => other,
                 };
-                self.execute_after_play_action(ctx, act);
+                // Arm cancelable 15-second safe countdown banner instead of abruptly quitting/sleeping.
+                self.ui.power_countdown_action = Some(act);
+                self.ui.power_countdown_until =
+                    Some(now + std::time::Duration::from_secs(15));
+                ctx.request_repaint();
             } else {
                 // Always schedule wakeup even on Empty stage or paused playback.
                 let rem = deadline
@@ -3683,24 +4506,33 @@ impl PlayerState {
                 self.telemetry.paused = true;
             }
             LoopMode::Sequential => {
-                let cur = self.current_index.unwrap_or(0);
-                let next_idx = if self.mini_mode {
-                    ((cur + 1)..self.playlist.len())
-                        .find(|&i| self.playlist[i].is_audio)
-                        .or_else(|| {
-                            let any_audio = self.playlist.iter().any(|e| e.is_audio);
-                            if !any_audio && cur + 1 < self.playlist.len() {
-                                Some(cur + 1)
-                            } else {
-                                None
-                            }
-                        })
-                } else if cur + 1 < self.playlist.len() {
-                    Some(cur + 1)
+                let queue = self.visible_playlist_indices();
+                let active_queue: Vec<usize> = if queue.is_empty() {
+                    (0..self.playlist.len()).collect()
                 } else {
-                    None
+                    queue
                 };
-                if let Some(next) = next_idx {
+                let cur_pos = self
+                    .current_index
+                    .and_then(|c| active_queue.iter().position(|&i| i == c));
+                let start_pos = cur_pos.map_or(0, |p| p + 1);
+                let mut skipped_missing = 0usize;
+                let mut next_valid = None;
+                for &idx in active_queue.iter().skip(start_pos) {
+                    if is_playlist_entry_playable(&self.playlist[idx]) {
+                        next_valid = Some(idx);
+                        break;
+                    }
+                    skipped_missing += 1;
+                }
+                if skipped_missing > 0 {
+                    self.show_toast_kind(
+                        format!("已跳过 {skipped_missing} 个失效文件"),
+                        ToastKind::Warning,
+                        None,
+                    );
+                }
+                if let Some(next) = next_valid {
                     self.play_index(ctx, next);
                 } else {
                     queue_finished = true;
@@ -3709,14 +4541,53 @@ impl PlayerState {
                 }
             }
             LoopMode::LoopPlaylist | LoopMode::Shuffle => {
-                if self.playlist.len() == 1 {
+                let queue = self.visible_playlist_indices();
+                let active_queue: Vec<usize> = if queue.is_empty() {
+                    (0..self.playlist.len()).collect()
+                } else {
+                    queue
+                };
+                if active_queue.len() <= 1 {
                     self.seek_to(0.0);
                     let _ = self.engine.set_paused(false);
                     self.telemetry.paused = false;
                     self.telemetry.eof_reached = false;
                     ctx.request_repaint();
-                } else if !self.playlist.is_empty() {
-                    self.step_playlist(ctx, 1);
+                } else {
+                    let cur_pos = self
+                        .current_index
+                        .and_then(|c| active_queue.iter().position(|&i| i == c))
+                        .unwrap_or(0);
+                    let len = active_queue.len();
+                    let mut skipped_missing = 0usize;
+                    let mut next_valid = None;
+                    let offset_base = if self.loop_mode == LoopMode::Shuffle && len > 2 {
+                        1 + (self.last_frame_instant.elapsed().subsec_nanos() as usize % (len - 1))
+                    } else {
+                        1
+                    };
+                    for step in 0..len {
+                        let cand_idx = active_queue[(cur_pos + offset_base + step) % len];
+                        if is_playlist_entry_playable(&self.playlist[cand_idx]) {
+                            next_valid = Some(cand_idx);
+                            break;
+                        }
+                        skipped_missing += 1;
+                    }
+                    if skipped_missing > 0 {
+                        self.show_toast_kind(
+                            format!("已跳过 {skipped_missing} 个失效文件"),
+                            ToastKind::Warning,
+                            None,
+                        );
+                    }
+                    if let Some(next) = next_valid {
+                        self.play_index(ctx, next);
+                    } else {
+                        queue_finished = true;
+                        let _ = self.engine.set_paused(true);
+                        self.telemetry.paused = true;
+                    }
                 }
             }
         }
@@ -3733,6 +4604,77 @@ impl PlayerState {
     }
 }
 
+fn is_playlist_entry_playable(entry: &PlaylistEntry) -> bool {
+    match &entry.source {
+        PlaylistSource::LocalFile(p) => p.is_file(),
+        PlaylistSource::RemoteUri(_) => true,
+    }
+}
+
+pub fn playlist_source_key(source: &PlaylistSource) -> String {
+    match source {
+        PlaylistSource::LocalFile(p) => p.to_string_lossy().into_owned(),
+        PlaylistSource::RemoteUri(u) => u.clone(),
+    }
+}
+
+/// Extract clean display title from HTTP/RTSP/SMB/WebDAV URLs or Windows UNC paths (`\\server\share\file.mkv`),
+/// stripping trailing `?query` and `#fragment` parameters (matches GPUI `controller.rs`).
+pub fn clean_remote_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_query = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches(['/', '\\']);
+    let leaf = without_query
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+    candy_core::util::percent_decode(leaf)
+}
+
+pub fn load_persisted_playlist(db_path: &Path) -> Vec<PlaylistEntry> {
+    let Ok(db) = candy_core::storage::db::LibraryDb::open(db_path) else {
+        return Vec::new();
+    };
+    let Ok(items) = candy_core::storage::playlist_repo::PlaylistRepo::new(db).list_all() else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .map(|item| {
+            let is_remote = item.origin != MediaOrigin::Local
+                || candy_network::is_remote_uri(&item.path)
+                || item.path.contains("://");
+            let source = if is_remote {
+                PlaylistSource::RemoteUri(item.path)
+            } else {
+                PlaylistSource::LocalFile(PathBuf::from(item.path))
+            };
+            let is_audio = item.media_kind == MediaKind::Audio;
+            PlaylistEntry {
+                source,
+                title: item.title,
+                subtitle: item.folder_group,
+                is_audio,
+                badge: if item.format_tags.is_empty() {
+                    if is_remote {
+                        "STREAM".into()
+                    } else if is_audio {
+                        "AUDIO".into()
+                    } else {
+                        "VIDEO".into()
+                    }
+                } else {
+                    item.format_tags
+                },
+            }
+        })
+        .collect()
+}
+
 fn ffmpeg_cmd() -> std::process::Command {
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
@@ -3742,6 +4684,44 @@ fn ffmpeg_cmd() -> std::process::Command {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     cmd
+}
+
+/// Extract a single RGBA video frame at `at_sec` scaled/padded into `w×h` using `ffmpeg` (no console window).
+fn extract_ffmpeg_frame_rgba(
+    src: &Path,
+    at_sec: u64,
+    w: u32,
+    h: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let vf = format!(
+        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black"
+    );
+    let out = ffmpeg_cmd()
+        .args([
+            "-ss",
+            &at_sec.to_string(),
+            "-i",
+            &src.to_string_lossy(),
+            "-an",
+            "-sn",
+            "-frames:v",
+            "1",
+            "-vf",
+            &vf,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    let expected = (w as usize) * (h as usize) * 4;
+    if out.status.success() && out.stdout.len() == expected {
+        Some((w, h, out.stdout))
+    } else {
+        None
+    }
 }
 
 fn run_ffmpeg_gif_export(
@@ -4231,5 +5211,24 @@ mod tests {
         assert!(!is_hwdec_effectively_active("no"));
         assert!(!is_hwdec_effectively_active("auto-safe"));
         assert!(!is_hwdec_effectively_active("auto-copy"));
+    }
+
+    #[test]
+    fn remote_title_and_source_key_normalize_urls_and_unc_paths() {
+        assert_eq!(
+            clean_remote_title("https://cdn.example.com/movies/Dune.Part.Two.2024.mkv?token=abc#t=10"),
+            "Dune.Part.Two.2024.mkv"
+        );
+        assert_eq!(
+            clean_remote_title(r"\\NAS01\Media\Anime\EP01.mkv"),
+            "EP01.mkv"
+        );
+        assert_eq!(clean_remote_title("http://stream.local/live/"), "live");
+        assert_eq!(
+            playlist_source_key(&PlaylistSource::RemoteUri(
+                "https://Example.COM/Video.MKV".into()
+            )),
+            "https://Example.COM/Video.MKV"
+        );
     }
 }

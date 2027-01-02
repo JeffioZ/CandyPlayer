@@ -35,7 +35,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
+    GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ScreenToClient, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use crate::windows::win_compat::{
@@ -921,6 +922,154 @@ impl DualLayerHdrHost {
         sync_video_underlay_to_ui(ui);
     }
 
+    /// Raw HWND stealth cloak helper (works for both D3D11 DualLayerHdrHost and Win7/OpenGL single-layer mode).
+    pub fn set_stealth_cloaked_raw(ui_hwnd_raw: isize, cloaked: bool) {
+        if ui_hwnd_raw == 0 {
+            return;
+        }
+        let prev = STEALTH_CLOAKED.swap(cloaked, Ordering::AcqRel);
+        if prev == cloaked {
+            return;
+        }
+        let val: i32 = if cloaked { 1 } else { 0 };
+        let ui = HWND(ui_hwnd_raw as *mut c_void);
+        let vid_raw = SLAVE_VIDEO_HWND.load(Ordering::SeqCst);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                ui,
+                DWMWA_CLOAK,
+                (&val as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            if vid_raw != 0 {
+                let vid = HWND(vid_raw as *mut c_void);
+                let _ = DwmSetWindowAttribute(
+                    vid,
+                    DWMWA_CLOAK,
+                    (&val as *const i32).cast(),
+                    size_of::<i32>() as u32,
+                );
+            }
+        }
+    }
+
+    /// Raw HWND fullscreen chrome helper (strips Win11 rounded corners & border in fullscreen on OpenGL fallback too).
+    pub fn set_fullscreen_chrome_raw(ui_hwnd_raw: isize, fullscreen: bool) {
+        if ui_hwnd_raw == 0 {
+            return;
+        }
+        if FULLSCREEN_CHROME_ACTIVE.swap(fullscreen, Ordering::AcqRel) == fullscreen {
+            return;
+        }
+        let ui = HWND(ui_hwnd_raw as *mut c_void);
+        unsafe {
+            let mini_active = MINI_TRANSPARENT_CHROME_ACTIVE.load(Ordering::Acquire);
+            let maximized = WORK_MAXIMIZED.load(Ordering::Acquire) || IsZoomed(ui).as_bool();
+            let corner: DWM_WINDOW_CORNER_PREFERENCE = if fullscreen || maximized || mini_active {
+                DWMWCP_DONOTROUND
+            } else {
+                DWMWCP_ROUND
+            };
+            if is_win11_or_later() {
+                let _ = DwmSetWindowAttribute(
+                    ui,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                );
+                let border_col =
+                    if fullscreen || mini_active || AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
+                        COLORREF(DWMWA_COLOR_NONE)
+                    } else {
+                        COLORREF(WINDOW_SUBTLE_BORDER_COLOR)
+                    };
+                let _ = DwmSetWindowAttribute(
+                    ui,
+                    DWMWA_BORDER_COLOR,
+                    (&border_col as *const COLORREF).cast(),
+                    size_of::<COLORREF>() as u32,
+                );
+            }
+        }
+    }
+
+    /// Query live OS cursor position in logical client coordinates (used during OLE external file drags
+    /// when `winit` does not emit `CursorMoved` events).
+    pub fn query_client_cursor_pos_raw(ui_hwnd_raw: isize) -> Option<(f32, f32)> {
+        if ui_hwnd_raw == 0 {
+            return None;
+        }
+        let ui = HWND(ui_hwnd_raw as *mut c_void);
+        let mut pt = POINT::default();
+        unsafe {
+            GetCursorPos(&mut pt).ok()?;
+            if !ScreenToClient(ui, &mut pt).as_bool() {
+                return None;
+            }
+            let scale = (dpi_for_window(ui).max(96) as f32) / 96.0;
+            Some((pt.x as f32 / scale, pt.y as f32 / scale))
+        }
+    }
+
+    /// Check whether the OS cursor currently resides inside the raw `HWND` bounds.
+    pub fn is_cursor_inside_window_raw(ui_hwnd_raw: isize) -> bool {
+        if ui_hwnd_raw == 0 {
+            return true;
+        }
+        let ui = HWND(ui_hwnd_raw as *mut c_void);
+        let mut pt = POINT::default();
+        let mut rc = RECT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok() && GetWindowRect(ui, &mut rc).is_ok() {
+                pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+            } else {
+                false
+            }
+        }
+    }
+
+    /// Raw HWND query returning `(cur_client_w, cur_client_h, work_max_client_w, work_max_client_h, dpi_scale)`.
+    pub fn query_client_and_work_metrics_raw(
+        ui_hwnd_raw: isize,
+    ) -> Option<(i32, i32, i32, i32, f32)> {
+        if ui_hwnd_raw == 0 {
+            return None;
+        }
+        let ui = HWND(ui_hwnd_raw as *mut c_void);
+        unsafe {
+            let mut wr = RECT::default();
+            let mut cr = RECT::default();
+            if GetWindowRect(ui, &mut wr).is_err() || GetClientRect(ui, &mut cr).is_err() {
+                return None;
+            }
+            let dpi_scale = dpi_for_window(ui).max(96) as f32 / 96.0;
+            let fw = (wr.right - wr.left) - (cr.right - cr.left);
+            let fh = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+            let work = query_work_area_at((wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2);
+            let max_cw = (work.width() - fw).max(480);
+            let max_ch = (work.height() - fh).max(270);
+            Some((cr.right - cr.left, cr.bottom - cr.top, max_cw, max_ch, dpi_scale))
+        }
+    }
+
+    /// Schedule a centered client resize on any subclassed `HWND` (D3D11 or OpenGL single-layer).
+    pub fn resize_client_centered_raw(
+        ui_hwnd_raw: isize,
+        target_cw: i32,
+        target_ch: i32,
+        restore_if_zoomed: bool,
+    ) {
+        if ui_hwnd_raw != 0 {
+            window_anim::schedule_client_centered_resize(
+                ui_hwnd_raw,
+                target_cw,
+                target_ch,
+                restore_if_zoomed,
+                0,
+            );
+        }
+    }
+
     /// Schedule a single-frame atomic centered client resize strictly outside the UI render borrow
     /// (avoids 1-frame DWM-vs-D3D11 phase-lag jitter on centered logos during multi-step `SetWindowPos` loops).
     pub fn resize_client_centered(&self, target_cw: i32, target_ch: i32, restore_if_zoomed: bool) {
@@ -1194,6 +1343,9 @@ unsafe extern "system" fn ui_master_subclass_proc(
 
     match msg {
         WM_COMMAND if handle_taskbar_wm_command(wparam.0) => {
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
             return LRESULT(0);
         }
         WM_CANDY_START_GEOM_TIMER => {
@@ -1354,8 +1506,28 @@ unsafe extern "system" fn single_layer_subclass_proc(
     if msg == taskbar_created_msg_id() && msg != 0 {
         notify_taskbar_button_created();
     }
-    if msg == WM_COMMAND && handle_taskbar_wm_command(wparam.0) {
-        return LRESULT(0);
+    match msg {
+        WM_COMMAND if handle_taskbar_wm_command(wparam.0) => {
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            return LRESULT(0);
+        }
+        WM_CANDY_START_GEOM_TIMER => {
+            window_anim::handle_start_geom_timer(hwnd);
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            if window_anim::handle_anim_timer_tick(hwnd, wparam.0, 0) {
+                return LRESULT(0);
+            }
+        }
+        WM_ENTERSIZEMOVE | WM_SIZING => window_anim::cancel_geom_anim(hwnd),
+        WM_EXITSIZEMOVE => {
+            window_anim::record_manual_size_move_exit(hwnd, AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed))
+        }
+        WM_DISPLAYCHANGE => handle_display_change_clamp(hwnd),
+        _ => {}
     }
     if msg == WM_ENTERSIZEMOVE {
         LAST_MOVING_X.store(i32::MIN, Ordering::Relaxed);
@@ -1373,6 +1545,14 @@ unsafe extern "system" fn single_layer_subclass_proc(
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     };
 
+    if msg == WM_GETMINMAXINFO && lparam.0 != 0 && AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
+        unsafe {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = 320;
+            mmi.ptMinTrackSize.y = 56;
+        }
+    }
+
     if msg == WM_DESTROY {
         let orig = ORIG_UI_WNDPROC.swap(0, Ordering::SeqCst);
         if orig != 0 {
@@ -1388,36 +1568,36 @@ fn apply_magnetic_snap_wm_moving(hwnd: HWND, lparam: LPARAM) {
     let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
     let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
     let scale = (dpi_for_window(hwnd).max(96) as f32) / 96.0;
-    let (inset_l, inset_t, inset_r, inset_b) = if AUDIO_MIN_SIZE_MODE.load(Ordering::Relaxed) {
-        mini_visible_insets_px(
-            scale,
-            MINI_LYRICS_OPEN.load(Ordering::Relaxed),
-            MINI_PLAYLIST_OPEN.load(Ordering::Relaxed),
-        )
-    } else {
-        unsafe {
-            let mut wr = RECT::default();
-            let mut ext = RECT::default();
-            if GetWindowRect(hwnd, &mut wr).is_ok()
-                && DwmGetWindowAttribute(
-                    hwnd,
-                    DWMWA_EXTENDED_FRAME_BOUNDS,
-                    (&mut ext as *mut RECT).cast(),
-                    size_of::<RECT>() as u32,
-                )
-                .is_ok()
-            {
-                (
-                    (ext.left - wr.left).max(0),
-                    (ext.top - wr.top).max(0),
-                    (wr.right - ext.right).max(0),
-                    (wr.bottom - ext.bottom).max(0),
-                )
-            } else {
-                (0, 0, 0, 0)
+    // The unified shell dynamically sizes the Mini Bar window to its exact visible capsule bounds
+    // (`58dp`/`108dp`/`238dp`/`286dp`) rather than using a fixed 286dp region-clipped HWND, so
+    // visible insets are zero while Mini transparent chrome is active.
+    let (inset_l, inset_t, inset_r, inset_b) =
+        if MINI_TRANSPARENT_CHROME_ACTIVE.load(Ordering::Acquire) {
+            (0, 0, 0, 0)
+        } else {
+            unsafe {
+                let mut wr = RECT::default();
+                let mut ext = RECT::default();
+                if GetWindowRect(hwnd, &mut wr).is_ok()
+                    && DwmGetWindowAttribute(
+                        hwnd,
+                        DWMWA_EXTENDED_FRAME_BOUNDS,
+                        (&mut ext as *mut RECT).cast(),
+                        size_of::<RECT>() as u32,
+                    )
+                    .is_ok()
+                {
+                    (
+                        (ext.left - wr.left).max(0),
+                        (ext.top - wr.top).max(0),
+                        (wr.right - ext.right).max(0),
+                        (wr.bottom - ext.bottom).max(0),
+                    )
+                } else {
+                    (0, 0, 0, 0)
+                }
             }
-        }
-    };
+        };
     let vis_l = rc.left + inset_l;
     let vis_t = rc.top + inset_t;
     let vis_r = rc.right - inset_r;

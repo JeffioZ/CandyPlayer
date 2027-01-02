@@ -6,10 +6,12 @@
 //! - `ContactSheetModal` (`620×524` — right header `[3×3 | 4×4 | 5×5]` + info toggle + scrollable 16:9 tile grid)
 //! - `GifSnapModal` (`460×398` — clamped start time steppers + duration/width/fps segmented pills + local check).
 
-use crate::components::icons::{IconKind, icon_button, paint_icon_in_rect, toggle_switch};
+use crate::components::icons::{
+    IconKind, icon_button, paint_icon_in_rect, toggle_switch, toggle_switch_ex,
+};
 use crate::components::widgets::{
     ButtonTone, ghost_button, kbd_badge_inline, modal_footer_bar, modal_header_bar,
-    paint_text_centered_y, paint_top_specular_line, pill_group, popover_divider_row,
+    paint_text_centered_y, paint_top_specular_line, pill_group_ex, popover_divider_row,
     primary_button, secondary_button, show_modal_dialog, truncate_text_to_width,
 };
 use crate::state::{PlayerState, PlaylistSource, parse_time_input};
@@ -211,11 +213,25 @@ pub fn render_folder_import_modal(
                                     );
                                 });
                             ui.add_space(14.0);
+                            let row_w = ui.available_width();
+                            let row_rect = Rect::from_min_size(
+                                ui.cursor().min,
+                                Vec2::new(row_w, 46.0),
+                            );
+                            let mut switch_clicked = false;
                             ui.allocate_ui_with_layout(
-                                Vec2::new(ui.available_width(), 46.0),
+                                Vec2::new(row_w, 46.0),
                                 Layout::right_to_left(Align::Center),
                                 |ui| {
-                                    toggle_switch(ui, &mut state.ui.folder_import_remember, tokens);
+                                    if toggle_switch(
+                                        ui,
+                                        &mut state.ui.folder_import_remember,
+                                        tokens,
+                                    )
+                                    .clicked()
+                                    {
+                                        switch_clicked = true;
+                                    }
                                     ui.add_space(12.0);
                                     ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -232,6 +248,18 @@ pub fn render_folder_import_modal(
                                     });
                                 },
                             );
+                            let row_resp = ui.interact(
+                                row_rect,
+                                Id::unique("candy_folder_remember_row"),
+                                Sense::click(),
+                            );
+                            if row_resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if row_resp.clicked() && !switch_clicked {
+                                state.ui.folder_import_remember =
+                                    !state.ui.folder_import_remember;
+                            }
                         });
                 });
 
@@ -257,18 +285,21 @@ pub fn render_folder_import_modal(
 
     if scrim_clicked || choice == Some(0) {
         state.pending_folder_import = None;
-        state.pending_folder_remaining.clear();
+        state.ui.folder_import_remember = false;
+        state.advance_pending_folder_queue(ctx);
     } else if choice == Some(1) {
         if state.ui.folder_import_remember {
             state.settings.playback.folder_drop_behavior = FolderDropBehavior::CurrentOnly;
             state.save_settings();
         }
+        state.ui.folder_import_remember = false;
         state.confirm_folder_import(ctx, false);
     } else if choice == Some(2) {
         if state.ui.folder_import_remember {
             state.settings.playback.folder_drop_behavior = FolderDropBehavior::IncludeSubfolders;
             state.save_settings();
         }
+        state.ui.folder_import_remember = false;
         state.confirm_folder_import(ctx, true);
     }
 }
@@ -514,10 +545,20 @@ pub fn render_goto_time_modal(
                                         }
                                         if ui.input(|i| i.key_pressed(Key::Escape)) {
                                             close = true;
-                                        } else if ui.input(|i| i.key_pressed(Key::Enter))
-                                            && let Some(sec) = valid_sec
-                                        {
-                                            jump_target = Some(sec);
+                                        } else if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                            if let Some(sec) = valid_sec {
+                                                jump_target = Some(sec);
+                                            } else if !trimmed.is_empty() {
+                                                let msg = state
+                                                    .i18n
+                                                    .tr("hud_invalid_time")
+                                                    .to_string();
+                                                state.show_toast_kind(
+                                                    msg,
+                                                    crate::state::ToastKind::Warning,
+                                                    None,
+                                                );
+                                            }
                                         }
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             ui.add(
@@ -671,11 +712,15 @@ pub fn render_quick_search_modal(
         subtitle: String,
         badge: String,
         playlist_idx: Option<usize>,
-        history_path: Option<PathBuf>,
+        history_raw: Option<String>,
     }
 
-    // Collect deduplicated playlist + SQLite history hits.
+    // Collect deduplicated playlist + SQLite history hits with multi-token whitespace matching.
     let q = state.ui.quick_search_query.trim().to_ascii_lowercase();
+    let tokens_q: Vec<&str> = q.split_whitespace().collect();
+    let matches_all = |hay: &str| -> bool {
+        tokens_q.is_empty() || tokens_q.iter().all(|tok| hay.contains(tok))
+    };
     let mut seen_keys: HashSet<String> = HashSet::new();
     let mut hits: Vec<QuickSearchHit> = Vec::new();
     for (idx, item) in state.playlist.iter().enumerate() {
@@ -683,12 +728,15 @@ pub fn render_quick_search_modal(
             PlaylistSource::LocalFile(p) => p.to_string_lossy().to_ascii_lowercase(),
             PlaylistSource::RemoteUri(u) => u.to_ascii_lowercase(),
         };
+        let hay = format!(
+            "{} {} {} {}",
+            item.title.to_ascii_lowercase(),
+            item.subtitle.to_ascii_lowercase(),
+            item.badge.to_ascii_lowercase(),
+            key
+        );
         seen_keys.insert(key);
-        if q.is_empty()
-            || item.title.to_ascii_lowercase().contains(&q)
-            || item.subtitle.to_ascii_lowercase().contains(&q)
-            || item.badge.to_ascii_lowercase().contains(&q)
-        {
+        if matches_all(&hay) {
             hits.push(QuickSearchHit {
                 title: item.title.clone(),
                 subtitle: if item.subtitle.is_empty() {
@@ -698,22 +746,24 @@ pub fn render_quick_search_modal(
                 },
                 badge: item.badge.clone(),
                 playlist_idx: Some(idx),
-                history_path: None,
+                history_raw: None,
             });
         }
     }
     for h in &state.recent_history {
-        if seen_keys.contains(&h.path.to_ascii_lowercase()) {
+        let key = h.path.to_ascii_lowercase();
+        if seen_keys.contains(&key) {
             continue;
         }
-        if q.is_empty() || h.title.to_ascii_lowercase().contains(&q) {
+        let hay = format!("{} {}", h.title.to_ascii_lowercase(), key);
+        if matches_all(&hay) {
             let pos = h.duration_sec * f64::from(h.progress_ratio);
             hits.push(QuickSearchHit {
                 title: h.title.clone(),
                 subtitle: format!("{recent_tag} · {}", format_timecode(pos)),
                 badge: recent_tag.clone(),
                 playlist_idx: None,
-                history_path: Some(PathBuf::from(&h.path)),
+                history_raw: Some(h.path.clone()),
             });
         }
     }
@@ -736,11 +786,11 @@ pub fn render_quick_search_modal(
     }
     let pointer_moved = ctx.input(|i| i.pointer.delta().length_sq() > 0.5);
 
-    let mut activate: Option<(Option<usize>, Option<PathBuf>)> = None;
+    let mut activate: Option<(Option<usize>, Option<String>)> = None;
     if ctx.input(|i| i.key_pressed(Key::Enter))
         && let Some(hit) = hits.get(state.ui.quick_search_selected)
     {
-        activate = Some((hit.playlist_idx, hit.history_path.clone()));
+        activate = Some((hit.playlist_idx, hit.history_raw.clone()));
     }
 
     let card_pos = Pos2::new(
@@ -805,6 +855,9 @@ pub fn render_quick_search_modal(
                                             .hint_text(&placeholder)
                                             .desired_width((ui.available_width() - 48.0).max(80.0)),
                                     );
+                                    if te.changed() {
+                                        state.ui.quick_search_selected = 0;
+                                    }
                                     te.request_focus();
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         kbd_badge_inline(ui, "Esc", tokens);
@@ -975,7 +1028,7 @@ pub fn render_quick_search_modal(
                                         }
                                         if resp.clicked() {
                                             activate =
-                                                Some((hit.playlist_idx, hit.history_path.clone()));
+                                                Some((hit.playlist_idx, hit.history_raw.clone()));
                                         }
                                     }
                                 }
@@ -1064,19 +1117,25 @@ pub fn render_quick_search_modal(
         });
     ctx.move_to_top(qs_card_resp.response.layer_id);
 
-    if let Some((pi, rp)) = activate {
+    if let Some((pi, raw_opt)) = activate {
         state.ui.show_quick_search = false;
         if let Some(idx) = pi {
             state.play_index(ctx, idx);
-        } else if let Some(p) = rp {
-            if p.exists() {
-                state.ingest_paths(ctx, &[p], true);
+        } else if let Some(raw) = raw_opt {
+            if candy_network::is_remote_uri(&raw) || raw.contains("://") {
+                state.open_remote_uri(ctx, raw);
             } else {
-                state.ui.error_card = Some((
-                    state.i18n.tr("err_file_missing_title").to_string(),
-                    p.display().to_string(),
-                    Some(p.to_string_lossy().into_owned()),
-                ));
+                let p = PathBuf::from(&raw);
+                if p.exists() {
+                    state.ingest_paths(ctx, &[p], true);
+                } else {
+                    state.ui.error_card_is_danger = false;
+                    state.ui.error_card = Some((
+                        state.i18n.tr("err_file_missing_title").to_string(),
+                        state.i18n.tr("err_file_missing_body").to_string(),
+                        Some(raw),
+                    ));
+                }
             }
         }
     } else if scrim_clicked || ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -1092,14 +1151,27 @@ pub fn render_contact_sheet_modal(
     tokens: &ThemeTokens,
 ) {
     let mut action: Option<u8> = None;
+    let busy = state.ui.export_busy;
+    let is_local = matches!(
+        state
+            .current_index
+            .and_then(|i| state.playlist.get(i))
+            .map(|e| &e.source),
+        Some(PlaylistSource::LocalFile(_))
+    );
     let dims = [3usize, 4, 5][state.ui.contact_sheet_grid.min(2)];
     let dur = state.active_duration_sec().max(1.0);
     let total_tiles = dims * dims;
+    let tile_timestamps = candy_engine::thumbnail::plan_contact_sheet_timestamps(dur, dims);
     let tiles_s = total_tiles.to_string();
 
     let title = state.i18n.tr("modal_contact_sheet").to_string();
     let info_lbl = state.i18n.tr("cs_header_info").to_string();
-    let footer_lbl = state.i18n.tr_fmt("cs_footer_fmt", &[("n", &tiles_s)]);
+    let footer_lbl = if busy {
+        state.i18n.tr("cs_generating").to_string()
+    } else {
+        state.i18n.tr_fmt("cs_footer_fmt", &[("n", &tiles_s)])
+    };
     let save_lbl = state.i18n.tr("action_save_image").to_string();
     let cancel_lbl = state.i18n.tr("action_cancel").to_string();
     let media_name = if state.filename.is_empty() {
@@ -1138,28 +1210,33 @@ pub fn render_contact_sheet_modal(
                             13.0,
                             tokens,
                             false,
-                            false,
+                            busy,
                         )
                         .clicked()
                         {
                             action = Some(0);
                         }
-                        toggle_switch(ui, &mut state.ui.contact_sheet_header, tokens);
+                        toggle_switch_ex(ui, &mut state.ui.contact_sheet_header, busy, tokens);
                         if !narrow_hdr {
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(&info_lbl)
                                         .size(FONT_SM)
-                                        .color(tokens.fg_secondary),
+                                        .color(if busy {
+                                            tokens.fg_muted
+                                        } else {
+                                            tokens.fg_secondary
+                                        }),
                                 )
                                 .wrap_mode(egui::TextWrapMode::Extend),
                             );
                             ui.add_space(4.0);
                         }
-                        if let Some(g) = pill_group(
+                        if let Some(g) = pill_group_ex(
                             ui,
                             &["3×3", "4×4", "5×5"],
                             Some(state.ui.contact_sheet_grid),
+                            busy,
                             tokens,
                         ) {
                             state.ui.contact_sheet_grid = g;
@@ -1263,7 +1340,7 @@ pub fn render_contact_sheet_modal(
                                     }
                                     for col in 0..dims {
                                         let idx = row * dims + col;
-                                        let ts = dur * ((idx as f64 + 0.5) / (total_tiles as f64));
+                                        let ts = tile_timestamps.get(idx).copied().unwrap_or(0.0);
                                         let (tr, _) = ui.allocate_exact_size(
                                             Vec2::new(tile_w, tile_h),
                                             Sense::hover(),
@@ -1295,19 +1372,19 @@ pub fn render_contact_sheet_modal(
             modal_footer_bar(ui, tokens, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let busy_lbl = if state.ui.export_busy {
+                    let busy_lbl = if busy {
                         state.i18n.tr("action_generating").to_string()
                     } else {
                         save_lbl.clone()
                     };
-                    if primary_button(ui, &busy_lbl, state.ui.export_busy, tokens).clicked() {
+                    if primary_button(ui, &busy_lbl, busy || !is_local, tokens).clicked() {
                         action = Some(1);
                     }
                     if secondary_button(
                         ui,
                         &cancel_lbl,
                         ButtonTone::Normal,
-                        false,
+                        busy,
                         tokens,
                     )
                     .clicked()
@@ -1319,7 +1396,11 @@ pub fn render_contact_sheet_modal(
                             egui::Label::new(
                                 egui::RichText::new(&footer_lbl)
                                     .size(FONT_XS)
-                                    .color(tokens.fg_muted),
+                                    .color(if busy {
+                                        tokens.accent_primary
+                                    } else {
+                                        tokens.fg_muted
+                                    }),
                             )
                             .truncate(),
                         );
@@ -1329,11 +1410,10 @@ pub fn render_contact_sheet_modal(
         },
     );
 
-    if scrim_clicked || action == Some(0) {
+    if !busy && (scrim_clicked || action == Some(0)) {
         state.ui.show_contact_sheet = false;
-    } else if action == Some(1) {
+    } else if !busy && action == Some(1) {
         state.export_contact_sheet_async();
-        state.ui.show_contact_sheet = false;
     }
 }
 
@@ -1345,6 +1425,7 @@ pub fn render_gif_snap_modal(
     tokens: &ThemeTokens,
 ) {
     let mut action: Option<u8> = None;
+    let busy = state.ui.export_busy;
     let durs = [2u32, 3, 5, 8, 10];
     let dur_s = durs[state.ui.gif_duration_idx.min(durs.len() - 1)];
     let total_dur = state.active_duration_sec();
@@ -1371,7 +1452,7 @@ pub fn render_gif_snap_modal(
     let lbl_width = state.i18n.tr("gif_width").to_string();
     let lbl_fps = state.i18n.tr("gif_fps").to_string();
     let lbl_local_only = state.i18n.tr("gif_local_only").to_string();
-    let lbl_export = if state.ui.export_busy {
+    let lbl_export = if busy {
         state.i18n.tr("action_exporting").to_string()
     } else {
         state.i18n.tr("action_export_gif").to_string()
@@ -1379,9 +1460,13 @@ pub fn render_gif_snap_modal(
     let lbl_cancel = state.i18n.tr("action_cancel").to_string();
     let start_tc = format_timecode(state.ui.gif_start_sec);
     let end_tc = format_timecode(end_sec);
-    let footer_lbl = state
-        .i18n
-        .tr_fmt("gif_save_folder_fmt", &[("start", &start_tc), ("end", &end_tc)]);
+    let footer_lbl = if busy {
+        state.i18n.tr("action_exporting").to_string()
+    } else {
+        state
+            .i18n
+            .tr_fmt("gif_save_folder_fmt", &[("start", &start_tc), ("end", &end_tc)])
+    };
 
     let nominal_h = if is_local { 282.0f32 } else { 308.0f32 };
     let clamped_h = nominal_h.min((stage_rect.height() - 32.0).max(180.0)).round();
@@ -1395,9 +1480,47 @@ pub fn render_gif_snap_modal(
         clamped_h,
         tokens,
         |ui| {
-            if modal_header_bar(ui, &mut state.icons, &title, tokens) {
-                action = Some(0);
-            }
+            let w = ui.available_width();
+            Frame::new()
+                .inner_margin(Margin::symmetric(20, 9))
+                .show(ui, |ui| {
+                    ui.set_width((w - 40.0).max(120.0));
+                    ui.set_min_height(30.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(
+                            ui,
+                            &mut state.icons,
+                            IconKind::Close,
+                            28.0,
+                            13.0,
+                            tokens,
+                            false,
+                            busy,
+                        )
+                        .clicked()
+                        {
+                            action = Some(0);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&title)
+                                        .font(font_semibold(FONT_MD))
+                                        .color(tokens.fg_primary),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
+            let hy = ui.cursor().top();
+            ui.painter().line_segment(
+                [
+                    Pos2::new(ui.cursor().left(), hy),
+                    Pos2::new(ui.cursor().left() + w, hy),
+                ],
+                Stroke::new(1.0, tokens.border_subtle),
+            );
             ScrollArea::vertical()
                 .id_salt("candy_gif_snap_scroll")
                 .max_height(body_h)
@@ -1410,13 +1533,13 @@ pub fn render_gif_snap_modal(
                             ui.set_width(ui.available_width());
                             popover_divider_row(ui, &lbl_start, false, tokens, |ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                if secondary_button(ui, &lbl_cur, ButtonTone::Normal, false, tokens)
+                                if secondary_button(ui, &lbl_cur, ButtonTone::Normal, busy, tokens)
                                     .clicked()
                                 {
                                     state.ui.gif_start_sec =
                                         state.active_position_sec().clamp(0.0, max_start);
                                 }
-                                if secondary_button(ui, "+1s", ButtonTone::Normal, false, tokens)
+                                if secondary_button(ui, "+1s", ButtonTone::Normal, busy, tokens)
                                     .clicked()
                                 {
                                     state.ui.gif_start_sec =
@@ -1431,37 +1554,40 @@ pub fn render_gif_snap_modal(
                                     )
                                     .wrap_mode(egui::TextWrapMode::Extend),
                                 );
-                                if secondary_button(ui, "−1s", ButtonTone::Normal, false, tokens)
+                                if secondary_button(ui, "−1s", ButtonTone::Normal, busy, tokens)
                                     .clicked()
                                 {
                                     state.ui.gif_start_sec = (state.ui.gif_start_sec - 1.0).max(0.0);
                                 }
                             });
                             popover_divider_row(ui, &lbl_dur, false, tokens, |ui| {
-                                if let Some(i) = pill_group(
+                                if let Some(i) = pill_group_ex(
                                     ui,
                                     &["2s", "3s", "5s", "8s", "10s"],
                                     Some(state.ui.gif_duration_idx),
+                                    busy,
                                     tokens,
                                 ) {
                                     state.ui.gif_duration_idx = i;
                                 }
                             });
                             popover_divider_row(ui, &lbl_width, false, tokens, |ui| {
-                                if let Some(i) = pill_group(
+                                if let Some(i) = pill_group_ex(
                                     ui,
                                     &["480px", "640px", "720px"],
                                     Some(state.ui.gif_width_idx),
+                                    busy,
                                     tokens,
                                 ) {
                                     state.ui.gif_width_idx = i;
                                 }
                             });
                             popover_divider_row(ui, &lbl_fps, true, tokens, |ui| {
-                                if let Some(i) = pill_group(
+                                if let Some(i) = pill_group_ex(
                                     ui,
                                     &["10 fps", "15 fps", "24 fps"],
                                     Some(state.ui.gif_fps_idx),
+                                    busy,
                                     tokens,
                                 ) {
                                     state.ui.gif_fps_idx = i;
@@ -1484,7 +1610,7 @@ pub fn render_gif_snap_modal(
                     if primary_button(
                         ui,
                         &lbl_export,
-                        !is_local || state.ui.export_busy,
+                        !is_local || busy,
                         tokens,
                     )
                     .clicked()
@@ -1495,7 +1621,7 @@ pub fn render_gif_snap_modal(
                         ui,
                         &lbl_cancel,
                         ButtonTone::Normal,
-                        false,
+                        busy,
                         tokens,
                     )
                     .clicked()
@@ -1508,7 +1634,11 @@ pub fn render_gif_snap_modal(
                                 egui::RichText::new(&footer_lbl)
                                     .size(FONT_XS)
                                     .monospace()
-                                    .color(tokens.fg_muted),
+                                    .color(if busy {
+                                        tokens.accent_primary
+                                    } else {
+                                        tokens.fg_muted
+                                    }),
                             )
                             .truncate(),
                         );
@@ -1518,10 +1648,9 @@ pub fn render_gif_snap_modal(
         },
     );
 
-    if scrim_clicked || action == Some(0) {
+    if !busy && (scrim_clicked || action == Some(0)) {
         state.ui.show_gif_snap = false;
-    } else if action == Some(1) {
+    } else if !busy && action == Some(1) {
         state.export_gif_clip_async();
-        state.ui.show_gif_snap = false;
     }
 }

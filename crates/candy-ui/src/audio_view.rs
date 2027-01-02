@@ -70,16 +70,16 @@ pub fn render_audio_stage(state: &mut PlayerState, ui: &mut Ui, rect: Rect) {
         ),
     );
 
-    // rule: only split 2-column lyrics when lyrics actually exist & safe width >= 620px!
-    let split_lyrics =
-        state.show_lyrics_panel && state.lyrics.is_some() && safe.width() >= 620.0;
+    // rule: only split 2-column lyrics when non-empty lyrics actually exist & safe width >= 620px!
+    let has_lyrics = state.lyrics.as_ref().is_some_and(|d| !d.lines.is_empty());
+    let split_lyrics = state.show_lyrics_panel && has_lyrics && safe.width() >= 620.0;
     let compact_horizontal = !split_lyrics && safe.height() < 370.0 && safe.width() >= 360.0;
     let show_meta_strip = safe.height() >= 230.0;
 
     let has_sub = !state.track_artist.is_empty() || !state.track_album.is_empty();
     let has_spec = show_meta_strip && !state.track_spec_badge.is_empty();
     let is_audio_only = state.audio_only_mode;
-    let no_lyrics = state.lyrics.is_none();
+    let no_lyrics = !has_lyrics;
     let est_meta_height = |include_lyrics_btn: bool| -> f32 {
         let has_actions = is_audio_only || (include_lyrics_btn && no_lyrics);
         24.0 + if has_sub { 24.0 } else { 0.0 }
@@ -346,9 +346,11 @@ fn draw_track_meta(
     if show_meta_strip && !state.track_spec_badge.is_empty() {
         ui.add_space(10.0);
         let engine_note = if state.settings.av.exclusive_bit_perfect {
-            state.i18n.tr("specs_chain_bit_perfect")
+            state.i18n.tr("specs_chain_bit_perfect").to_string()
+        } else if state.settings.av.replay_gain {
+            format!("{} · ReplayGain", state.i18n.tr("specs_chain_sox_float"))
         } else {
-            state.i18n.tr("specs_chain_sox_float")
+            state.i18n.tr("specs_chain_sox_float").to_string()
         };
         let strip_text = format!("{} · {}", state.track_spec_badge, engine_note);
         let font = font_medium(FONT_XS);
@@ -536,116 +538,198 @@ fn draw_lyrics_panel(state: &mut PlayerState, ui: &mut Ui, rect: Rect, tokens: &
         .flatten()
         .is_some_and(|until| now < until);
 
-    let (active_idx, should_auto_scroll) = {
+    let active_idx = {
         let doc = state.lyrics.as_ref().expect("checked is_some above");
-        let active_idx = if doc.is_timed {
+        if doc.is_timed {
             doc.lines
                 .iter()
                 .rposition(|l| l.start_ms <= pos_ms)
                 .unwrap_or(0)
         } else {
             0
-        };
-        let should_auto_scroll =
-            doc.is_timed && !manual_paused && state.ui.last_lyric_active_idx != Some(active_idx);
-        (active_idx, should_auto_scroll)
+        }
     };
-    state.ui.last_lyric_active_idx = Some(active_idx);
-
-    let mut seek_target: Option<f64> = None;
     let track_gen = state.track_gen;
     let cur_idx = state.current_index;
+    let target_offset_id = Id::unique(("candy_lrc_target_y", cur_idx, track_gen));
+    let cur_offset_id = Id::unique(("candy_lrc_cur_y", cur_idx, track_gen));
+    let last_tick_id = Id::unique(("candy_lrc_last_tick", cur_idx, track_gen));
+    let hover_line_id = Id::unique(("candy_lrc_hovered_idx", cur_idx, track_gen));
+    let prev_hovered_idx: Option<usize> = ui.ctx().data(|d| d.get_temp(hover_line_id)).flatten();
+
+    let mut applied_scroll_y: Option<f32> = None;
+    if !manual_paused {
+        let target_y: Option<f32> = ui.ctx().data(|d| d.get_temp(target_offset_id)).flatten();
+        let cur_y: Option<f32> = ui.ctx().data(|d| d.get_temp(cur_offset_id)).flatten();
+        if let (Some(ty), Some(cy)) = (target_y, cur_y) {
+            let diff = ty - cy;
+            if diff.abs() > 0.5 {
+                let last_t: Instant = ui
+                    .ctx()
+                    .data(|d| d.get_temp(last_tick_id))
+                    .unwrap_or(now);
+                let dt = now.saturating_duration_since(last_t).as_secs_f32().clamp(0.001, 0.05);
+                let next_y = if crate::components::motion::is_reduced_motion() {
+                    ty
+                } else {
+                    let alpha = 1.0 - (-10.5 * dt).exp();
+                    cy + diff * alpha
+                };
+                applied_scroll_y = Some(next_y);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(cur_offset_id, Some(next_y));
+                    d.insert_temp(last_tick_id, now);
+                });
+                if (ty - next_y).abs() > 0.5 {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+    } else {
+        // Keep last_lyric_active_idx un-updated while manually paused so once the 3.5s pause
+        // ends, the scroller smoothly re-centers on the current active line!
+        if let Some(until) = ui
+            .ctx()
+            .data(|d| d.get_temp::<Option<Instant>>(manual_pause_id))
+            .flatten()
+        {
+            let rem = until.saturating_duration_since(now).max(Duration::from_millis(40));
+            ui.ctx().request_repaint_after(rem);
+        }
+    }
+
+    let mut seek_target: Option<f64> = None;
+    let mut new_hovered_idx: Option<usize> = None;
+    let mut active_row_center_in_content: Option<f32> = None;
     if let Some(doc) = state.lyrics.as_ref() {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            ScrollArea::vertical()
+            let mut sa = ScrollArea::vertical()
                 .id_salt(("candy_lrc_scroller", cur_idx, track_gen))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add_space(rect.height() * 0.22);
-                    // Shrink row width by `32px` (16px padding + 8px scrollbar clearance) so lines never clip scrollbar.
-                    let row_w = (rect.width() - 32.0).max(120.0);
-                    let edge_zone = 36.0f32;
-                    for (idx, line) in doc.lines.iter().enumerate() {
-                        let is_active = doc.is_timed && idx == active_idx;
-                        let dist = idx.abs_diff(active_idx);
-                        // focal depth opacity ladder: 1.0 / 0.48 / 0.31 / 0.20 (untimed = 1.0)
-                        let base_opacity = if !doc.is_timed || is_active {
-                            1.0
-                        } else {
-                            match dist {
-                                1 => 0.48,
-                                2 => 0.31,
-                                _ => 0.20,
-                            }
-                        };
-                        // Per-line smoothstep alpha attenuation near top/bottom edges replaces
-                        // opaque scroll-fade rectangles (eliminates muddy dark bars over audio backdrop!).
-                        let approx_cy = ui.cursor().top() + main_px * 0.85;
-                        let edge_d = (approx_cy - rect.top())
-                            .min(rect.bottom() - approx_cy)
-                            .max(0.0);
-                        let t_edge = (edge_d / edge_zone).clamp(0.0, 1.0);
-                        let edge_fade = t_edge * t_edge * (3.0 - 2.0 * t_edge);
-                        let opacity = (base_opacity * (0.06 + 0.94 * edge_fade)).clamp(0.04, 1.0);
+                .auto_shrink([false, false]);
+            if let Some(y) = applied_scroll_y {
+                sa = sa.vertical_scroll_offset(y);
+            }
+            let out = sa.show(ui, |ui| {
+                let content_top = ui.cursor().top();
+                ui.add_space(rect.height() * 0.22);
+                // Shrink row width by `32px` (16px padding + 8px scrollbar clearance) so lines never clip scrollbar.
+                let row_w = (rect.width() - 32.0).max(120.0);
+                let edge_zone = 36.0f32;
+                for (idx, line) in doc.lines.iter().enumerate() {
+                    let is_active = doc.is_timed && idx == active_idx;
+                    let is_hovered_line = doc.is_timed && prev_hovered_idx == Some(idx);
+                    let dist = idx.abs_diff(active_idx);
+                    // focal depth opacity ladder: 1.0 / 0.48 / 0.31 / 0.20 (hovered dimmed -> 0.92!)
+                    let base_opacity = if !doc.is_timed || is_active {
+                        1.0
+                    } else if is_hovered_line {
+                        0.92
+                    } else {
+                        match dist {
+                            1 => 0.48,
+                            2 => 0.31,
+                            _ => 0.20,
+                        }
+                    };
+                    // Per-line smoothstep alpha attenuation near top/bottom edges replaces
+                    // opaque scroll-fade rectangles (eliminates muddy dark bars over audio backdrop!).
+                    let approx_cy = ui.cursor().top() + main_px * 0.85;
+                    let edge_d = (approx_cy - rect.top())
+                        .min(rect.bottom() - approx_cy)
+                        .max(0.0);
+                    let t_edge = (edge_d / edge_zone).clamp(0.0, 1.0);
+                    let edge_fade = t_edge * t_edge * (3.0 - 2.0 * t_edge);
+                    let opacity = (base_opacity * (0.06 + 0.94 * edge_fade)).clamp(0.04, 1.0);
 
-                        // Reserve a background painter slot strictly BEHIND the text so hover fill never tints glyphs.
-                        let bg_slot = ui.painter().add(egui::Shape::Noop);
-                        let resp_outer = Frame::new()
-                            .corner_radius(CornerRadius::same(RADIUS_MD))
-                            .inner_margin(Margin::symmetric(12, 7))
-                            .show(ui, |ui| {
-                                ui.set_min_width(row_w);
-                                ui.set_max_width(row_w);
-                                let main_col = tokens.fg_primary.gamma_multiply(opacity);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    let main_font = if is_active {
-                                        font_semibold(main_px)
-                                    } else {
-                                        FontId::proportional(main_px)
-                                    };
+                    // Reserve a background painter slot strictly BEHIND the text so hover fill never tints glyphs.
+                    let bg_slot = ui.painter().add(egui::Shape::Noop);
+                    let resp_outer = Frame::new()
+                        .corner_radius(CornerRadius::same(RADIUS_MD))
+                        .inner_margin(Margin::symmetric(12, 7))
+                        .show(ui, |ui| {
+                            ui.set_min_width(row_w);
+                            ui.set_max_width(row_w);
+                            let main_col = tokens.fg_primary.gamma_multiply(opacity);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                let main_font = if is_active {
+                                    font_semibold(main_px)
+                                } else {
+                                    FontId::proportional(main_px)
+                                };
+                                ui.label(
+                                    RichText::new(&line.text).font(main_font).color(main_col),
+                                );
+                                if show_bilingual
+                                    && let Some(trans) = &line.translation
+                                {
+                                    let trans_col =
+                                        tokens.fg_secondary.gamma_multiply(opacity);
                                     ui.label(
-                                        RichText::new(&line.text).font(main_font).color(main_col),
+                                        RichText::new(trans).size(trans_px).color(trans_col),
                                     );
-                                    if show_bilingual
-                                        && let Some(trans) = &line.translation
-                                    {
-                                        let trans_col =
-                                            tokens.fg_secondary.gamma_multiply(opacity);
-                                        ui.label(
-                                            RichText::new(trans).size(trans_px).color(trans_col),
-                                        );
-                                    }
-                                });
-                            })
-                            .response
-                            .interact(Sense::click());
-                        // Borderless hover feedback painted strictly behind the lyrics text.
-                        if resp_outer.hovered() && doc.is_timed {
-                            ui.painter().set(
-                                bg_slot,
-                                egui::Shape::rect_filled(
-                                    resp_outer.rect,
-                                    CornerRadius::same(RADIUS_MD),
-                                    tokens.control_fill.gamma_multiply(edge_fade),
-                                ),
-                            );
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if is_active && should_auto_scroll {
-                            resp_outer.scroll_to_me(Some(Align::Center));
-                        }
-                        if resp_outer.clicked() && doc.is_timed {
-                            ui.ctx()
-                                .data_mut(|d| d.insert_temp(manual_pause_id, None::<Instant>));
-                            seek_target =
-                                Some((line.start_ms as f64 / 1000.0 + lyrics_offset_sec).max(0.0));
-                        }
-                        ui.add_space(4.0);
+                                }
+                            });
+                        })
+                        .response
+                        .interact(Sense::click());
+                    // Borderless hover feedback painted strictly behind the lyrics text.
+                    if resp_outer.hovered() && doc.is_timed {
+                        new_hovered_idx = Some(idx);
+                        ui.painter().set(
+                            bg_slot,
+                            egui::Shape::rect_filled(
+                                resp_outer.rect,
+                                CornerRadius::same(RADIUS_MD),
+                                tokens.control_fill.gamma_multiply(edge_fade),
+                            ),
+                        );
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    ui.add_space(rect.height() * 0.28);
+                    if is_active {
+                        active_row_center_in_content =
+                            Some(resp_outer.rect.center().y - content_top);
+                    }
+                    if resp_outer.clicked() && doc.is_timed {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(manual_pause_id, None::<Instant>));
+                        state.ui.last_lyric_active_idx = None;
+                        seek_target =
+                            Some((line.start_ms as f64 / 1000.0 + lyrics_offset_sec).max(0.0));
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.add_space(rect.height() * 0.28);
+            });
+            let actual_y = out.state.clamped_offset().y;
+            let max_scroll = (out.content_size.y - rect.height()).max(0.0);
+            if doc.is_timed
+                && !manual_paused
+                && let Some(center_y) = active_row_center_in_content
+            {
+                let desired_y = (center_y - rect.height() * 0.44).clamp(0.0, max_scroll);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(target_offset_id, Some(desired_y));
+                    d.insert_temp(cur_offset_id, Some(actual_y));
+                    d.insert_temp(last_tick_id, now);
                 });
+                if (desired_y - actual_y).abs() > 0.5 {
+                    ui.ctx().request_repaint();
+                } else {
+                    state.ui.last_lyric_active_idx = Some(active_idx);
+                }
+            } else {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(cur_offset_id, Some(actual_y));
+                    d.insert_temp(last_tick_id, now);
+                });
+            }
         });
+    }
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(hover_line_id, new_hovered_idx));
+    if new_hovered_idx != prev_hovered_idx {
+        ui.ctx().request_repaint();
     }
 
     if let Some(sec) = seek_target {
@@ -676,13 +760,25 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
         ui.spacing_mut().item_spacing.y = 6.0;
 
         // 1. Optional `44px` upper Mini Lyrics Dock
-        if state.ui.mini_lyrics_open {
-            render_mini_lyrics_dock(state, ui, ctx, inner.width(), &tokens);
+        let mut do_restore = false;
+        if state.ui.mini_lyrics_open
+            && render_mini_lyrics_dock(state, ui, ctx, inner.width(), &tokens)
+        {
+            do_restore = true;
         }
 
-        // 2. Single-row `54px` Main Capsule
+        // 2. Single-row `54px` Main Capsule (entire background/padding supports drag & double-click restore)
         let capsule_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(inner.width(), 54.0));
-        let mut do_restore = false;
+        let cap_bg_resp = ui.interact(
+            capsule_rect,
+            Id::unique("candy_mini_capsule_bg_drag"),
+            Sense::click_and_drag(),
+        );
+        if cap_bg_resp.double_clicked() {
+            do_restore = true;
+        } else if crate::components::widgets::should_start_window_drag(ctx, &cap_bg_resp, false) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         let mut do_toggle_lyrics = false;
         let mut do_toggle_playlist = false;
 
@@ -852,7 +948,10 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                             hover_tip = Some((
                                 exp_r.rect,
                                 state.i18n.tr("ctx_exit_mini").to_string(),
-                                Some(crate::theme::tokens::platform_chord("Ctrl+M", "Cmd+M")),
+                                Some(crate::theme::tokens::platform_chord(
+                                    "Ctrl+M",
+                                    "Cmd+Shift+M",
+                                )),
                             ));
                         }
                         if exp_r.clicked() {
@@ -870,8 +969,12 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                             false,
                         );
                         if pl_r.hovered() {
-                            hover_tip =
-                                Some((pl_r.rect, state.i18n.tr("playlist").to_string(), None));
+                            let tip = if state.mini_show_playlist {
+                                "收起播放列表"
+                            } else {
+                                "展开播放列表"
+                            };
+                            hover_tip = Some((pl_r.rect, tip.to_string(), None));
                         }
                         if pl_r.clicked() {
                             do_toggle_playlist = true;
@@ -888,11 +991,12 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
                             false,
                         );
                         if lrc_r.hovered() {
-                            hover_tip = Some((
-                                lrc_r.rect,
-                                state.i18n.tr("lyrics_panel").to_string(),
-                                None,
-                            ));
+                            let tip = if state.ui.mini_lyrics_open {
+                                "收起歌词"
+                            } else {
+                                "展开歌词"
+                            };
+                            hover_tip = Some((lrc_r.rect, tip.to_string(), None));
                         }
                         if lrc_r.clicked() {
                             do_toggle_lyrics = true;
@@ -1093,9 +1197,8 @@ pub fn render_mini_bar(state: &mut PlayerState, ui: &mut Ui, ctx: &egui::Context
         crate::components::motion::reset_enter(ctx, "candy_mini_loop_menu_enter");
     }
 
-    // Suppress hover tooltips while Loop menu is open or when collapsed (`58px` viewport has no headroom without covering buttons)
+    // Suppress hover tooltips only while Loop menu is open
     if !state.ui.mini_loop_menu_open
-        && rect.height() >= 86.0
         && let Some((anchor, label, shortcut)) = hover_tip
     {
         show_tooltip_pill(ctx, anchor, &label, shortcut, &tokens);
@@ -1108,11 +1211,13 @@ fn render_mini_lyrics_dock(
     ctx: &egui::Context,
     w: f32,
     tokens: &ThemeTokens,
-) {
+) -> bool {
     let mut load_clicked = false;
+    let mut double_clicked_restore = false;
     let show_bilingual = state.settings.av.show_bilingual_lyric_translation;
     let empty_lrc_lbl = state.i18n.tr("lyrics_empty_load").to_string();
-    Frame::new()
+    let has_lyrics = state.lyrics.as_ref().is_some_and(|d| !d.lines.is_empty());
+    let dock_resp = Frame::new()
         .fill(tokens.l2_popover)
         .stroke(Stroke::new(1.0, tokens.border_glass))
         .corner_radius(CornerRadius::same(12))
@@ -1121,13 +1226,17 @@ fn render_mini_lyrics_dock(
             let box_size = Vec2::new((w - 24.0).max(80.0), 32.0);
             let (box_rect, box_resp) = ui.allocate_exact_size(
                 box_size,
-                if state.lyrics.is_some() {
-                    Sense::hover()
-                } else {
-                    Sense::click()
-                },
+                Sense::click_and_drag(),
             );
-            if let Some(doc) = &state.lyrics {
+            if has_lyrics {
+                if box_resp.double_clicked() {
+                    double_clicked_restore = true;
+                } else if crate::components::widgets::should_start_window_drag(ctx, &box_resp, false)
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+            }
+            if let Some(doc) = state.lyrics.as_ref().filter(|d| !d.lines.is_empty()) {
                 let pos_ms = ((state.active_position_sec() - state.ui.lyrics_offset_sec) * 1000.0)
                     .max(0.0) as u64;
                 let idx = if doc.is_timed {
@@ -1216,12 +1325,24 @@ fn render_mini_lyrics_dock(
                 }
                 if box_resp.clicked() {
                     load_clicked = true;
+                } else if crate::components::widgets::should_start_window_drag(
+                    ctx, &box_resp, false,
+                ) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
             }
-        });
+        })
+        .response
+        .interact(Sense::click_and_drag());
+    if dock_resp.double_clicked() {
+        double_clicked_restore = true;
+    } else if crate::components::widgets::should_start_window_drag(ctx, &dock_resp, false) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
     if load_clicked {
         state.load_external_lyrics_dialog();
     }
+    double_clicked_restore
 }
 
 fn render_mini_playlist_dock(
@@ -1273,8 +1394,8 @@ fn render_mini_playlist_dock(
             ui.set_min_size(Vec2::new(inner_w, 156.0));
             ui.set_max_size(Vec2::new(inner_w, 156.0));
 
-            // `24px` header + `6px` space + `126px` list = exact `156px` (`+ 16px` margin = exact `172px`)
-            ui.allocate_ui_with_layout(
+            // `24px` header + `1px` subtle divider + `5px` space + `126px` list = exact `156px`
+            let hdr_resp = ui.allocate_ui_with_layout(
                 Vec2::new(inner_w, 24.0),
                 Layout::right_to_left(Align::Center),
                 |ui| {
@@ -1307,6 +1428,14 @@ fn render_mini_playlist_dock(
                     });
                 },
             );
+            let div_y = hdr_resp.response.rect.bottom() + 2.0;
+            ui.painter().line_segment(
+                [
+                    Pos2::new(hdr_resp.response.rect.left(), div_y),
+                    Pos2::new(hdr_resp.response.rect.right(), div_y),
+                ],
+                Stroke::new(1.0, tokens.border_subtle),
+            );
             ui.add_space(6.0);
 
             if audio_indices.is_empty() {
@@ -1331,8 +1460,22 @@ fn render_mini_playlist_dock(
                             let row_w = (ui.available_width() - 6.0).max(80.0);
                             for row_i in range {
                                 let orig_idx = audio_indices[row_i];
-                                let title = &state.playlist[orig_idx].title;
+                                let entry = &state.playlist[orig_idx];
+                                let title = &entry.title;
                                 let selected = state.current_index == Some(orig_idx);
+                                let dur_sec = if selected && state.active_duration_sec() > 0.5 {
+                                    state.active_duration_sec()
+                                } else {
+                                    let key = crate::state::playlist_source_key(&entry.source);
+                                    state
+                                        .recent_history
+                                        .iter()
+                                        .find(|h| h.path == key)
+                                        .map(|h| h.duration_sec)
+                                        .unwrap_or(0.0)
+                                };
+                                let dur_str = (dur_sec > 0.5)
+                                    .then(|| crate::theme::tokens::format_timecode(dur_sec, false));
                                 let (r, resp) = ui.allocate_exact_size(
                                     Vec2::new(row_w, 28.0),
                                     Sense::click(),
@@ -1366,9 +1509,10 @@ fn render_mini_playlist_dock(
                                 } else {
                                     r.left() + 10.0
                                 };
+                                let right_reserve = if dur_str.is_some() { 48.0 } else { 8.0 };
                                 let clip = Rect::from_min_max(
                                     Pos2::new(tx, r.top()),
-                                    Pos2::new(r.right() - 8.0, r.bottom()),
+                                    Pos2::new(r.right() - right_reserve, r.bottom()),
                                 );
                                 let row_font = FontId::proportional(FONT_SM);
                                 let disp_title = crate::components::widgets::truncate_text_to_width(
@@ -1392,6 +1536,18 @@ fn render_mini_playlist_dock(
                                         tokens.fg_primary
                                     },
                                 );
+                                if let Some(ds) = dur_str {
+                                    paint_text_centered_y(
+                                        ui,
+                                        ui.painter(),
+                                        r.right() - 8.0,
+                                        r.center().y,
+                                        Align::Max,
+                                        &ds,
+                                        FontId::monospace(FONT_XS),
+                                        tokens.fg_muted,
+                                    );
+                                }
                                 if resp.hovered() {
                                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }

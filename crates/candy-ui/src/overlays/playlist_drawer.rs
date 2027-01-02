@@ -9,7 +9,7 @@ use crate::components::widgets::{
     paint_galley_centered_y, paint_text_centered_y, paint_top_specular_line, pill_group,
     secondary_button, truncate_text_to_width,
 };
-use crate::state::{ContextMenuKind, PlayerState, PlaylistEntry, PlaylistTab};
+use crate::state::{ContextMenuKind, PlayerState, PlaylistEntry, PlaylistSource, PlaylistTab};
 use crate::theme::tokens::{
     FONT_LG, FONT_MD, FONT_SM, FONT_XS, RADIUS_MODAL, RADIUS_SM, ThemeTokens, font_medium,
     font_mono_semibold, font_semibold, format_timecode,
@@ -20,7 +20,7 @@ use egui::{
     Rect, ScrollArea, Sense, Stroke, StrokeKind, Vec2,
 };
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// Compute aspect-preserving center-crop UV rectangle so album covers never stretch inside
 /// either `46×46` square or `80×45` widescreen thumbnail slots.
@@ -431,8 +431,12 @@ fn render_drawer_toolbar(
     let w = ui.available_width();
     if state.ui.playlist_select_mode {
         // Batch Multi-Select Bar (`全选/取消全选 | ↑ ↓ ... 移除(n) | 完成`)
+        let visible = state.visible_playlist_indices();
         let sel_count = state.ui.playlist_selected.len();
-        let all_sel = !state.playlist.is_empty() && sel_count == state.playlist.len();
+        let all_sel = !visible.is_empty()
+            && visible
+                .iter()
+                .all(|i| state.ui.playlist_selected.contains(i));
         let sel_lbl = state
             .i18n
             .tr(if all_sel {
@@ -456,9 +460,11 @@ fn render_drawer_toolbar(
                     ui.spacing_mut().item_spacing.x = 3.0;
                     if secondary_button(ui, &sel_lbl, ButtonTone::Normal, false, tokens).clicked() {
                         if all_sel {
-                            state.ui.playlist_selected.clear();
+                            for idx in &visible {
+                                state.ui.playlist_selected.remove(idx);
+                            }
                         } else {
-                            state.ui.playlist_selected = (0..state.playlist.len()).collect();
+                            state.ui.playlist_selected.extend(visible.iter().copied());
                         }
                     }
                     if icon_button(
@@ -527,9 +533,11 @@ fn render_drawer_toolbar(
                     ui.spacing_mut().item_spacing.x = 3.0;
                     if secondary_button(ui, &sel_lbl, ButtonTone::Normal, false, tokens).clicked() {
                         if all_sel {
-                            state.ui.playlist_selected.clear();
+                            for idx in &visible {
+                                state.ui.playlist_selected.remove(idx);
+                            }
                         } else {
-                            state.ui.playlist_selected = (0..state.playlist.len()).collect();
+                            state.ui.playlist_selected.extend(visible.iter().copied());
                         }
                     }
                     if icon_button(
@@ -740,7 +748,19 @@ fn render_current_queue(
     let row_h = if thumb_mode { 59.0 } else { 38.0 };
     let mut play_idx: Option<usize> = None;
     let mut toggle_sel: Option<usize> = None;
+    let mut range_sel: Option<usize> = None;
     let mut open_ctx_menu: Option<(Pos2, usize)> = None;
+    let mut thumb_requests: Vec<(PathBuf, bool)> = Vec::new();
+    let mut reorder_op: Option<(usize, usize)> = None;
+
+    let drag_id = Id::unique("candy_pl_drag_src");
+    let mut drag_src: Option<usize> = ctx.data(|d| d.get_temp::<usize>(drag_id));
+    let pointer_down = ctx.input(|i| i.pointer.primary_down());
+    let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+    if !pointer_down && drag_src.is_some() {
+        // Released outside or after loop — cleared below once drop target is resolved.
+    }
+    let mut hovered_drop_target: Option<usize> = None;
 
     // CRITICAL: set `item_spacing.y = 4.0` BEFORE `ScrollArea::show_rows` so `show_rows`
     // computes total scroll height & viewport spacers with the exact same `4.0` row stride!
@@ -755,11 +775,46 @@ fn render_current_queue(
                     let (orig_idx, entry) = &filtered[row_i];
                     let is_active = state.current_index == Some(*orig_idx);
                     let is_checked = state.ui.playlist_selected.contains(orig_idx);
+                    let is_dragging_self = drag_src == Some(*orig_idx);
                     let w = (ui.available_width() - 6.0).max(120.0);
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
+                    let row_sense = if state.ui.playlist_select_mode {
+                        Sense::click()
+                    } else {
+                        Sense::click_and_drag()
+                    };
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), row_sense);
 
-                    let bg = if is_active {
+                    if !state.ui.playlist_select_mode && resp.drag_started() {
+                        drag_src = Some(*orig_idx);
+                        ctx.data_mut(|d| d.insert_temp(drag_id, *orig_idx));
+                    }
+                    if let Some(src_idx) = drag_src
+                        && let Some(ptr) = pointer_pos
+                        && rect.contains(ptr)
+                    {
+                        hovered_drop_target = Some(*orig_idx);
+                        if src_idx != *orig_idx {
+                            let line_y = if src_idx < *orig_idx {
+                                rect.bottom() + 1.5
+                            } else {
+                                rect.top() - 1.5
+                            };
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(rect.left() + 6.0, line_y),
+                                    Pos2::new(rect.right() - 6.0, line_y),
+                                ],
+                                Stroke::new(2.0, tokens.accent_primary),
+                            );
+                        }
+                    }
+
+                    let bg = if is_dragging_self {
+                        tokens.row_pressed
+                    } else if is_active {
                         tokens.selected_row_bg
+                    } else if is_checked {
+                        tokens.control_hover
                     } else if resp.is_pointer_button_down_on() {
                         tokens.row_pressed
                     } else if resp.hovered() {
@@ -799,7 +854,19 @@ fn render_current_queue(
                         );
                         ui.painter()
                             .rect_filled(thumb_rect, CornerRadius::same(7), tokens.l0_stage);
-                        if is_active && entry.is_audio && let Some(cov) = &state.cover_tex {
+
+                        let local_path = match &entry.source {
+                            PlaylistSource::LocalFile(p) => Some(p),
+                            PlaylistSource::RemoteUri(_) => None,
+                        };
+                        let cached_tex = local_path
+                            .and_then(|p| state.ui.playlist_thumbs.get(p))
+                            .or(if is_active && entry.is_audio {
+                                state.cover_tex.as_ref()
+                            } else {
+                                None
+                            });
+                        if let Some(cov) = cached_tex {
                             let uv = cover_crop_uv(cov.resolution_vec2(), thumb_rect.size());
                             ui.painter().add(
                                 egui::epaint::RectShape::filled(
@@ -810,6 +877,9 @@ fn render_current_queue(
                                 .with_texture(cov.id(), uv),
                             );
                         } else {
+                            if let Some(p) = local_path {
+                                thumb_requests.push((p.clone(), entry.is_audio));
+                            }
                             paint_icon_in_rect(
                                 ui,
                                 &mut state.icons,
@@ -1008,14 +1078,21 @@ fn render_current_queue(
                     }
 
                     if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.ctx().set_cursor_icon(if drag_src.is_some() {
+                            egui::CursorIcon::Grabbing
+                        } else {
+                            egui::CursorIcon::PointingHand
+                        });
                     }
                     if resp.secondary_clicked()
                         && let Some(ptr) = resp.interact_pointer_pos()
                     {
                         open_ctx_menu = Some((ptr, *orig_idx));
                     } else if resp.clicked() {
-                        if state.ui.playlist_select_mode {
+                        let mods = ui.input(|i| i.modifiers);
+                        if mods.shift {
+                            range_sel = Some(*orig_idx);
+                        } else if mods.command || mods.ctrl || state.ui.playlist_select_mode {
                             toggle_sel = Some(*orig_idx);
                         } else {
                             play_idx = Some(*orig_idx);
@@ -1025,13 +1102,51 @@ fn render_current_queue(
             });
     });
 
+    if !pointer_down && let Some(src_idx) = drag_src {
+        if let Some(dst_idx) = hovered_drop_target
+            && dst_idx != src_idx
+        {
+            reorder_op = Some((src_idx, dst_idx));
+        }
+        ctx.data_mut(|d| d.remove_temp::<usize>(drag_id));
+    }
+
+    for (path, is_audio) in thumb_requests {
+        state.request_playlist_thumb(ctx, &path, is_audio);
+    }
+
+    if let Some((from, to)) = reorder_op {
+        state.move_playlist_item(from, to);
+    }
     if let Some(idx) = play_idx {
+        state.ui.playlist_last_selected_idx = Some(idx);
         state.play_index(ctx, idx);
     }
-    if let Some(idx) = toggle_sel
-        && !state.ui.playlist_selected.remove(&idx)
-    {
-        state.ui.playlist_selected.insert(idx);
+    if let Some(target_idx) = range_sel {
+        state.ui.playlist_select_mode = true;
+        let anchor_idx = state
+            .ui
+            .playlist_last_selected_idx
+            .or(state.current_index)
+            .unwrap_or(target_idx);
+        let vis_anchor = filtered.iter().position(|(i, _)| *i == anchor_idx);
+        let vis_target = filtered.iter().position(|(i, _)| *i == target_idx);
+        if let (Some(a), Some(b)) = (vis_anchor, vis_target) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            for (orig_i, _) in &filtered[lo..=hi] {
+                state.ui.playlist_selected.insert(*orig_i);
+            }
+        } else {
+            state.ui.playlist_selected.insert(target_idx);
+        }
+        state.ui.playlist_last_selected_idx = Some(target_idx);
+    }
+    if let Some(idx) = toggle_sel {
+        state.ui.playlist_select_mode = true;
+        if !state.ui.playlist_selected.remove(&idx) {
+            state.ui.playlist_selected.insert(idx);
+        }
+        state.ui.playlist_last_selected_idx = Some(idx);
     }
     if let Some((pos, idx)) = open_ctx_menu {
         state.ui.context_menu = Some(ContextMenuKind::PlaylistRow { pos, index: idx });
@@ -1444,16 +1559,15 @@ fn render_recent_tab(
         return;
     }
 
-    let now_sec = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let today_start = candy_platform::local_day_start_unix_secs();
+    let yesterday_start = today_start - 86_400;
+    let week_start = today_start - 86_400 * 6;
     let items = state.recent_history.clone();
     let d_today = state.i18n.tr("date_today").to_string();
     let d_yest = state.i18n.tr("date_yesterday").to_string();
     let d_week = state.i18n.tr("date_this_week").to_string();
     let d_early = state.i18n.tr("date_earlier").to_string();
-    let mut open_path: Option<PathBuf> = None;
+    let mut open_raw: Option<String> = None;
 
     ScrollArea::vertical()
         .id_salt("candy_recent_grouped_scroll")
@@ -1462,12 +1576,11 @@ fn render_recent_tab(
             ui.spacing_mut().item_spacing.y = 2.0;
             let mut last_bucket: Option<u8> = None;
             for item in &items {
-                let age = (now_sec - item.last_played_at).max(0);
-                let (bucket_id, bucket_lbl) = if age < 86_400 {
+                let (bucket_id, bucket_lbl) = if item.last_played_at >= today_start {
                     (0u8, d_today.as_str())
-                } else if age < 86_400 * 2 {
+                } else if item.last_played_at >= yesterday_start {
                     (1u8, d_yest.as_str())
-                } else if age < 86_400 * 7 {
+                } else if item.last_played_at >= week_start {
                     (2u8, d_week.as_str())
                 } else {
                     (3u8, d_early.as_str())
@@ -1540,20 +1653,26 @@ fn render_recent_tab(
                     },
                 );
                 if resp.clicked() {
-                    open_path = Some(PathBuf::from(&item.path));
+                    open_raw = Some(item.path.clone());
                 }
             }
         });
 
-    if let Some(p) = open_path {
-        if p.exists() {
-            state.ingest_paths(ctx, &[p], true);
+    if let Some(raw) = open_raw {
+        if candy_network::is_remote_uri(&raw) || raw.contains("://") {
+            state.open_remote_uri(ctx, raw);
         } else {
-            state.ui.error_card = Some((
-                state.i18n.tr("err_file_missing_title").to_string(),
-                state.i18n.tr("err_file_missing_body").to_string(),
-                Some(p.to_string_lossy().into_owned()),
-            ));
+            let p = PathBuf::from(&raw);
+            if p.exists() {
+                state.ingest_paths(ctx, &[p], true);
+            } else {
+                state.ui.error_card_is_danger = false;
+                state.ui.error_card = Some((
+                    state.i18n.tr("err_file_missing_title").to_string(),
+                    state.i18n.tr("err_file_missing_body").to_string(),
+                    Some(raw),
+                ));
+            }
         }
     }
 }

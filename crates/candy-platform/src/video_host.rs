@@ -115,6 +115,57 @@ pub fn set_topmost_raw(ui_window_raw: isize, topmost: bool) {
     let _ = (ui_window_raw, topmost);
 }
 
+/// Cloak or uncloak a raw window handle for Stealth Mode / Boss Key (works across Win D3D11, Win GL, macOS).
+pub fn set_stealth_cloaked_raw(ui_window_raw: isize, cloaked: bool) {
+    #[cfg(target_os = "windows")]
+    crate::windows::video_host::DualLayerHdrHost::set_stealth_cloaked_raw(ui_window_raw, cloaked);
+    #[cfg(target_os = "macos")]
+    crate::macos::video_host::set_stealth_cloaked_raw(ui_window_raw, cloaked);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = (ui_window_raw, cloaked);
+}
+
+/// Update fullscreen window chrome (strip rounded corners & border on Win11) on a raw window handle.
+pub fn set_fullscreen_chrome_raw(ui_window_raw: isize, fullscreen: bool) {
+    #[cfg(target_os = "windows")]
+    crate::windows::video_host::DualLayerHdrHost::set_fullscreen_chrome_raw(
+        ui_window_raw,
+        fullscreen,
+    );
+    #[cfg(not(target_os = "windows"))]
+    let _ = (ui_window_raw, fullscreen);
+}
+
+/// Query live OS cursor position in logical client coordinates (for OS external file drag hover/drop zones).
+pub fn query_client_cursor_pos_raw(ui_window_raw: isize) -> Option<(f32, f32)> {
+    #[cfg(target_os = "windows")]
+    return crate::windows::video_host::DualLayerHdrHost::query_client_cursor_pos_raw(
+        ui_window_raw,
+    );
+    #[cfg(target_os = "macos")]
+    return crate::macos::video_host::query_client_cursor_pos_raw(ui_window_raw);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = ui_window_raw;
+        None
+    }
+}
+
+/// Check whether the OS cursor is currently inside the window bounds (for cold-start chrome / stealth checks).
+pub fn is_cursor_inside_window_raw(ui_window_raw: isize) -> bool {
+    #[cfg(target_os = "windows")]
+    return crate::windows::video_host::DualLayerHdrHost::is_cursor_inside_window_raw(
+        ui_window_raw,
+    );
+    #[cfg(target_os = "macos")]
+    return crate::macos::video_host::is_cursor_inside_window_raw(ui_window_raw);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = ui_window_raw;
+        true
+    }
+}
+
 /// Headless/fallback no-op host for unsupported platforms and tests.
 pub struct FallbackVideoHost;
 

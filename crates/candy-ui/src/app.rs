@@ -95,12 +95,12 @@ impl CandyApp {
             &data_paths.keymaps_toml,
         );
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
+        let persisted_playlist = crate::state::load_persisted_playlist(&db_path);
         let (db_tx, db_worker) = crate::state::spawn_db_writer(db_path);
         let init_sub_scale =
             (f64::from(settings.av.subtitle_font_size_px) / 20.0).clamp(0.7, 1.6);
 
         let init_pin = settings.general.pin_mode;
-        let init_stealth_armed = settings.general.stealth_mode;
         let init_on_top = init_pin == PinMode::Always;
         if init_on_top {
             egui_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(
@@ -146,7 +146,7 @@ impl CandyApp {
             pending_video_surface_reset: false,
             last_persisted_pos_sec: -1.0,
             cached_fingerprint: None,
-            playlist: Vec::new(),
+            playlist: persisted_playlist,
             current_index: None,
             stage_mode: StageMode::Empty,
             audio_only_mode: false,
@@ -154,7 +154,7 @@ impl CandyApp {
             volume: init_vol,
             muted: false,
             speed: 1.0,
-            loop_mode: LoopMode::LoopPlaylist,
+            loop_mode: LoopMode::Sequential,
             ab_loop_a: None,
             ab_loop_b: None,
             intro_skipped_for_track: false,
@@ -204,7 +204,9 @@ impl CandyApp {
             mini_show_clock: false,
             pin_mode: init_pin,
             last_applied_on_top: init_on_top,
-            stealth_armed: init_stealth_armed,
+            // Defer stealth arming until cursor enters window bounds so launching via
+            // Explorer/Finder outside window bounds never cold-start-cloaks the player.
+            stealth_armed: false,
             stealth_hidden: false,
             saved_normal_size: Vec2::new(1120.0, 680.0),
             saved_was_maximized: false,
@@ -258,9 +260,64 @@ impl CandyApp {
 
     pub fn set_native_window_raw(&mut self, ctx: &egui::Context, raw: Option<isize>) {
         self.state.native_window_raw = raw;
+        if let Some(r) = raw {
+            let inside = candy_platform::video_host::is_cursor_inside_window_raw(r);
+            self.state.ui.cursor_inside_window = inside;
+            if !inside && self.state.stage_mode == StageMode::Video {
+                self.state.hud_last_activity =
+                    Instant::now() - std::time::Duration::from_secs(10);
+            }
+        }
         if self.state.desired_window_always_on_top() {
             self.state.sync_window_always_on_top(ctx, true);
         }
+    }
+
+    pub fn set_drag_state(&mut self, hovered: bool, cursor_pos: Option<egui::Pos2>) {
+        self.state.ui.drag_hovered = hovered;
+        if hovered {
+            if cursor_pos.is_some() {
+                self.state.ui.drag_cursor_pos = cursor_pos;
+            }
+        } else if cursor_pos.is_some() {
+            // Preserve the final cursor pos through the same-frame DroppedFile ingest.
+            self.state.ui.drag_cursor_pos = cursor_pos;
+        }
+    }
+
+    pub fn is_drag_hovered(&self) -> bool {
+        self.state.ui.drag_hovered
+    }
+
+    pub fn is_mini_lyrics_open(&self) -> bool {
+        self.state.ui.mini_lyrics_open
+    }
+
+    pub fn is_audio_min_size_mode(&self) -> bool {
+        self.state.mini_mode || self.state.is_audio_stage()
+    }
+
+    pub fn take_pending_smart_resize(&mut self) -> Option<crate::state::SmartResizeRequest> {
+        self.state.ui.pending_smart_resize.take()
+    }
+
+    pub fn on_manual_window_resized(&mut self) {
+        self.state.ui.window_scale_preset = None;
+    }
+
+    pub fn notify_manual_scale_applied(&mut self, factor: f32, clamped: bool) {
+        let label = format!("{factor:.1}×");
+        let msg = if clamped {
+            format!("窗口缩放 {label}（已适配屏幕最大区域）")
+        } else {
+            format!("窗口缩放 {label}")
+        };
+        self.state
+            .show_toast_kind(msg, crate::state::ToastKind::Success, None);
+    }
+
+    pub fn silence_before_exit(&mut self) {
+        self.state.silence_before_exit();
     }
 
     pub fn set_initial_window_state(&mut self, w: u32, h: u32, maximized: bool) {
@@ -333,8 +390,12 @@ impl CandyApp {
         self.state.is_maximized = maximized;
     }
 
-    pub fn sync_window_fullscreen(&mut self, fullscreen: bool) {
+    pub fn sync_window_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
+        let was_fs = self.state.is_fullscreen;
         self.state.is_fullscreen = fullscreen;
+        if was_fs && !fullscreen {
+            self.state.sync_window_always_on_top(ctx, true);
+        }
     }
 
     pub fn on_window_minimized(&mut self) {
@@ -401,7 +462,10 @@ impl CandyApp {
 
     pub fn on_cursor_entered(&mut self) {
         self.state.ui.cursor_inside_window = true;
-        self.state.stealth_hidden = false;
+        self.state.hud_last_activity = Instant::now();
+        if !self.state.ui.boss_hidden {
+            self.state.stealth_hidden = false;
+        }
         if self.state.settings.general.stealth_mode {
             self.state.stealth_armed = true;
         }
@@ -409,10 +473,18 @@ impl CandyApp {
 
     pub fn on_cursor_left(&mut self) {
         self.state.ui.cursor_inside_window = false;
-        if self.state.settings.general.stealth_mode
-            && self.state.stealth_armed
-            && self.state.active_popover.is_none()
-            && !self.any_modal_open()
+        let interactive_open = self.state.ui.dialog_open
+            || self.state.active_popover.is_some()
+            || self.state.ui.context_menu.is_some()
+            || self.state.show_playlist
+            || self.state.show_specs_card
+            || self.any_modal_open();
+        if !interactive_open && self.state.stage_mode == StageMode::Video {
+            // Immediately fade video HUD chrome when pointer exits window (matches GPUI).
+            self.state.hud_last_activity =
+                Instant::now() - std::time::Duration::from_secs(10);
+        }
+        if self.state.settings.general.stealth_mode && self.state.stealth_armed && !interactive_open
         {
             self.state.stealth_hidden = true;
         }
@@ -581,6 +653,7 @@ impl CandyApp {
                 .collect()
         });
         if !dropped.is_empty() {
+            self.state.ui.drag_hovered = false;
             if self.state.is_decoder_missing()
                 && let Some(lib_path) = dropped
                     .iter()
@@ -588,17 +661,26 @@ impl CandyApp {
                     .cloned()
             {
                 self.state.install_or_load_libmpv(ctx, lib_path);
-            } else {
+            } else if !self.any_modal_open() {
                 let vp = ctx.input(|i| i.viewport_rect());
                 let split_x = crate::overlays::drop_split_x(vp);
-                let ptr_x = ctx.input(|i| i.pointer.hover_pos().map(|p| p.x).unwrap_or(0.0));
+                let ptr_x = self
+                    .state
+                    .ui
+                    .drag_cursor_pos
+                    .or_else(|| ctx.input(|i| i.pointer.hover_pos()))
+                    .map(|p| p.x)
+                    .unwrap_or(0.0);
                 let append_only = vp.width() > 320.0 && ptr_x >= split_x;
                 self.state.ingest_paths(ctx, &dropped, !append_only);
             }
+            self.state.ui.drag_cursor_pos = None;
         }
 
+        // 4px pointer wake deadzone (`delta^2 >= 16.0`, matches GPUI `exceeds_wake_deadzone`) so
+        // high-DPI mouse micro-jitter does not continuously keep video chrome and cursor awake.
         let pointer_activity = ctx.input(|i| {
-            i.pointer.delta().length_sq() > 0.5
+            i.pointer.delta().length_sq() >= 16.0
                 || i.pointer.any_down()
                 || i.smooth_scroll_delta.length_sq() > 0.1
                 || i.events
@@ -610,25 +692,29 @@ impl CandyApp {
         }
 
         // Process active Hold-Right-Arrow accelerate speed state every frame (even before key events).
+        // Never mutate `self.state.speed` directly so switching tracks mid-hold never leaks 2.0x speed.
         if let Some(pressed_at) = self.state.ui.hold_right_pressed_at {
+            let hold_key = self.state.ui.hold_right_key.unwrap_or(Key::ArrowRight);
             let target_speed = self.state.settings.playback.hold_right_speed.clamp(1.25, 4.0);
-            if !self.any_modal_open() && ctx.input(|i| i.key_down(Key::ArrowRight)) {
+            if !self.any_modal_open()
+                && self.state.is_playing()
+                && ctx.input(|i| i.key_down(hold_key))
+            {
                 if !self.state.ui.hold_right_triggered && pressed_at.elapsed().as_millis() >= 250 {
                     self.state.ui.hold_right_triggered = true;
                     self.state.ui.hold_speed_active = Some(target_speed);
-                    self.state.set_speed_quiet(target_speed);
+                    let _ = self.state.engine.set_speed(target_speed);
                 } else if !self.state.ui.hold_right_triggered {
                     ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
             } else {
                 self.state.ui.hold_right_pressed_at = None;
-                let pre_speed = self.state.ui.hold_right_pre_speed.take();
+                self.state.ui.hold_right_key = None;
+                let _ = self.state.ui.hold_right_pre_speed.take();
                 let was_triggered = std::mem::take(&mut self.state.ui.hold_right_triggered);
                 self.state.ui.hold_speed_active = None;
                 if was_triggered {
-                    if let Some(sp) = pre_speed {
-                        self.state.set_speed_quiet(sp);
-                    }
+                    let _ = self.state.engine.set_speed(self.state.speed);
                 } else if !self.any_modal_open() {
                     if self.state.settings.playback.pause_arrow_frame_step
                         && self.state.active_paused()
@@ -661,15 +747,23 @@ impl CandyApp {
                 self.state.ui.context_menu = None;
             } else if self.state.ui.error_card.is_some() {
                 self.state.ui.error_card = None;
+                if !self.state.media_loaded {
+                    self.state.stop_playback();
+                }
             } else if self.state.pending_folder_import.is_some() {
+                self.state.ui.folder_import_remember = false;
                 self.state.pending_folder_import = None;
-                self.state.pending_folder_remaining.clear();
+                self.state.advance_pending_folder_queue(ctx);
             } else if self.state.ui.show_quick_search {
                 self.state.ui.show_quick_search = false;
             } else if self.state.ui.show_contact_sheet {
-                self.state.ui.show_contact_sheet = false;
+                if !self.state.ui.export_busy {
+                    self.state.ui.show_contact_sheet = false;
+                }
             } else if self.state.ui.show_gif_snap {
-                self.state.ui.show_gif_snap = false;
+                if !self.state.ui.export_busy {
+                    self.state.ui.show_gif_snap = false;
+                }
             } else if self.state.ui.power_countdown_until.is_some() {
                 self.state.cancel_power_countdown();
                 self.state.show_toast("已取消倒计时操作");
@@ -750,28 +844,83 @@ impl CandyApp {
             }
 
             if modal_open {
-                if self.state.ui.show_quick_search
-                    && !repeat
-                    && action == Some(candy_core::config::keymaps::ShortcutAction::QuickSearch)
-                {
-                    self.state.ui.show_quick_search = false;
+                if !repeat {
+                    if self.state.ui.show_quick_search
+                        && action == Some(candy_core::config::keymaps::ShortcutAction::QuickSearch)
+                    {
+                        self.state.ui.show_quick_search = false;
+                    } else if self.state.show_settings {
+                        if action == Some(candy_core::config::keymaps::ShortcutAction::Preferences)
+                        {
+                            self.state.show_settings = false;
+                        } else if key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd {
+                            use crate::state::SettingsTab;
+                            const TABS: [SettingsTab; 6] = [
+                                SettingsTab::General,
+                                SettingsTab::Playback,
+                                SettingsTab::Av,
+                                SettingsTab::Hotkeys,
+                                SettingsTab::Associations,
+                                SettingsTab::Advanced,
+                            ];
+                            let idx = TABS
+                                .iter()
+                                .position(|t| *t == self.state.settings_tab)
+                                .unwrap_or(0);
+                            let next = if modifiers.shift {
+                                (idx + TABS.len() - 1) % TABS.len()
+                            } else {
+                                (idx + 1) % TABS.len()
+                            };
+                            self.state.settings_tab = TABS[next];
+                        }
+                    } else if self.state.pending_folder_import.is_some() && key == Key::Enter {
+                        self.state.confirm_folder_import(ctx, true);
+                    } else if self.state.ui.show_contact_sheet && !self.state.ui.export_busy {
+                        if key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd {
+                            self.state.ui.contact_sheet_grid =
+                                (self.state.ui.contact_sheet_grid + 1) % 3;
+                        } else if key == Key::Enter {
+                            self.state.export_contact_sheet_async();
+                        }
+                    } else if self.state.ui.show_gif_snap
+                        && !self.state.ui.export_busy
+                        && key == Key::Enter
+                    {
+                        self.state.export_gif_clip_async();
+                    }
                 }
                 continue;
             }
 
+            // Coarse 30-second seek on Shift+Left / Shift+Right (matches GPUI across all presets).
+            if modifiers.shift
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.mac_cmd
+                && matches!(key, Key::ArrowLeft | Key::ArrowRight)
+                && self.state.current_index.is_some()
+            {
+                let delta = if key == Key::ArrowRight { 30.0 } else { -30.0 };
+                self.state.seek_relative(delta);
+                continue;
+            }
+
             if let Some(act) = action {
-                // Intercept Right Arrow for Hold-to-accelerate speed when enabled (>1.0x) & unmodified.
+                // Intercept unmodified SeekForward5s for Hold-to-accelerate speed strictly when PLAYING
+                // so paused Right-Arrow always performs crisp frame-step repeats instead of 2x speed!
                 if act == candy_core::config::keymaps::ShortcutAction::SeekForward5s
-                    && key == Key::ArrowRight
                     && self.state.settings.playback.hold_right_speed > 1.01
                     && !modifiers.ctrl
                     && !modifiers.alt
                     && !modifiers.shift
                     && !modifiers.mac_cmd
                     && self.state.current_index.is_some()
+                    && self.state.is_playing()
                 {
                     if !repeat && self.state.ui.hold_right_pressed_at.is_none() {
                         self.state.ui.hold_right_pressed_at = Some(Instant::now());
+                        self.state.ui.hold_right_key = Some(key);
                         self.state.ui.hold_right_pre_speed = Some(self.state.speed);
                         self.state.ui.hold_right_triggered = false;
                         ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -793,6 +942,29 @@ impl CandyApp {
             let a = modifiers.alt;
             let s = modifiers.shift;
             match key {
+                Key::F if c && !a && !s && self.state.show_playlist => {
+                    self.state.ui.playlist_search_open = !self.state.ui.playlist_search_open;
+                    if !self.state.ui.playlist_search_open {
+                        self.state.playlist_filter.clear();
+                    }
+                }
+                Key::A if c && !a && !s && self.state.show_playlist => {
+                    let visible = self.state.visible_playlist_indices();
+                    if !visible.is_empty() {
+                        self.state.ui.playlist_select_mode = true;
+                        self.state.ui.playlist_selected.clear();
+                        self.state.ui.playlist_selected.extend(visible);
+                    }
+                }
+                Key::Delete | Key::Backspace
+                    if !c
+                        && !a
+                        && !s
+                        && self.state.show_playlist
+                        && !self.state.ui.playlist_selected.is_empty() =>
+                {
+                    self.state.remove_selected_playlist_items();
+                }
                 Key::O if c && !a => {
                     if s {
                         self.state.open_folder_dialog(ctx);
@@ -807,10 +979,13 @@ impl CandyApp {
                     self.state.show_open_url = true;
                 }
                 Key::G if c && !a && !s => {
-                    if self.state.mini_mode {
-                        self.state.toggle_mini_mode(ctx);
+                    if self.state.stage_mode != StageMode::Empty {
+                        if self.state.mini_mode {
+                            self.state.toggle_mini_mode(ctx);
+                        }
+                        self.state.goto_time_input.clear();
+                        self.state.show_goto_time = true;
                     }
-                    self.state.show_goto_time = true;
                 }
                 Key::Z if c && !a && !s => {
                     self.state.undo_playlist_delete(ctx);
@@ -1018,17 +1193,27 @@ impl CandyApp {
         } else {
             self.state.settings.playback.mouse_left_click
         };
+        let overlay_open = self.state.active_popover.is_some()
+            || self.state.ui.context_menu.is_some()
+            || self.state.show_specs_card;
         if sense.secondary_clicked()
             && let Some(pos) = sense.interact_pointer_pos()
         {
+            self.state.active_popover = None;
+            self.state.show_specs_card = false;
             self.state.ui.context_menu = Some(crate::state::ContextMenuKind::Canvas { pos });
+        } else if overlay_open && (sense.clicked() || sense.double_clicked()) {
+            self.state.active_popover = None;
+            self.state.ui.context_menu = None;
+            self.state.show_specs_card = false;
         } else if sense.middle_clicked() && !ptr_in_lyrics {
             let act = self.state.settings.playback.mouse_middle_click;
             self.execute_mouse_action(act, ctx);
         } else if sense.double_clicked() && !ptr_in_lyrics {
             let act = self.state.settings.playback.mouse_left_double_click;
             self.execute_mouse_action(act, ctx);
-        } else if left_act == candy_core::config::settings::MouseClickAction::DragWindow
+        } else if !overlay_open
+            && left_act == candy_core::config::settings::MouseClickAction::DragWindow
             && !ptr_in_lyrics
             && crate::components::widgets::should_start_window_drag(
                 ctx,
@@ -1040,9 +1225,6 @@ impl CandyApp {
         } else if sense.clicked() {
             if self.state.ui.suppress_next_stage_click {
                 self.state.ui.suppress_next_stage_click = false;
-            } else if self.state.active_popover.is_some() || self.state.ui.context_menu.is_some() {
-                self.state.active_popover = None;
-                self.state.ui.context_menu = None;
             } else if !ptr_in_lyrics
                 && left_act != candy_core::config::settings::MouseClickAction::DragWindow
             {
@@ -1335,6 +1517,8 @@ impl CandyApp {
     }
 
     pub fn on_exit(&mut self) {
+        // Ephemeral volume boost (>100%) resets to 100% ceiling on exit (`prepare_exit_persistence`).
+        self.state.settings.playback.volume_percent = self.state.volume.min(100) as u8;
         // Drain & join background SQLite writer FIRST so queued async writes can never race
         // with `clear_history_on_exit` or overwrite the final synchronous resume position!
         self.state.shutdown_db_writer();

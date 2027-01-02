@@ -177,12 +177,16 @@ struct ActiveRuntime {
     #[cfg(target_family = "windows")]
     last_taskbar_sync: Instant,
     #[cfg(target_family = "windows")]
+    last_media_key_poll: Instant,
+    #[cfg(target_family = "windows")]
     audio_watchdog: AudioEndpointWatchdog,
     os_drag_in_progress: bool,
     clear_primary_button_next_frame: bool,
     last_pointer_pos: egui::Pos2,
     last_mini_min_size: Option<bool>,
     last_mini_desired_size: Option<egui::Vec2>,
+    last_mini_lyrics_open: bool,
+    last_audio_min_size: bool,
     saved_normal_pos_px: Option<(i32, i32)>,
     saved_normal_monitor_id: Option<String>,
     saved_mini_pos_px: Option<(i32, i32)>,
@@ -462,12 +466,16 @@ impl CandyShellRunner {
             #[cfg(target_family = "windows")]
             last_taskbar_sync: Instant::now(),
             #[cfg(target_family = "windows")]
+            last_media_key_poll: Instant::now(),
+            #[cfg(target_family = "windows")]
             audio_watchdog: AudioEndpointWatchdog::new(),
             os_drag_in_progress: false,
             clear_primary_button_next_frame: false,
             last_pointer_pos: egui::Pos2::ZERO,
             last_mini_min_size: Some(false),
             last_mini_desired_size: None,
+            last_mini_lyrics_open: false,
+            last_audio_min_size: false,
             saved_normal_pos_px: None,
             saved_normal_monitor_id: None,
             saved_mini_pos_px: None,
@@ -478,6 +486,8 @@ impl CandyShellRunner {
 
     fn save_geometry_and_exit(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(rt) = &mut self.runtime {
+            // Silence & pause audio immediately so joining the DB worker / flushing SQLite has zero audio tail.
+            rt.app.silence_before_exit();
             persist_window_geometry(rt);
             if rt.last_cursor_hidden {
                 rt.window.set_cursor_visible(true);
@@ -488,15 +498,16 @@ impl CandyShellRunner {
                 rt.app.platform().set_keep_screen_awake(false);
                 rt.last_screen_awake = false;
             }
-            #[cfg(target_family = "windows")]
-            if let Some(host) = &rt.hdr_host {
-                host.set_video_layer_active(false);
-            }
             #[cfg(target_os = "macos")]
             if let Some(host) = &rt.mac_host {
                 host.request_graceful_close();
             }
+            // Hide UI window BEFORE hiding the Win32 video underlay to prevent a 1-frame DWM ghost.
             rt.window.set_visible(false);
+            #[cfg(target_family = "windows")]
+            if let Some(host) = &rt.hdr_host {
+                host.set_video_layer_active(false);
+            }
             let _ = rt.renderer.make_mpv_gl_context_current();
             rt.app.on_exit();
             rt.renderer.destroy();
@@ -593,6 +604,20 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
                     rt.next_repaint_at = Some(Instant::now() + Duration::from_millis(200));
                 }
             }
+            WindowEvent::HoveredFile(_) => {
+                let pos = query_drag_cursor_pos(rt).or(Some(rt.last_pointer_pos));
+                rt.app.set_drag_state(true, pos);
+                rt.window.request_redraw();
+            }
+            WindowEvent::DroppedFile(_) => {
+                let pos = query_drag_cursor_pos(rt).or(Some(rt.last_pointer_pos));
+                rt.app.set_drag_state(false, pos);
+                rt.window.request_redraw();
+            }
+            WindowEvent::HoveredFileCancelled => {
+                rt.app.set_drag_state(false, None);
+                rt.window.request_redraw();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = rt.window.scale_factor().max(0.5);
                 rt.last_pointer_pos =
@@ -671,7 +696,7 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
             rt.was_minimized = false;
         }
 
-        // Poll cursor bounds at ~12Hz while stealth-cloaked (Win10/11 DWMWA_CLOAK & macOS alpha=0).
+        // Poll cursor bounds at ~12Hz while stealth-cloaked (Win D3D11, Win OpenGL, & macOS).
         #[cfg_attr(
             not(any(target_family = "windows", target_os = "macos")),
             allow(unused_mut)
@@ -679,13 +704,23 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
         let mut stealth_poll_at: Option<Instant> = None;
         if !is_iconic && rt.app.is_stealth_cloaked() {
             #[cfg(target_family = "windows")]
-            if let Some(host) = &rt.hdr_host {
-                if host.is_cursor_inside_window() {
+            {
+                let inside = rt.hdr_host.as_ref().map_or_else(
+                    || candy_platform::video_host::is_cursor_inside_window_raw(rt.hwnd_raw),
+                    DualLayerHdrHost::is_cursor_inside_window,
+                );
+                if inside {
                     rt.app.on_cursor_entered();
-                    host.set_stealth_cloaked(false);
-                    rt.next_repaint_at = None;
-                    rt.window.request_redraw();
-                    return;
+                    if !rt.app.is_stealth_cloaked() {
+                        if let Some(host) = &rt.hdr_host {
+                            host.set_stealth_cloaked(false);
+                        } else {
+                            candy_platform::video_host::set_stealth_cloaked_raw(rt.hwnd_raw, false);
+                        }
+                        rt.next_repaint_at = None;
+                        rt.window.request_redraw();
+                        return;
+                    }
                 }
                 stealth_poll_at = Some(Instant::now() + Duration::from_millis(80));
             }
@@ -693,21 +728,51 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
             if let Some(host) = &rt.mac_host {
                 if host.is_cursor_inside_window() {
                     rt.app.on_cursor_entered();
-                    host.set_stealth_cloaked(false);
-                    rt.next_repaint_at = None;
-                    rt.window.request_redraw();
-                    return;
+                    if !rt.app.is_stealth_cloaked() {
+                        host.set_stealth_cloaked(false);
+                        rt.next_repaint_at = None;
+                        rt.window.request_redraw();
+                        return;
+                    }
                 }
                 stealth_poll_at = Some(Instant::now() + Duration::from_millis(80));
             }
         }
+
+        // Lightweight idle poll on Windows (120ms, zero GPU redraw unless a command actually arrives)
+        // so hardware/Bluetooth media keys & Win32 Taskbar thumbnail buttons wake playback while paused!
+        #[cfg(target_family = "windows")]
+        let idle_os_wake: Option<Instant> = if !is_iconic {
+            if rt.last_media_key_poll.elapsed() >= Duration::from_millis(120) {
+                rt.last_media_key_poll = Instant::now();
+                let mut woke = drain_and_apply_taskbar_commands(rt);
+                if let Some(mk) = poll_pressed_media_key() {
+                    rt.app.handle_system_media_key(&rt.egui_ctx, mk);
+                    woke = true;
+                }
+                if rt.audio_watchdog.check_headphone_unplugged() {
+                    rt.app.on_audio_endpoint_disconnected();
+                    woke = true;
+                }
+                if woke {
+                    rt.next_repaint_at = None;
+                    rt.window.request_redraw();
+                    return;
+                }
+            }
+            Some(rt.last_media_key_poll + Duration::from_millis(120))
+        } else {
+            None
+        };
+        #[cfg(not(target_family = "windows"))]
+        let idle_os_wake: Option<Instant> = None;
 
         if let Some(at) = rt.next_repaint_at {
             let now = Instant::now();
             if now >= at {
                 if is_iconic {
                     #[cfg(target_family = "windows")]
-                    drain_and_apply_taskbar_commands(rt);
+                    let _ = drain_and_apply_taskbar_commands(rt);
                     poll_os_services_throttled(rt);
                     rt.app.tick_while_minimized(&rt.egui_ctx);
                     #[cfg(target_family = "windows")]
@@ -724,19 +789,41 @@ impl ApplicationHandler<UserEvent> for CandyShellRunner {
                     rt.window.request_redraw();
                 }
             } else {
-                let wake = stealth_poll_at.map_or(at, |sp| at.min(sp));
+                let mut wake = at;
+                if let Some(sp) = stealth_poll_at {
+                    wake = wake.min(sp);
+                }
+                if let Some(osw) = idle_os_wake {
+                    wake = wake.min(osw);
+                }
                 event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
             }
         } else if is_iconic {
             let next = Instant::now() + Duration::from_millis(200);
             rt.next_repaint_at = Some(next);
             event_loop.set_control_flow(ControlFlow::WaitUntil(next));
-        } else if let Some(sp) = stealth_poll_at {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(sp));
+        } else if let Some(wake) = match (stealth_poll_at, idle_os_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        } {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
+}
+
+fn query_drag_cursor_pos(rt: &ActiveRuntime) -> Option<egui::Pos2> {
+    #[cfg(target_family = "windows")]
+    let raw = rt.hwnd_raw;
+    #[cfg(target_os = "macos")]
+    let raw = rt.ns_view_raw;
+    #[cfg(not(any(target_family = "windows", target_os = "macos")))]
+    let raw = 0isize;
+    let _ = rt;
+    candy_platform::video_host::query_client_cursor_pos_raw(raw).map(|(x, y)| egui::Pos2::new(x, y))
 }
 
 fn sync_window_chrome_state(rt: &mut ActiveRuntime) {
@@ -748,10 +835,8 @@ fn sync_window_chrome_state(rt: &mut ActiveRuntime) {
     #[cfg(not(target_family = "windows"))]
     let is_max = rt.window.is_maximized();
     rt.app.sync_window_maximized(is_max);
-
-    #[cfg(target_os = "macos")]
     rt.app
-        .sync_window_fullscreen(rt.window.fullscreen().is_some());
+        .sync_window_fullscreen(&rt.egui_ctx, rt.window.fullscreen().is_some());
 }
 
 fn refresh_active_monitor_context(rt: &mut ActiveRuntime) {
@@ -821,14 +906,17 @@ fn poll_os_services_throttled(rt: &mut ActiveRuntime) {
 }
 
 #[cfg(target_family = "windows")]
-fn drain_and_apply_taskbar_commands(rt: &mut ActiveRuntime) {
+fn drain_and_apply_taskbar_commands(rt: &mut ActiveRuntime) -> bool {
+    let mut handled = false;
     for cmd in drain_taskbar_commands() {
+        handled = true;
         match cmd {
             TaskbarCommand::Prev => rt.app.taskbar_prev(&rt.egui_ctx),
             TaskbarCommand::TogglePlayPause => rt.app.taskbar_toggle_play_pause(),
             TaskbarCommand::Next => rt.app.taskbar_next(&rt.egui_ctx),
         }
     }
+    handled
 }
 
 fn init_mpv_engine(
@@ -905,7 +993,7 @@ fn init_mpv_engine(
 
 fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
     #[cfg(target_family = "windows")]
-    drain_and_apply_taskbar_commands(rt);
+    let _ = drain_and_apply_taskbar_commands(rt);
 
     #[cfg(target_os = "macos")]
     {
@@ -923,6 +1011,24 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
         sync_taskbar_throttled(rt);
         rt.next_repaint_at = Some(Instant::now() + Duration::from_millis(200));
         return;
+    }
+
+    // Keep live OS cursor position updated during external file drags (70% Play / 30% Queue split).
+    if rt.app.is_drag_hovered() {
+        if let Some(pos) = query_drag_cursor_pos(rt) {
+            rt.app.set_drag_state(true, Some(pos));
+        }
+        rt.egui_ctx.request_repaint_after(Duration::from_millis(33));
+    }
+
+    #[cfg(target_family = "windows")]
+    {
+        if candy_platform::windows::window_anim::take_user_manual_resized() {
+            rt.app.on_manual_window_resized();
+            persist_window_geometry(rt);
+        } else if candy_platform::windows::window_anim::take_user_manual_moved() {
+            persist_window_geometry(rt);
+        }
     }
 
     sync_window_chrome_state(rt);
@@ -1107,13 +1213,17 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
                 ));
             }
         }
+        rt.last_mini_lyrics_open = rt.app.is_mini_lyrics_open();
         rt.window.request_redraw();
     } else if is_mini_now {
         // Mini Mode dock height changed (Lyrics / Tracklist opened or closed):
-        // clamp `outer_pos + new_size` inside the current monitor work area so expanding near the
-        // bottom taskbar grows cleanly upward instead of clipping off-screen!
+        // When Lyrics Dock toggles above the Main Capsule, shift window `y` up/down by the 50dp
+        // Lyrics slot height BEFORE clamping so the Main Capsule stays rock-steady under the pointer!
         let desired_mini = rt.app.desired_mini_size();
+        let lyrics_open_now = rt.app.is_mini_lyrics_open();
         if rt.last_mini_desired_size != Some(desired_mini) {
+            let lyrics_changed = lyrics_open_now != rt.last_mini_lyrics_open;
+            rt.last_mini_lyrics_open = lyrics_open_now;
             rt.last_mini_desired_size = Some(desired_mini);
             let monitors = rt.app.platform().enumerate_monitors();
             let cur_pos = rt
@@ -1123,9 +1233,21 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
                 .map(|p| (p.x, p.y))
                 .unwrap_or((0, 0));
             let cur_sz = rt.window.inner_size();
+            let scale = rt.window.scale_factor().max(0.5) as f32;
+            let anchored_pos = if lyrics_changed {
+                let delta_y = (50.0 * scale).round() as i32;
+                let next_y = if lyrics_open_now {
+                    cur_pos.1 - delta_y
+                } else {
+                    cur_pos.1 + delta_y
+                };
+                (cur_pos.0, next_y)
+            } else {
+                cur_pos
+            };
             if let Some((tx, ty, tw, th)) = clamp_mini_dock_rect(
                 &monitors,
-                cur_pos,
+                anchored_pos,
                 (cur_sz.width, cur_sz.height),
                 desired_mini,
             ) {
@@ -1134,6 +1256,10 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
                 }
                 let _ = rt.window.request_inner_size(PhysicalSize::new(tw, th));
             } else {
+                if anchored_pos != cur_pos {
+                    rt.window
+                        .set_outer_position(PhysicalPosition::new(anchored_pos.0, anchored_pos.1));
+                }
                 let _ = rt.window.request_inner_size(LogicalSize::new(
                     f64::from(desired_mini.x),
                     f64::from(desired_mini.y),
@@ -1142,6 +1268,19 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
             skip_stale_size_present = true;
             rt.window.request_redraw();
         }
+    }
+
+    // Sync global audio/mini minimum window size mode on Windows & macOS.
+    let want_audio_min = rt.app.is_audio_min_size_mode();
+    if want_audio_min != rt.last_audio_min_size {
+        rt.last_audio_min_size = want_audio_min;
+        candy_platform::video_host::set_global_audio_min_size_mode(want_audio_min);
+    }
+
+    // Execute queued Smart Window Sizing (`OpenWindowBehavior::FitVideo`/`FitAspect`) or
+    // manual scale presets (`0.5x/1.0x/1.5x/2.0x`) centered inside live monitor work area.
+    if let Some(req) = rt.app.take_pending_smart_resize() {
+        apply_smart_resize(rt, req);
     }
 
     if !skip_stale_size_present {
@@ -1153,6 +1292,12 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
             host.set_fullscreen_chrome(snap.is_fullscreen);
             host.set_mini_transparent_chrome(snap.is_mini_mode);
             host.set_stealth_cloaked(snap.is_stealth_cloaked);
+        } else {
+            candy_platform::video_host::set_fullscreen_chrome_raw(rt.hwnd_raw, snap.is_fullscreen);
+            candy_platform::video_host::set_stealth_cloaked_raw(
+                rt.hwnd_raw,
+                snap.is_stealth_cloaked,
+            );
         }
         #[cfg(target_os = "macos")]
         if let Some(host) = &rt.mac_host {
@@ -1664,6 +1809,133 @@ fn clamp_mini_dock_rect(
         0,
     );
     Some((x, y, pw as u32, ph as u32))
+}
+
+fn apply_smart_resize(rt: &mut ActiveRuntime, req: crate::state::SmartResizeRequest) {
+    use candy_core::config::settings::{
+        compute_auto_video_client_px, compute_manual_scaled_client_px,
+    };
+    use crate::state::SmartResizeRequest;
+
+    let metrics: Option<(i32, i32, i32, i32, f32)> = {
+        #[cfg(target_family = "windows")]
+        {
+            rt.hdr_host.as_ref().map_or_else(
+                || DualLayerHdrHost::query_client_and_work_metrics_raw(rt.hwnd_raw),
+                DualLayerHdrHost::query_client_and_work_metrics,
+            )
+        }
+        #[cfg(target_os = "macos")]
+        {
+            rt.mac_host
+                .as_ref()
+                .and_then(VideoHost::query_client_and_work_metrics)
+        }
+        #[cfg(not(any(target_family = "windows", target_os = "macos")))]
+        {
+            let cur_sz = rt.window.inner_size();
+            let scale = rt.window.scale_factor().max(0.5) as f32;
+            let monitors = rt.app.platform().enumerate_monitors();
+            let cur_pos = rt
+                .window
+                .outer_position()
+                .ok()
+                .map(|p| (p.x, p.y))
+                .unwrap_or((0, 0));
+            let center = (
+                cur_pos.0 + (cur_sz.width as i32) / 2,
+                cur_pos.1 + (cur_sz.height as i32) / 2,
+            );
+            crate::state::resolve_active_monitor(&monitors, Some(center)).map(|m| {
+                (
+                    cur_sz.width as i32,
+                    cur_sz.height as i32,
+                    m.work_area.width().max(480),
+                    m.work_area.height().max(270),
+                    scale,
+                )
+            })
+        }
+    };
+
+    let Some((cur_cw, cur_ch, max_cw, max_ch, dpi_scale)) = metrics else {
+        return;
+    };
+
+    let (target_cw, target_ch, restore_if_zoomed) = match req {
+        SmartResizeRequest::AutoFit {
+            mode,
+            video_w,
+            video_h,
+        } => {
+            let Some((tw, th)) = compute_auto_video_client_px(
+                mode, video_w, video_h, cur_cw, max_cw, max_ch, dpi_scale,
+            ) else {
+                return;
+            };
+            if (tw - cur_cw).abs() <= 2 && (th - cur_ch).abs() <= 2 {
+                return;
+            }
+            (tw, th, false)
+        }
+        SmartResizeRequest::ManualScale {
+            factor,
+            video_w,
+            video_h,
+        } => {
+            let (tw, th, clamped) = compute_manual_scaled_client_px(
+                factor, video_w, video_h, max_cw, max_ch, dpi_scale,
+            );
+            rt.app.notify_manual_scale_applied(factor, clamped);
+            (tw, th, true)
+        }
+    };
+
+    #[cfg(target_family = "windows")]
+    {
+        if let Some(host) = &rt.hdr_host {
+            host.resize_client_centered(target_cw, target_ch, restore_if_zoomed);
+        } else {
+            DualLayerHdrHost::resize_client_centered_raw(
+                rt.hwnd_raw,
+                target_cw,
+                target_ch,
+                restore_if_zoomed,
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(host) = &rt.mac_host {
+            host.resize_client_centered(target_cw, target_ch, restore_if_zoomed);
+        }
+    }
+    #[cfg(not(any(target_family = "windows", target_os = "macos")))]
+    {
+        if restore_if_zoomed && rt.window.is_maximized() {
+            rt.window.set_maximized(false);
+        }
+        if let Ok(pos) = rt.window.outer_position() {
+            let cur_sz = rt.window.inner_size();
+            let cx = pos.x + (cur_sz.width as i32) / 2;
+            let cy = pos.y + (cur_sz.height as i32) / 2;
+            let monitors = rt.app.platform().enumerate_monitors();
+            if let Some(m) = crate::state::resolve_active_monitor(&monitors, Some((cx, cy))) {
+                let (nx, ny) = clamp_origin_in_work_area(
+                    cx - target_cw / 2,
+                    cy - target_ch / 2,
+                    target_cw,
+                    target_ch,
+                    &m.work_area,
+                    0,
+                );
+                rt.window.set_outer_position(PhysicalPosition::new(nx, ny));
+            }
+        }
+        let _ = rt
+            .window
+            .request_inner_size(PhysicalSize::new(target_cw as u32, target_ch as u32));
+    }
 }
 
 #[cfg(test)]

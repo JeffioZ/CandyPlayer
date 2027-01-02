@@ -132,8 +132,12 @@ pub fn render_overlays(
     }
 
     // 7. Split Drag-and-Drop Overlay (`70% 立即播放` / `30% 加入播放列表`)
-    let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
-    if hovering_files && !state.mini_mode {
+    let hovering_files =
+        ctx.input(|i| !i.raw.hovered_files.is_empty()) || state.ui.drag_hovered;
+    if hovering_files
+        && !state.mini_mode
+        && (!state.any_modal_open() || state.is_decoder_missing())
+    {
         render_split_drop_zones(state, ctx, stage_rect, &tokens);
     }
 
@@ -461,6 +465,16 @@ fn render_status_toast_hud(
             tokens.accent_hdr,
             tokens.accent_hdr,
         ),
+        ToastKind::Play => (IconKind::Play, tokens.accent_primary, tokens.fg_primary),
+        ToastKind::Pause => (IconKind::Pause, tokens.accent_primary, tokens.fg_primary),
+        ToastKind::Seek | ToastKind::Speed => {
+            (IconKind::FastForward, tokens.accent_primary, tokens.fg_primary)
+        }
+        ToastKind::VolumeMute => (
+            IconKind::VolumeMute,
+            tokens.fg_muted,
+            tokens.fg_primary,
+        ),
         ToastKind::Volume => (
             if state.muted || state.volume == 0 {
                 IconKind::VolumeMute
@@ -474,7 +488,7 @@ fn render_status_toast_hud(
             },
             tokens.fg_primary,
         ),
-        ToastKind::Info => (IconKind::Play, tokens.accent_primary, tokens.fg_primary),
+        ToastKind::Info => (IconKind::Check, tokens.accent_primary, tokens.fg_primary),
     };
     let meter = state.ui.toast_meter;
     let minimal = osd_style == OsdStyle::MinimalText;
@@ -655,57 +669,117 @@ fn render_format_certification_osd(
             || spec_upper.contains("DSD")
             || spec_upper.contains("24-BIT"));
 
-    let (badge_tag, kind, title, sub): (u8, IconKind, String, String) = if is_dolby {
-        let ttl = if cert.is_dual_dolby {
-            "Dolby Vision · Atmos".to_string()
-        } else if v_upper.contains("DOLBY") {
+    let hdr_mode = if state.display_hdr_enabled && !state.force_sdr_map_override {
+        state.i18n.tr("specs_hdr_passthrough").to_string()
+    } else {
+        state.i18n.tr("specs_sdr_tonemap").to_string()
+    };
+    let join_sub = |base: Option<&String>, suffix: &str| -> String {
+        match base {
+            Some(b) if !b.is_empty() && !b.eq_ignore_ascii_case(suffix) => {
+                format!("{b} · {suffix}")
+            }
+            _ => suffix.to_string(),
+        }
+    };
+
+    // Up to two certification columns: `(icon, title, sub)` separated by a 1×26px `border_osd` divider.
+    let mut cols: Vec<(IconKind, String, String)> = Vec::with_capacity(2);
+    let badge_tag: u8;
+    if cert.is_dual_dolby {
+        badge_tag = 10;
+        let v_ttl = cert
+            .video_badge
+            .clone()
+            .unwrap_or_else(|| "DOLBY VISION".to_string());
+        let v_sub = join_sub(cert.video_sub.as_ref(), &hdr_mode);
+        let a_ttl = cert
+            .audio_badge
+            .clone()
+            .unwrap_or_else(|| "DOLBY ATMOS".to_string());
+        let a_sub = cert
+            .audio_sub
+            .clone()
+            .unwrap_or_else(|| state.i18n.tr("osd_bitstream").to_string());
+        cols.push((IconKind::DolbyDoubleD, v_ttl, v_sub));
+        cols.push((IconKind::DolbyDoubleD, a_ttl, a_sub));
+    } else if is_hdr && (a_upper.contains("DOLBY") || a_upper.contains("ATMOS") || is_dts) {
+        badge_tag = if is_dts { 11 } else { 12 };
+        let v_icon = if v_upper.contains("DOLBY") {
+            IconKind::DolbyDoubleD
+        } else {
+            IconKind::Hdr10Badge
+        };
+        let v_ttl = cert
+            .video_badge
+            .clone()
+            .unwrap_or_else(|| "HDR10".to_string());
+        let v_sub = join_sub(cert.video_sub.as_ref(), &hdr_mode);
+        let (a_icon, a_default) = if is_dts {
+            (IconKind::DtsBadge, "DTS-HD MA")
+        } else {
+            (IconKind::DolbyDoubleD, "DOLBY ATMOS")
+        };
+        let a_ttl = cert
+            .audio_badge
+            .clone()
+            .unwrap_or_else(|| a_default.to_string());
+        let a_sub = cert
+            .audio_sub
+            .clone()
+            .unwrap_or_else(|| state.i18n.tr("osd_bitstream").to_string());
+        cols.push((v_icon, v_ttl, v_sub));
+        cols.push((a_icon, a_ttl, a_sub));
+    } else if is_dolby {
+        badge_tag = 1;
+        let is_video_dolby = v_upper.contains("DOLBY");
+        let ttl = if is_video_dolby {
             cert.video_badge
                 .clone()
-                .unwrap_or_else(|| "Dolby Vision".to_string())
+                .unwrap_or_else(|| "DOLBY VISION".to_string())
         } else {
             cert.audio_badge
                 .clone()
-                .unwrap_or_else(|| "Dolby Atmos".to_string())
+                .unwrap_or_else(|| "DOLBY ATMOS".to_string())
         };
-        let s = cert
-            .video_sub
-            .clone()
-            .or_else(|| cert.audio_sub.clone())
-            .unwrap_or_else(|| state.i18n.tr("osd_bitstream").to_string());
-        (1, IconKind::DolbyDoubleD, ttl, s)
+        let s = if is_video_dolby {
+            join_sub(cert.video_sub.as_ref(), &hdr_mode)
+        } else {
+            cert.audio_sub
+                .clone()
+                .unwrap_or_else(|| state.i18n.tr("osd_bitstream").to_string())
+        };
+        cols.push((IconKind::DolbyDoubleD, ttl, s));
     } else if is_hdr {
+        badge_tag = 2;
         let ttl = cert
             .video_badge
             .clone()
             .unwrap_or_else(|| "HDR10".to_string());
-        let s = if state.display_hdr_enabled && !state.force_sdr_map_override {
-            state.i18n.tr("specs_hdr_passthrough").to_string()
-        } else {
-            state.i18n.tr("specs_sdr_tonemap").to_string()
-        };
-        (2, IconKind::Hdr10Badge, ttl, s)
+        let s = join_sub(cert.video_sub.as_ref(), &hdr_mode);
+        cols.push((IconKind::Hdr10Badge, ttl, s));
     } else if is_dts {
+        badge_tag = 3;
         let ttl = cert
             .audio_badge
             .clone()
             .unwrap_or_else(|| "DTS-HD MA".to_string());
-        (
-            3,
-            IconKind::DtsBadge,
-            ttl,
-            state.i18n.tr("osd_bitstream").to_string(),
-        )
+        let s = cert
+            .audio_sub
+            .clone()
+            .unwrap_or_else(|| state.i18n.tr("osd_bitstream").to_string());
+        cols.push((IconKind::DtsBadge, ttl, s));
     } else if is_hires {
-        (
-            4,
+        badge_tag = 4;
+        cols.push((
             IconKind::HiResWave,
             "Hi-Res Audio".to_string(),
             state.i18n.tr("osd_lossless").to_string(),
-        )
+        ));
     } else {
         ctx.data_mut(|d| d.remove_temp::<CertOsdTrack>(Id::unique("candy_format_cert_track")));
         return;
-    };
+    }
 
     let track_key = crate::components::motion::hash_key(&(
         state.current_index,
@@ -729,6 +803,7 @@ fn render_format_certification_osd(
     });
 
     let in_dur = crate::components::motion::motion_secs(220.0);
+    let sheen_end = crate::components::motion::motion_secs(1150.0);
     let out_dur = crate::components::motion::motion_secs(280.0);
     let hold_until = 4.0f32;
     let total_dur = hold_until + out_dur;
@@ -742,8 +817,12 @@ fn render_format_certification_osd(
         ctx.request_repaint();
         (p, crate::components::motion::travel_px(12.0) * (1.0 - p))
     } else if elapsed < hold_until {
-        let wait = (hold_until - elapsed).max(0.016);
-        ctx.request_repaint_after(Duration::from_secs_f32(wait));
+        if elapsed < sheen_end && !crate::components::motion::is_reduced_motion() {
+            ctx.request_repaint();
+        } else {
+            let wait = (hold_until - elapsed).max(0.016);
+            ctx.request_repaint_after(Duration::from_secs_f32(wait));
+        }
         (1.0, 0.0)
     } else {
         let p = crate::components::motion::ease_out_quint(
@@ -763,7 +842,6 @@ fn render_format_certification_osd(
         0.0
     };
     let top_y = stage_rect.top() + 18.0 + 36.0 * hud_t + toast_stack_off;
-    let icon_w = (22.0 * kind.aspect_ratio()).ceil().max(24.0);
     Area::new(Id::unique("candy_format_cert_osd"))
         .fixed_pos(Pos2::new(stage_rect.right() - 22.0 + slide_x, top_y))
         .pivot(Align2::RIGHT_TOP)
@@ -773,7 +851,7 @@ fn render_format_certification_osd(
         .interactable(false)
         .show(ctx, |ui| {
             ui.multiply_opacity(alpha);
-            Frame::new()
+            let card_resp = Frame::new()
                 .fill(tokens.l_osd_badge)
                 .stroke(Stroke::new(1.0, tokens.border_osd))
                 .corner_radius(CornerRadius::same(12))
@@ -783,38 +861,83 @@ fn render_format_certification_osd(
                     ui.set_min_height(34.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        let (ir, _) =
-                            ui.allocate_exact_size(Vec2::new(icon_w, 24.0), Sense::hover());
-                        // certification logo uses `fg_primary`, sub-caption uses `accent_hdr`
-                        paint_icon_in_rect(
-                            ui,
-                            &mut state.icons,
-                            kind,
-                            ir,
-                            22.0,
-                            tokens.fg_primary,
-                        );
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&title)
-                                        .font(font_semibold(13.0))
-                                        .color(tokens.fg_primary),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Extend),
+                        for (ci, (kind, title, sub)) in cols.iter().enumerate() {
+                            if ci > 0 {
+                                // `1×26px` `border_osd` vertical lockup divider between columns.
+                                let (dr, _) =
+                                    ui.allocate_exact_size(Vec2::new(5.0, 26.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(dr.center().x, dr.top()),
+                                        Pos2::new(dr.center().x, dr.bottom()),
+                                    ],
+                                    Stroke::new(1.0, tokens.border_osd),
+                                );
+                            }
+                            let icon_w = (22.0 * kind.aspect_ratio()).ceil().max(24.0);
+                            let (ir, _) =
+                                ui.allocate_exact_size(Vec2::new(icon_w, 24.0), Sense::hover());
+                            paint_icon_in_rect(
+                                ui,
+                                &mut state.icons,
+                                *kind,
+                                ir,
+                                22.0,
+                                tokens.fg_primary,
                             );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&sub)
-                                        .size(FONT_XS)
-                                        .color(tokens.accent_hdr),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Extend),
-                            );
-                        });
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(title)
+                                            .font(font_semibold(13.0))
+                                            .color(tokens.fg_primary),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(sub)
+                                            .size(FONT_XS)
+                                            .color(tokens.accent_hdr),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                            });
+                        }
                     });
                 });
+
+            // Subtle 110° arrival sheen sweep across the badge card (`0.18s -> 1.15s`, zero cost afterward).
+            if !crate::components::motion::is_reduced_motion()
+                && elapsed >= 0.18
+                && elapsed < sheen_end
+            {
+                let span = (sheen_end - 0.18).max(0.01);
+                let u = ((elapsed - 0.18) / span).clamp(0.0, 1.0);
+                let eased = crate::components::motion::ease_out_quint(u);
+                let rect = card_resp.response.rect.shrink(1.0);
+                let band_w = 26.0;
+                let slant = rect.height() * 0.36; // ~110° diagonal angle
+                let cx = rect.left() - band_w - slant
+                    + eased * (rect.width() + band_w * 2.0 + slant * 2.0);
+                let sheen_alpha = ((1.0 - (u - 0.45).abs() * 2.0).clamp(0.0, 1.0) * 34.0 * alpha)
+                    .round() as u8;
+                if sheen_alpha > 0 {
+                    let clip_painter = ui.painter().with_clip_rect(rect);
+                    let pts = vec![
+                        Pos2::new(cx - band_w * 0.5, rect.top()),
+                        Pos2::new(cx + band_w * 0.5, rect.top()),
+                        Pos2::new(cx + band_w * 0.5 - slant, rect.bottom()),
+                        Pos2::new(cx - band_w * 0.5 - slant, rect.bottom()),
+                    ];
+                    clip_painter.add(egui::Shape::convex_polygon(
+                        pts,
+                        Color32::from_white_alpha(sheen_alpha),
+                        Stroke::NONE,
+                    ));
+                }
+            }
         });
 }
 
@@ -829,7 +952,10 @@ fn render_split_drop_zones(
     let split_x = drop_split_x(stage_rect);
     let left_rect = Rect::from_min_max(inner.min, Pos2::new(split_x - 6.0, inner.max.y));
     let right_rect = Rect::from_min_max(Pos2::new(split_x + 6.0, inner.min.y), inner.max);
-    let pointer = ctx.input(|i| i.pointer.hover_pos());
+    let pointer = state
+        .ui
+        .drag_cursor_pos
+        .or_else(|| ctx.input(|i| i.pointer.hover_pos()));
     let right_hot = pointer.is_some_and(|p| p.x >= split_x);
 
     let decoder_missing = state.is_decoder_missing();
@@ -945,7 +1071,14 @@ fn render_undo_toast(
     };
     let alpha = (t_in * t_out).clamp(0.0, 1.0);
     let rise_y = crate::components::motion::travel_px(8.0) * (1.0 - t_in);
-    let msg = state.i18n.tr("undo_removed_one").to_string();
+    let msg = if state.ui.undo_deleted_count > 1 {
+        let count_s = state.ui.undo_deleted_count.to_string();
+        state
+            .i18n
+            .tr_fmt("undo_removed_many_fmt", &[("n", &count_s)])
+    } else {
+        state.i18n.tr("undo_removed_one").to_string()
+    };
     let undo_lbl = state.i18n.tr("action_undo").to_string();
     let undo_chord = crate::theme::tokens::platform_chord("Ctrl+Z", "Cmd+Z");
 
@@ -1041,7 +1174,7 @@ fn render_undo_toast(
     }
 }
 
-/// Error Recovery Card (`l4_scrim` + centered `w: 420, r: 16`, semantic warning header, pinned footer).
+/// Error Recovery Card (`l4_scrim` + centered `w: 420, r: 16`, semantic warning/danger header, pinned footer).
 fn render_error_recovery_card(
     state: &mut PlayerState,
     ctx: &egui::Context,
@@ -1051,14 +1184,31 @@ fn render_error_recovery_card(
     let Some((title, detail, path_opt)) = state.ui.error_card.clone() else {
         return;
     };
+    let accent = if state.ui.error_card_is_danger {
+        tokens.accent_danger
+    } else {
+        tokens.accent_hdr
+    };
     let relocate_lbl = state.i18n.tr("action_relocate").to_string();
     let skip_lbl = state.i18n.tr("action_skip_next").to_string();
     let remove_lbl = state.i18n.tr("action_remove_record").to_string();
-    let detail_line = state
-        .i18n
-        .tr_fmt("err_detail_fmt", &[("detail", &detail)]);
+    let show_detail = !detail.is_empty() && path_opt.as_deref() != Some(detail.as_str());
+    let detail_line = if show_detail {
+        state
+            .i18n
+            .tr_fmt("err_detail_fmt", &[("detail", &detail)])
+    } else {
+        state.i18n.tr("err_file_missing_body").to_string()
+    };
     let can_skip = state.playlist.len() > 1;
-    let can_remove = path_opt.is_some() || state.current_index.is_some();
+    let can_remove = if let Some(target_path) = &path_opt {
+        state.playlist.iter().any(|e| match &e.source {
+            PlaylistSource::LocalFile(p) => p.to_string_lossy() == target_path.as_str(),
+            PlaylistSource::RemoteUri(u) => u == target_path,
+        }) || state.recent_history.iter().any(|h| h.path == *target_path)
+    } else {
+        state.current_index.is_some()
+    };
 
     let mut action: Option<u8> = None;
     let dialog_h = (stage_rect.height() - 48.0).clamp(180.0, 268.0).round();
@@ -1072,7 +1222,7 @@ fn render_error_recovery_card(
         dialog_h,
         tokens,
         |ui| {
-            // Custom semantic warning header (`48px` with WarningTriangle + amber title + Close)
+            // Custom semantic warning/danger header (`48px` with WarningTriangle + accent title + Close)
             let w = ui.available_width();
             Frame::new()
                 .inner_margin(Margin::symmetric(20, 9))
@@ -1105,13 +1255,13 @@ fn render_error_recovery_card(
                                 IconKind::WarningTriangle,
                                 ir,
                                 15.0,
-                                tokens.accent_hdr,
+                                accent,
                             );
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(&title)
                                         .font(font_semibold(FONT_MD))
-                                        .color(tokens.accent_hdr),
+                                        .color(accent),
                                 )
                                 .truncate(),
                             );
@@ -1197,8 +1347,11 @@ fn render_error_recovery_card(
 
     if scrim_clicked || action == Some(0) {
         state.ui.error_card = None;
+        if !state.media_loaded {
+            state.stop_playback();
+        }
     } else if action == Some(1) {
-        // Only remove the specific failed record (by path if provided) rather than deleting an unrelated playing item!
+        // Only remove the specific failed record (by path if provided) from both playlist & SQLite history!
         if let Some(target_path) = &path_opt {
             if let Some(idx) = state.playlist.iter().position(|e| match &e.source {
                 PlaylistSource::LocalFile(p) => p.to_string_lossy() == target_path.as_str(),
@@ -1206,11 +1359,14 @@ fn render_error_recovery_card(
             }) {
                 state.remove_playlist_index(idx);
             }
-            state.recent_history.retain(|h| h.path != *target_path);
+            state.remove_history_entry(target_path);
         } else if let Some(cur) = state.current_index {
             state.remove_playlist_index(cur);
         }
         state.ui.error_card = None;
+        if !state.media_loaded {
+            state.stop_playback();
+        }
     } else if action == Some(2) {
         state.ui.error_card = None;
         state.step_playlist(ctx, 1);
@@ -1263,8 +1419,8 @@ fn render_context_menu(
     let drop_y = -crate::components::motion::travel_px(5.0) * (1.0 - t);
 
     let is_empty = state.stage_mode == StageMode::Empty;
-    let is_audio = state.stage_mode == StageMode::Audio;
-    let is_video = state.stage_mode == StageMode::Video;
+    let is_audio = state.is_audio_stage();
+    let is_video = state.stage_mode == StageMode::Video && !state.audio_only_mode;
 
     let mut close_menu = false;
     let resp = Area::new(Id::unique("candy_context_menu"))
@@ -1370,6 +1526,7 @@ fn render_context_menu(
                                 )
                                 .clicked()
                                 {
+                                    state.goto_time_input.clear();
                                     state.show_goto_time = true;
                                     close_menu = true;
                                 }
@@ -1495,7 +1652,7 @@ fn render_context_menu(
                                     &mut state.icons,
                                     Some(IconKind::Sliders),
                                     &video_lbl,
-                                    Some(crate::theme::tokens::platform_chord("Ctrl+E", "Cmd+E")),
+                                    Some(crate::theme::tokens::platform_chord("Q", "Cmd+E")),
                                     false,
                                     !is_video,
                                     tokens,
@@ -1528,7 +1685,7 @@ fn render_context_menu(
                                     &mut state.icons,
                                     Some(IconKind::Camera),
                                     &shot_lbl,
-                                    Some("Alt+S"),
+                                    Some(crate::theme::tokens::platform_chord("Ctrl+E", "Cmd+S")),
                                     false,
                                     !is_video,
                                     tokens,
@@ -1543,7 +1700,7 @@ fn render_context_menu(
                                     &mut state.icons,
                                     Some(IconKind::GridSheet),
                                     &cs_lbl,
-                                    None,
+                                    Some("Alt+S"),
                                     false,
                                     !is_video,
                                     tokens,
@@ -1570,13 +1727,17 @@ fn render_context_menu(
                                     close_menu = true;
                                 }
                                 menu_separator(ui, tokens);
-                                if menu_item_row(
+                                if menu_item_row_ex(
                                     ui,
                                     &mut state.icons,
                                     Some(IconKind::MiniPlayer),
                                     &mini_lbl,
-                                    Some(crate::theme::tokens::platform_chord("Ctrl+M", "Cmd+M")),
+                                    Some(crate::theme::tokens::platform_chord(
+                                        "Ctrl+M",
+                                        "Cmd+Shift+M",
+                                    )),
                                     false,
+                                    !is_audio && !state.mini_mode,
                                     tokens,
                                 )
                                 .clicked()
@@ -1644,6 +1805,7 @@ fn render_context_menu(
                             }
                             ContextMenuKind::PlaylistRow { index, .. } => {
                                 let idx = *index;
+                                let has_row = state.playlist.get(idx).is_some();
                                 let is_local = matches!(
                                     state.playlist.get(idx).map(|e| &e.source),
                                     Some(PlaylistSource::LocalFile(_))
@@ -1718,11 +1880,14 @@ fn render_context_menu(
                                     &view_specs,
                                     Some("Tab"),
                                     false,
-                                    is_empty,
+                                    !has_row,
                                     tokens,
                                 )
                                 .clicked()
                                 {
+                                    if state.current_index != Some(idx) {
+                                        state.play_index(ctx, idx);
+                                    }
                                     state.show_specs_card = true;
                                     close_menu = true;
                                 }
@@ -1893,6 +2058,7 @@ fn render_context_menu(
                                 )
                                 .clicked()
                                 {
+                                    state.goto_time_input.clear();
                                     state.show_goto_time = true;
                                     close_menu = true;
                                 }

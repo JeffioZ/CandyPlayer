@@ -41,7 +41,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
     let mut hover_tip: Option<(Rect, String, Option<&'static str>)> = None;
     let mut vol_btn_rect = Rect::NOTHING;
     let mut vol_btn_hovered = false;
-    let mut timeline_preview: Option<(Pos2, String, Option<String>, f32)> = None;
+    let mut timeline_preview: Option<(Pos2, f64, String, Option<String>, f32)> = None;
 
     Area::new(Id::unique("candy_control_capsule"))
         .order(Order::Middle)
@@ -428,7 +428,7 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
                                     hover_tip = Some((
                                         vid_r.rect,
                                         state.i18n.tr("video_tune").to_string(),
-                                        Some(crate::theme::tokens::platform_chord("Ctrl+E", "Cmd+E")),
+                                        Some(crate::theme::tokens::platform_chord("Q", "Cmd+E")),
                                     ));
                                 }
                                 if vid_r.clicked() {
@@ -570,11 +570,44 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
         );
     }
 
-    // Unclipped Timeline scrub preview pill rendered in its own `Order::Tooltip` Area!
+    // Unclipped Timeline scrub preview (video-frame glass card when `scrub_thumbnails` enabled,
+    // or crisp text timecode/chapter pill otherwise) rendered in its own `Order::Tooltip` Area!
     if state.active_popover.is_none()
         && state.ui.context_menu.is_none()
-        && let Some((anchor, tc, ch_title, t)) = timeline_preview
+        && let Some((anchor, preview_sec, tc, ch_title, t)) = timeline_preview
     {
+        let mut scrub_tex: Option<egui::TextureHandle> = None;
+        if state.settings.playback.scrub_thumbnails
+            && state.stage_mode == StageMode::Video
+            && !state.audio_only_mode
+            && let Some(local_path) = state
+                .current_index
+                .and_then(|i| state.playlist.get(i))
+                .and_then(|e| match &e.source {
+                    crate::state::PlaylistSource::LocalFile(p) => Some(p.clone()),
+                    crate::state::PlaylistSource::RemoteUri(_) => None,
+                })
+        {
+            let bucket = ((preview_sec.max(0.0) / 2.0).round() as u64) * 2;
+            let key = (local_path.clone(), bucket);
+            if let Some(tex) = state.ui.scrub_thumb_cache.get(&key) {
+                scrub_tex = Some(tex.clone());
+            } else {
+                state.request_scrub_thumb(ctx, &local_path, bucket);
+                // Show nearest already-cached bucket while extracting so hover feels instant.
+                if let Some(near) = state
+                    .ui
+                    .scrub_thumb_cache
+                    .iter()
+                    .filter(|((p, _), _)| *p == local_path)
+                    .min_by_key(|((_, b), _)| b.abs_diff(bucket))
+                    .map(|(_, tex)| tex.clone())
+                {
+                    scrub_tex = Some(near);
+                }
+            }
+        }
+
         Area::new(Id::unique("candy_timeline_scrub_preview"))
             .fixed_pos(anchor)
             .pivot(Align2::CENTER_BOTTOM)
@@ -584,17 +617,38 @@ pub fn render_control_bar(state: &mut PlayerState, ctx: &egui::Context, rect: Re
             .interactable(false)
             .show(ctx, |ui| {
                 ui.multiply_opacity(t);
+                let pad = if scrub_tex.is_some() {
+                    Margin::same(4)
+                } else {
+                    Margin::symmetric(8, 4)
+                };
                 Frame::new()
                     .fill(tokens.l_osd_badge)
                     .stroke(Stroke::new(1.0, tokens.border_osd))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::symmetric(8, 4))
+                    .corner_radius(CornerRadius::same(if scrub_tex.is_some() { 9 } else { 7 }))
+                    .inner_margin(pad)
                     .shadow(tokens.shadow_tooltip())
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            if let Some(tex) = scrub_tex {
+                                let (img_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(164.0, 92.0), Sense::hover());
+                                ui.painter().image(
+                                    tex.id(),
+                                    img_rect,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                ui.painter().rect_stroke(
+                                    img_rect,
+                                    CornerRadius::same(5),
+                                    Stroke::new(1.0, Color32::from_white_alpha(20)),
+                                    StrokeKind::Inside,
+                                );
+                            }
                             if let Some(title) = ch_title {
-                                ui.set_max_width(220.0);
+                                ui.set_max_width(172.0);
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(title)
@@ -720,14 +774,16 @@ fn render_vertical_volume_popover(
                         } else {
                             tokens.fg_primary
                         };
+                        let vol_text = if state.muted {
+                            state.i18n.tr("opt_mute").to_string()
+                        } else {
+                            format!("{}%", state.volume)
+                        };
                         ui.add(
                             egui::Label::new(
-                                RichText::new(format!(
-                                    "{}%",
-                                    if state.muted { 0 } else { state.volume }
-                                ))
-                                .font(font_mono_semibold(FONT_XS))
-                                .color(vol_col),
+                                RichText::new(vol_text)
+                                    .font(font_mono_semibold(FONT_XS))
+                                    .color(vol_col),
                             )
                             .wrap_mode(egui::TextWrapMode::Extend),
                         );
@@ -828,7 +884,7 @@ fn render_timeline_row(
     win_w: f32,
     tokens: &ThemeTokens,
     hover_tip: &mut Option<(Rect, String, Option<&'static str>)>,
-    timeline_preview: &mut Option<(Pos2, String, Option<String>, f32)>,
+    timeline_preview: &mut Option<(Pos2, f64, String, Option<String>, f32)>,
 ) {
     let is_empty = state.stage_mode == StageMode::Empty;
     let pos = state.active_position_sec();
@@ -843,7 +899,7 @@ fn render_timeline_row(
     };
     let tc_alpha = if is_empty { 0.36 } else { 1.0 };
 
-    let mut seek_target: Option<f64> = None;
+    let mut seek_target: Option<(f64, bool)> = None;
     let mut ctx_menu_target: Option<(Pos2, f64)> = None;
 
     ui.allocate_ui_with_layout(
@@ -991,7 +1047,7 @@ fn render_timeline_row(
                         - 10.0
                         + crate::components::motion::travel_px(3.0) * (1.0 - hover_t),
                 );
-                *timeline_preview = Some((anchor, preview_tc, ch_title, hover_t));
+                *timeline_preview = Some((anchor, preview_sec, preview_tc, ch_title, hover_t));
             }
 
             if !is_empty && dur > 0.1 {
@@ -1004,7 +1060,7 @@ fn render_timeline_row(
                     && let Some(pointer) = resp.interact_pointer_pos()
                 {
                     let r = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
-                    seek_target = Some(f64::from(r) * dur);
+                    seek_target = Some((f64::from(r) * dur, resp.clicked() && !resp.dragged()));
                 }
             }
 
@@ -1049,7 +1105,11 @@ fn render_timeline_row(
     if let Some((pos, sec)) = ctx_menu_target {
         state.ui.context_menu = Some(ContextMenuKind::Timeline { pos, sec });
     }
-    if let Some(sec) = seek_target {
-        state.seek_to(sec);
+    if let Some((sec, show_hud)) = seek_target {
+        if show_hud {
+            state.seek_to_with_hud(sec);
+        } else {
+            state.seek_to(sec);
+        }
     }
 }

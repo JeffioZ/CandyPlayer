@@ -305,8 +305,9 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                 state.show_settings = !state.show_settings;
                             }
 
-                            // Pin-on-top toggle — icon parity: PinOff when pinned, Pin when unpinned!
-                            let pinned = state.pin_mode != PinMode::Off;
+                            // Pin-on-top toggle — reflects effective topmost state (Always, or WhilePlaying while playing).
+                            let pinned = state.pin_mode == PinMode::Always
+                                || (state.pin_mode == PinMode::WhilePlaying && state.is_playing());
                             let pin_r = icon_button(
                                 ui,
                                 &mut state.icons,
@@ -354,7 +355,8 @@ pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect,
                                         mini_r.rect,
                                         state.i18n.tr("mini_mode").to_string(),
                                         Some(crate::theme::tokens::platform_chord(
-                                            "Ctrl+M", "Cmd+M",
+                                            "Ctrl+M",
+                                            "Cmd+Shift+M",
                                         )),
                                     ));
                                 }

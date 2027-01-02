@@ -210,6 +210,23 @@ static CandyOpenUrlCallback g_open_url_cb = NULL;
         g_open_url_cb([urlStr UTF8String]);
     }
 }
+
+- (void)handleReopenApplication:(NSAppleEventDescriptor *)event
+                 withReplyEvent:(NSAppleEventDescriptor *)replyEvent {
+    (void)event;
+    (void)replyEvent;
+    [NSApp activateIgnoringOtherApps:YES];
+    for (NSWindow *win in [NSApp windows]) {
+        if ([win isMiniaturized]) {
+            [win deminiaturize:nil];
+        }
+        if ([win alphaValue] < 0.05) {
+            [win setAlphaValue:1.0];
+            [win setHasShadow:YES];
+        }
+        [win makeKeyAndOrderFront:nil];
+    }
+}
 @end
 
 static CandyAppleEventHandler *g_ae_handler = nil;
@@ -228,6 +245,10 @@ void candy_macos_install_open_url_handler(CandyOpenUrlCallback cb) {
                  andSelector:@selector(handleGetURL:withReplyEvent:)
                forEventClass:kInternetEventClass
                   andEventID:kAEGetURL];
+        [mgr setEventHandler:g_ae_handler
+                 andSelector:@selector(handleReopenApplication:withReplyEvent:)
+               forEventClass:kCoreEventClass
+                  andEventID:kAEReopenApplication];
     }
 }
 

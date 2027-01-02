@@ -427,40 +427,49 @@ const TOOLTIP_INTENT_ID: &str = "candy_tooltip_hover_intent";
 struct TooltipIntentTrack {
     key: u64,
     hovered_since: Instant,
+    warm_instant: bool,
 }
 
+const TOOLTIP_LAST_VISIBLE_ID: &str = "candy_tooltip_last_visible_at";
+
 /// Returns `Some(alpha)` once the pointer has hovered a tooltip target for `160ms` (or immediately
-/// if another tooltip was already visible recently), keeping 0-FPS idle once faded in.
+/// if another tooltip was already visible within the last `350ms`), keeping 0-FPS idle once faded in.
 pub fn tooltip_hover_alpha(ctx: &egui::Context, key_hash: u64) -> Option<f32> {
     mark_tooltip_shown(ctx);
     let now = Instant::now();
     let delay_ms = if is_reduced_motion() { 60.0 } else { 160.0 };
-    let started = ctx.data_mut(|d| {
+    let (started, warm_instant) = ctx.data_mut(|d| {
+        let last_vis = d.get_temp::<Instant>(Id::unique(TOOLTIP_LAST_VISIBLE_ID));
+        let warm_handoff = last_vis.is_some_and(|t| now.saturating_duration_since(t) <= Duration::from_millis(350));
         let slot = d.get_temp_mut_or_insert_with(Id::unique(TOOLTIP_INTENT_ID), || {
             Some(TooltipIntentTrack {
                 key: key_hash,
                 hovered_since: now,
+                warm_instant: warm_handoff,
             })
         });
         match slot {
-            Some(track) if track.key == key_hash => track.hovered_since,
+            Some(track) if track.key == key_hash => (track.hovered_since, track.warm_instant),
             _ => {
                 *slot = Some(TooltipIntentTrack {
                     key: key_hash,
                     hovered_since: now,
+                    warm_instant: warm_handoff,
                 });
-                now
+                (now, warm_handoff)
             }
         }
     });
+    let eff_delay_ms = if warm_instant { 0.0 } else { delay_ms };
     let elapsed_ms = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
-    if elapsed_ms < delay_ms {
-        let rem = ((delay_ms - elapsed_ms).max(8.0)) as u64;
+    if elapsed_ms < eff_delay_ms {
+        let rem = ((eff_delay_ms - elapsed_ms).max(8.0)) as u64;
         ctx.request_repaint_after(Duration::from_millis(rem));
         return None;
     }
-    let fade_ms = motion_secs(115.0) * 1000.0;
-    let raw = ((elapsed_ms - delay_ms) / fade_ms).clamp(0.0, 1.0);
+    ctx.data_mut(|d| d.insert_temp(Id::unique(TOOLTIP_LAST_VISIBLE_ID), now));
+    let fade_ms = motion_secs(if warm_instant { 75.0 } else { 115.0 }) * 1000.0;
+    let raw = ((elapsed_ms - eff_delay_ms) / fade_ms).clamp(0.0, 1.0);
     if raw < 1.0 {
         ctx.request_repaint();
     }

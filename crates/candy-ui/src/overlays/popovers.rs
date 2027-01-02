@@ -7,7 +7,9 @@
 //! - Tools (`312px`, `offset_right: 66`): contextual disabled states, narrow 4-btn Quick Ctrl, A-B, Intro/Outro, Sleep Timer + divider, Window Size
 //! - Top-Left Specs Card (`left: 18, top: 56, w: 400`): Audio/Video context-aware Overview + clickable location + interactive HW/HDR footer + pinned Copy.
 
-use crate::components::icons::{IconKind, icon_button, toggle_switch_ex};
+use crate::components::icons::{
+    IconAtlas, IconKind, icon_button, paint_icon_in_rect, toggle_switch_ex,
+};
 use crate::components::widgets::{
     ButtonTone, clickable_slider_bar, compute_control_popover_left, dashed_add_button,
     paint_galley_centered_y, paint_text_centered_y, pill_group, pill_group_ex, pill_tabs_full,
@@ -177,7 +179,7 @@ fn render_speed_popover(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &The
                     egui::RichText::new(format!("{:.2}x", state.speed))
                         .font(font_mono_semibold(16.0))
                         .color(if modified {
-                            tokens.accent_primary_hover
+                            tokens.accent_hdr
                         } else {
                             tokens.fg_primary
                         }),
@@ -464,6 +466,7 @@ fn render_video_popover(
                             _ => OpenWindowBehavior::FitAspect,
                         };
                         state.save_settings();
+                        state.request_auto_fit_video();
                         let hud_key = match i {
                             0 => "hud_win_keep",
                             1 => "hud_win_video",
@@ -488,76 +491,99 @@ fn render_video_popover(
 
                 let lbl_transform = state.i18n.tr("video_transform").to_string();
                 popover_divider_row(ui, &lbl_transform, true, tokens, |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    // Right-to-left emit order -> visually L->R: [RotateCcw] [RotateCw] [FlipH] [FlipV]
-                    if icon_button(
-                        ui,
-                        &mut state.icons,
-                        IconKind::FlipV,
-                        28.0,
-                        14.0,
-                        tokens,
-                        state.video_tune.flip_v,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        state.video_tune.flip_v = !state.video_tune.flip_v;
-                        state.apply_video_tune();
-                    }
-                    if icon_button(
-                        ui,
-                        &mut state.icons,
-                        IconKind::FlipH,
-                        28.0,
-                        14.0,
-                        tokens,
-                        state.video_tune.flip_h,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        state.video_tune.flip_h = !state.video_tune.flip_h;
-                        state.apply_video_tune();
-                    }
-                    let cw_active = matches!(state.video_tune.rotate_deg, 90 | 180);
-                    if icon_button(
-                        ui,
-                        &mut state.icons,
-                        IconKind::RotateCw,
-                        28.0,
-                        14.0,
-                        tokens,
-                        cw_active,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        state.video_tune.rotate_deg = (state.video_tune.rotate_deg + 90) % 360;
-                        state.apply_video_tune();
-                        let deg = state.video_tune.rotate_deg.to_string();
-                        let msg = state.i18n.tr_fmt("hud_rotate_cw_fmt", &[("deg", &deg)]);
-                        state.show_toast(msg);
-                    }
-                    let ccw_active = state.video_tune.rotate_deg == 270;
-                    if icon_button(
-                        ui,
-                        &mut state.icons,
-                        IconKind::RotateCcw,
-                        28.0,
-                        14.0,
-                        tokens,
-                        ccw_active,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        state.video_tune.rotate_deg = (state.video_tune.rotate_deg + 270) % 360;
-                        state.apply_video_tune();
-                        let deg = state.video_tune.rotate_deg.to_string();
-                        let msg = state.i18n.tr_fmt("hud_rotate_ccw_fmt", &[("deg", &deg)]);
-                        state.show_toast(msg);
-                    }
+                    Frame::new()
+                        .fill(tokens.pill_track)
+                        .stroke(Stroke::new(1.0, tokens.border_subtle))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(2))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let seg_btn = |ui: &mut egui::Ui,
+                                           icons: &mut IconAtlas,
+                                           kind: IconKind,
+                                           active: bool|
+                             -> egui::Response {
+                                let (r, resp) =
+                                    ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+                                if active {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(6),
+                                        tokens.accent_hdr_bg,
+                                    );
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        CornerRadius::same(6),
+                                        Stroke::new(1.0, tokens.accent_hdr_border),
+                                        StrokeKind::Inside,
+                                    );
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(6),
+                                        tokens.icon_hover,
+                                    );
+                                }
+                                let fg = if active {
+                                    tokens.accent_hdr
+                                } else if resp.hovered() {
+                                    tokens.fg_primary
+                                } else {
+                                    tokens.fg_secondary
+                                };
+                                paint_icon_in_rect(ui, icons, kind, r, 14.0, fg);
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                resp
+                            };
+
+                            // Right-to-left emit order -> visually L->R: [RotateCcw][RotateCw] | [FlipH][FlipV]
+                            if seg_btn(ui, &mut state.icons, IconKind::FlipV, state.video_tune.flip_v)
+                                .clicked()
+                            {
+                                state.video_tune.flip_v = !state.video_tune.flip_v;
+                                state.apply_video_tune();
+                            }
+                            if seg_btn(ui, &mut state.icons, IconKind::FlipH, state.video_tune.flip_h)
+                                .clicked()
+                            {
+                                state.video_tune.flip_h = !state.video_tune.flip_h;
+                                state.apply_video_tune();
+                            }
+                            let (dr, _) =
+                                ui.allocate_exact_size(Vec2::new(5.0, 14.0), Sense::hover());
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(dr.center().x, dr.top()),
+                                    Pos2::new(dr.center().x, dr.bottom()),
+                                ],
+                                Stroke::new(1.0, tokens.border_subtle),
+                            );
+                            let cw_active = matches!(state.video_tune.rotate_deg, 90 | 180);
+                            if seg_btn(ui, &mut state.icons, IconKind::RotateCw, cw_active).clicked()
+                            {
+                                state.video_tune.rotate_deg =
+                                    (state.video_tune.rotate_deg + 90) % 360;
+                                state.apply_video_tune();
+                                let deg = state.video_tune.rotate_deg.to_string();
+                                let msg =
+                                    state.i18n.tr_fmt("hud_rotate_cw_fmt", &[("deg", &deg)]);
+                                state.show_toast(msg);
+                            }
+                            let ccw_active = state.video_tune.rotate_deg == 270;
+                            if seg_btn(ui, &mut state.icons, IconKind::RotateCcw, ccw_active)
+                                .clicked()
+                            {
+                                state.video_tune.rotate_deg =
+                                    (state.video_tune.rotate_deg + 270) % 360;
+                                state.apply_video_tune();
+                                let deg = state.video_tune.rotate_deg.to_string();
+                                let msg =
+                                    state.i18n.tr_fmt("hud_rotate_ccw_fmt", &[("deg", &deg)]);
+                                state.show_toast(msg);
+                            }
+                        });
                 });
             } else {
                 ui.add_space(6.0);
@@ -728,7 +754,11 @@ fn render_audio_popover(
                 } else {
                     let active_aud = state.telemetry.active_audio_id;
                     for t in tracks {
-                        let sub = t.lang.as_deref();
+                        let sub = if !t.meta_summary.is_empty() {
+                            Some(t.meta_summary.as_str())
+                        } else {
+                            t.lang.as_deref()
+                        };
                         let badge = if t.is_external {
                             badge_ext.as_str()
                         } else {
@@ -868,14 +898,19 @@ fn render_audio_popover(
                 let ch_auto = state.i18n.tr("opt_auto").to_string();
                 let ch_st = state.i18n.tr("audio_ch_stereo").to_string();
                 let ch_mono = state.i18n.tr("audio_ch_mono").to_string();
+                const CH_MODES: [usize; 4] = [0, 1, 5, 2];
+                let ch_sel = CH_MODES
+                    .iter()
+                    .position(|&m| m == state.ui.audio_channel_mode)
+                    .unwrap_or(0);
                 popover_divider_row(ui, &lbl_ch, false, tokens, |ui| {
                     if let Some(i) = pill_group(
                         ui,
-                        &[ch_auto.as_str(), ch_st.as_str(), ch_mono.as_str()],
-                        Some(state.ui.audio_channel_mode),
+                        &[ch_auto.as_str(), ch_st.as_str(), "5.1", ch_mono.as_str()],
+                        Some(ch_sel),
                         tokens,
                     ) {
-                        state.ui.audio_channel_mode = i;
+                        state.ui.audio_channel_mode = CH_MODES[i];
                         state.apply_engine_smart_policy();
                     }
                 });
@@ -970,24 +1005,37 @@ fn render_subtitle_popover(
                 if selectable_track_row(ui, &sub_off_lbl, None, None, active_sub.is_none(), tokens)
                     .clicked()
                 {
-                    let _ = state.engine.select_subtitles(None, state.ui.secondary_sub_id);
+                    state.ui.secondary_sub_id = None;
+                    let _ = state.engine.select_subtitles(None, None);
                 }
                 for t in &tracks {
                     let badge = if t.is_external {
                         badge_ext.as_str()
+                    } else if !t.short_tag.is_empty() {
+                        t.short_tag.as_str()
+                    } else if !t.meta_summary.is_empty() {
+                        t.meta_summary.as_str()
                     } else {
                         badge_emb.as_str()
+                    };
+                    let sub_meta = if !t.meta_summary.is_empty() && t.meta_summary != badge {
+                        Some(t.meta_summary.as_str())
+                    } else {
+                        t.lang.as_deref()
                     };
                     if selectable_track_row(
                         ui,
                         &t.title,
-                        None,
+                        sub_meta,
                         Some((badge, t.is_external)),
                         active_sub == Some(t.id),
                         tokens,
                     )
                     .clicked()
                     {
+                        if state.ui.secondary_sub_id == Some(t.id) {
+                            state.ui.secondary_sub_id = None;
+                        }
                         let _ = state
                             .engine
                             .select_subtitles(Some(t.id), state.ui.secondary_sub_id);
@@ -999,6 +1047,7 @@ fn render_subtitle_popover(
         if has_secondary {
             let lbl_sec = state.i18n.tr("sub_secondary").to_string();
             let opt_none = state.i18n.tr("opt_none").to_string();
+            let sec_active = state.ui.secondary_sub_id.is_some();
             let raw_sec_label = state
                 .ui
                 .secondary_sub_id
@@ -1011,10 +1060,19 @@ fn render_subtitle_popover(
                     FontId::proportional(FONT_SM),
                     150.0,
                 );
-                if secondary_button(ui, &cur_sec_label, ButtonTone::Normal, false, tokens).clicked()
-                {
+                let tone = if sec_active {
+                    ButtonTone::Amber
+                } else {
+                    ButtonTone::Normal
+                };
+                if secondary_button(ui, &cur_sec_label, tone, false, tokens).clicked() {
                     let ids: Vec<Option<i64>> = std::iter::once(None)
-                        .chain(tracks.iter().map(|t| Some(t.id)))
+                        .chain(
+                            tracks
+                                .iter()
+                                .filter(|t| Some(t.id) != active_sub)
+                                .map(|t| Some(t.id)),
+                        )
                         .collect();
                     let cur_pos = ids
                         .iter()
@@ -1144,7 +1202,7 @@ fn render_subtitle_popover(
                 popover_divider_row_ex(ui, &lbl_col, !can_style, false, tokens, |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let swatches: &[(&str, Color32)] = &[
-                        ("#FFFFFF", Color32::WHITE),
+                        ("#F8FAFC", Color32::from_rgb(0xF8, 0xFA, 0xFC)),
                         ("#F5D76E", Color32::from_rgb(0xF5, 0xD7, 0x6E)),
                         ("#89D8FF", Color32::from_rgb(0x89, 0xD8, 0xFF)),
                         ("#A8F0C6", Color32::from_rgb(0xA8, 0xF0, 0xC6)),
@@ -1156,7 +1214,13 @@ fn render_subtitle_popover(
                             .settings
                             .av
                             .subtitle_color_hex
-                            .eq_ignore_ascii_case(hex);
+                            .eq_ignore_ascii_case(hex)
+                            || (hex == "#F8FAFC"
+                                && state
+                                    .settings
+                                    .av
+                                    .subtitle_color_hex
+                                    .eq_ignore_ascii_case("#FFFFFF"));
                         let sense = if can_style {
                             Sense::click()
                         } else {
@@ -1292,15 +1356,21 @@ fn render_subtitle_popover(
             });
 
         // Style footer ONLY on Tab 1 (`字幕调节`), style footer
+        let default_color = state
+            .settings
+            .av
+            .subtitle_color_hex
+            .eq_ignore_ascii_case("#F8FAFC")
+            || state
+                .settings
+                .av
+                .subtitle_color_hex
+                .eq_ignore_ascii_case("#FFFFFF");
         let dirty = (state.sub_scale - 1.0).abs() > 0.02
             || state.sub_delay_sec.abs() > 0.05
             || state.ui.sub_pos_top
             || state.settings.av.subtitle_font_preset != "default"
-            || !state
-                .settings
-                .av
-                .subtitle_color_hex
-                .eq_ignore_ascii_case("#FFFFFF")
+            || !default_color
             || !state.settings.av.subtitle_stroke
             || state.settings.av.ass_override_default;
         let sz_str = format!("{:.0}", state.sub_scale * 20.0);
@@ -1315,7 +1385,7 @@ fn render_subtitle_popover(
             state.ui.sub_pos_top = false;
             state.settings.av.subtitle_font_preset = "default".into();
             state.settings.av.subtitle_font_size_px = 20;
-            state.settings.av.subtitle_color_hex = "#FFFFFF".into();
+            state.settings.av.subtitle_color_hex = "#F8FAFC".into();
             state.settings.av.subtitle_stroke = true;
             state.settings.av.ass_override_default = false;
             let _ = state.engine.set_property_str("sub-delay", "0");
@@ -2013,6 +2083,11 @@ pub fn render_specs_card(
                                         };
                                         let chain = if state.settings.av.exclusive_bit_perfect {
                                             state.i18n.tr("specs_chain_bit_perfect").to_string()
+                                        } else if state.settings.av.replay_gain {
+                                            format!(
+                                                "{} · ReplayGain",
+                                                state.i18n.tr("specs_chain_sox_float")
+                                            )
                                         } else {
                                             state.i18n.tr("specs_chain_sox_float").to_string()
                                         };
@@ -2339,7 +2414,24 @@ pub fn render_specs_card(
                         },
                     );
                 } else {
-                    // Details tab: stationary rounded Frame matched to Overview height + pinned footer
+                    // Details tab: trigger async full `libmediainfo` probe on local files + localized runtime diagnostics
+                    state.request_mediainfo_if_needed(ctx);
+                    let active_local_path = match &active_source {
+                        Some(PlaylistSource::LocalFile(p)) => Some(p.as_path()),
+                        _ => None,
+                    };
+                    let mediainfo_text = active_local_path.and_then(|p| {
+                        state
+                            .ui
+                            .mediainfo_cache
+                            .as_ref()
+                            .filter(|(cached_p, _)| cached_p.as_path() == p)
+                            .map(|(_, text)| text.clone())
+                    });
+                    let mediainfo_loading = active_local_path.is_some_and(|p| {
+                        state.ui.mediainfo_loading_for.as_deref() == Some(p)
+                    });
+
                     let non_empty = |s: &str| -> String {
                         if s.trim().is_empty() {
                             "—".into()
@@ -2347,10 +2439,13 @@ pub fn render_specs_card(
                             s.to_owned()
                         }
                     };
-                    let mut detail_rows: Vec<(&'static str, String)> = Vec::with_capacity(14);
-                    detail_rows.push(("File", non_empty(&state.filename)));
+                    let mut detail_rows: Vec<(String, String)> = Vec::with_capacity(14);
                     detail_rows.push((
-                        "Duration",
+                        state.i18n.tr("spec_filename").to_string(),
+                        non_empty(&state.filename),
+                    ));
+                    detail_rows.push((
+                        state.i18n.tr("spec_duration").to_string(),
                         format_timecode(state.active_duration_sec(), false),
                     ));
                     if !is_audio {
@@ -2370,12 +2465,19 @@ pub fn render_specs_card(
                         } else {
                             non_empty(v_codec_full)
                         };
-                        detail_rows.push(("Video", v_str));
-                        detail_rows.push(("HW Decode", non_empty(&state.telemetry.hwdec_current)));
-                        detail_rows
-                            .push(("A/V Sync", format!("{:+.1} ms", state.telemetry.av_sync_ms)));
-                        detail_rows
-                            .push(("Dropped", state.telemetry.dropped_frames.to_string()));
+                        detail_rows.push((state.i18n.tr("spec_video_fmt").to_string(), v_str));
+                        detail_rows.push((
+                            state.i18n.tr("specs_hw_decode").to_string(),
+                            non_empty(&state.telemetry.hwdec_current),
+                        ));
+                        detail_rows.push((
+                            state.i18n.tr("spec_av_sync").to_string(),
+                            format!("{:+.1} ms", state.telemetry.av_sync_ms),
+                        ));
+                        detail_rows.push((
+                            state.i18n.tr("spec_dropped").to_string(),
+                            state.telemetry.dropped_frames.to_string(),
+                        ));
                     }
                     let a_codec_full = if !state.telemetry.audio_codec_desc.is_empty() {
                         state.telemetry.audio_codec_desc.as_str()
@@ -2387,24 +2489,24 @@ pub fn render_specs_card(
                     } else {
                         non_empty(a_codec_full)
                     };
-                    detail_rows.push(("Audio", a_str));
+                    detail_rows.push((state.i18n.tr("spec_audio_fmt").to_string(), a_str));
                     detail_rows.push((
-                        "Renderer",
+                        state.i18n.tr("spec_renderer").to_string(),
                         format!(
                             "{} ({})",
                             state.renderer_diag.backend_label, state.renderer_diag.version
                         ),
                     ));
                     detail_rows.push((
-                        "HDR Output",
+                        state.i18n.tr("spec_hdr_output").to_string(),
                         if state.renderer_diag.hdr_passthrough_active {
-                            "HDR Passthrough".into()
+                            state.i18n.tr("specs_hdr_passthrough").to_string()
                         } else {
-                            "SDR".into()
+                            state.i18n.tr("specs_sdr_output").to_string()
                         },
                     ));
                     detail_rows.push((
-                        "GPU",
+                        state.i18n.tr("spec_gpu").to_string(),
                         if state.renderer_diag.vendor.is_empty() {
                             non_empty(&state.renderer_diag.renderer)
                         } else {
@@ -2415,34 +2517,47 @@ pub fn render_specs_card(
                             )
                         },
                     ));
-                    detail_rows.push(("OS", non_empty(&state.renderer_diag.os_label)));
                     detail_rows.push((
-                        "UI Font",
+                        state.i18n.tr("spec_os").to_string(),
+                        non_empty(&state.renderer_diag.os_label),
+                    ));
+                    detail_rows.push((
+                        state.i18n.tr("spec_ui_font").to_string(),
                         state
                             .loaded_cjk_font
                             .as_deref()
-                            .unwrap_or("System Default")
+                            .unwrap_or(state.i18n.tr("opt_default"))
                             .to_owned(),
                     ));
                     detail_rows.push((
-                        "Engine",
+                        state.i18n.tr("spec_engine").to_string(),
                         state
                             .mpv_init_error
                             .as_deref()
                             .unwrap_or("libmpv Ready")
                             .to_owned(),
                     ));
-                    detail_rows.push(("Data Dir", state.data_dir.display().to_string()));
+                    detail_rows.push((
+                        state.i18n.tr("spec_data_dir").to_string(),
+                        state.data_dir.display().to_string(),
+                    ));
 
-                    let report = detail_rows
+                    let diag_report = detail_rows
                         .iter()
-                        .map(|(k, v)| format!("{k:<11}: {v}"))
+                        .map(|(k, v)| format!("{k}: {v}"))
                         .collect::<Vec<_>>()
                         .join("\n");
+                    let report = match mediainfo_text.as_deref() {
+                        Some(mi) if !mi.trim().is_empty() => {
+                            format!("{}\n\n---\n{}", mi.trim(), diag_report)
+                        }
+                        _ => diag_report,
+                    };
 
-                    let target_h = if is_audio { 138.0 } else { 170.0 };
-                    let details_body_h = (stage_rect.height() - 220.0).clamp(110.0, target_h);
+                    let target_h = if is_audio { 156.0 } else { 196.0 };
+                    let details_body_h = (stage_rect.height() - 220.0).clamp(116.0, target_h);
                     let box_inner_w = (inner_w - 20.0).max(200.0);
+                    let loading_lbl = state.i18n.tr("spec_mediainfo_loading").to_string();
                     ui.vertical(|ui| {
                         ui.multiply_opacity(tab_alpha);
                         Frame::new()
@@ -2466,6 +2581,36 @@ pub fn render_specs_card(
                                         ui.set_min_width(content_w);
                                         ui.set_max_width(content_w);
                                         ui.spacing_mut().item_spacing.y = 4.0;
+                                        if let Some(mi) = mediainfo_text.as_deref()
+                                            && !mi.trim().is_empty()
+                                        {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(mi.trim())
+                                                        .size(FONT_XS)
+                                                        .monospace()
+                                                        .color(tokens.fg_secondary),
+                                                )
+                                                .wrap_mode(egui::TextWrapMode::Wrap),
+                                            );
+                                            ui.add_space(6.0);
+                                            let sep_y = ui.cursor().top();
+                                            ui.painter().line_segment(
+                                                [
+                                                    Pos2::new(ui.cursor().left(), sep_y),
+                                                    Pos2::new(ui.cursor().left() + content_w, sep_y),
+                                                ],
+                                                Stroke::new(1.0, tokens.border_subtle),
+                                            );
+                                            ui.add_space(6.0);
+                                        } else if mediainfo_loading {
+                                            ui.label(
+                                                egui::RichText::new(&loading_lbl)
+                                                    .size(FONT_XS)
+                                                    .color(tokens.fg_muted),
+                                            );
+                                            ui.add_space(4.0);
+                                        }
                                         for (k, v) in &detail_rows {
                                             ui.horizontal_top(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -2475,9 +2620,8 @@ pub fn render_specs_card(
                                                     |ui| {
                                                         ui.add(
                                                             egui::Label::new(
-                                                                egui::RichText::new(*k)
+                                                                egui::RichText::new(k)
                                                                     .size(FONT_XS)
-                                                                    .monospace()
                                                                     .color(tokens.fg_muted),
                                                             )
                                                             .wrap_mode(egui::TextWrapMode::Extend),

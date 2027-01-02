@@ -524,5 +524,19 @@
   "decoder_pick_dialog_title": "Select libmpv Core Decoder Library — CandyPlayer",
   "decoder_reloaded_toast": "Core decoder loaded (libmpv)",
   "decoder_reload_failed_toast": "Still unable to load libmpv — check the file or expand diagnostics",
-  "decoder_drop_overlay_fmt": "Release to import and load {lib}"
+  "decoder_drop_overlay_fmt": "Release to import and load {lib}",
+  "undo_removed_many_fmt": "Removed {n} items from playlist",
+  "hud_invalid_time": "Invalid timecode or out of duration range",
+  "hud_hotkey_unbound": "Shortcut unbound",
+  "spec_duration": "Duration",
+  "spec_dropped": "Dropped",
+  "spec_renderer": "Renderer",
+  "spec_hdr_output": "Color Output",
+  "spec_gpu": "GPU",
+  "spec_os": "OS",
+  "spec_ui_font": "UI Font",
+  "spec_data_dir": "Data Dir",
+  "spec_mediainfo_loading": "Loading full MediaInfo report…",
+  "err_network_title": "Network Stream Failed",
+  "err_corrupt_title": "Media Decoding Failed"
 }

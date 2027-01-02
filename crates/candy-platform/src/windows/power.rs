@@ -98,6 +98,24 @@ pub fn win32_local_clock_hhmm() -> String {
     format!("{:02}:{:02}", st.hour, st.minute)
 }
 
+/// Returns seconds elapsed since local midnight via Win32 `GetLocalTime`.
+pub fn win32_seconds_since_midnight() -> i64 {
+    let mut st = WinSystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe {
+        GetLocalTime(&mut st);
+    }
+    i64::from(st.hour) * 3600 + i64::from(st.minute) * 60 + i64::from(st.second)
+}
+
 /// Returns `true` when the Windows interactive desktop is locked (Win+L / screensaver / UAC secure desktop).
 pub fn is_win32_session_locked() -> bool {
     unsafe {
@@ -178,6 +196,9 @@ pub fn try_acquire_single_instance_mutex() -> bool {
             let title: Vec<u16> = "CandyPlayer\0".encode_utf16().collect();
             let existing = FindWindowW(std::ptr::null(), title.as_ptr());
             if existing != 0 {
+                crate::windows::video_host::DualLayerHdrHost::set_stealth_cloaked_raw(
+                    existing, false,
+                );
                 let _ = ShowWindow(existing, SW_RESTORE);
                 let _ = SetForegroundWindow(existing);
             }

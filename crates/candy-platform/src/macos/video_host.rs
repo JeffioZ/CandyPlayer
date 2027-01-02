@@ -213,6 +213,52 @@ pub fn set_topmost_raw(ui_ns_view_raw: isize, topmost: bool) {
     }
 }
 
+/// Cloak/uncloak the hosting `NSWindow` via `alphaValue` + `hasShadow` (matches `MacVideoHost::set_stealth_cloaked`).
+pub fn set_stealth_cloaked_raw(ui_ns_view_raw: isize, cloaked: bool) {
+    if ui_ns_view_raw == 0 {
+        return;
+    }
+    unsafe {
+        let Some(ui_win) = window_from_ns_view(ui_ns_view_raw) else {
+            return;
+        };
+        let _: () = msg_send![ui_win, setAlphaValue: if cloaked { 0.0f64 } else { 1.0f64 }];
+        let _: () = msg_send![ui_win, setHasShadow: Bool::new(!cloaked)];
+    }
+}
+
+/// Query live OS pointer position in logical top-left client coordinates (used during external file drags
+/// when winit does not emit `CursorMoved` events).
+pub fn query_client_cursor_pos_raw(ui_ns_view_raw: isize) -> Option<(f32, f32)> {
+    if ui_ns_view_raw == 0 {
+        return None;
+    }
+    unsafe {
+        let ui_win = window_from_ns_view(ui_ns_view_raw)?;
+        let frame: CGRect = msg_send![ui_win, frame];
+        let content: CGRect = msg_send![ui_win, contentRectForFrameRect: frame];
+        let pt: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        let lx = (pt.x - content.origin.x) as f32;
+        let ly = ((content.origin.y + content.size.height) - pt.y) as f32;
+        Some((lx, ly))
+    }
+}
+
+/// Check whether the OS cursor currently resides inside the hosting `NSWindow` frame.
+pub fn is_cursor_inside_window_raw(ui_ns_view_raw: isize) -> bool {
+    if ui_ns_view_raw == 0 {
+        return true;
+    }
+    unsafe {
+        let Some(ui_win) = window_from_ns_view(ui_ns_view_raw) else {
+            return true;
+        };
+        let frame: CGRect = msg_send![ui_win, frame];
+        let pt: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        point_in_rect(pt, frame)
+    }
+}
+
 /// Balanced `NSCursor::hide()` / `NSCursor::unhide()` so cursor hide counts never drift negative.
 pub fn set_cursor_visible(visible: bool) {
     let want_hidden = !visible;

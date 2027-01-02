@@ -542,6 +542,7 @@ fn render_tab_general(
                     _ => OpenWindowBehavior::FitAspect,
                 };
                 state.save_settings();
+                state.request_auto_fit_video();
             }
         });
         settings_row(
@@ -894,6 +895,11 @@ fn render_tab_playback(state: &mut PlayerState, ui: &mut egui::Ui, tokens: &Them
             |ui| {
                 if toggle_switch(ui, &mut state.settings.playback.scrub_thumbnails, tokens).clicked()
                 {
+                    if !state.settings.playback.scrub_thumbnails {
+                        state.ui.scrub_thumb_cache.clear();
+                        state.ui.scrub_thumb_inflight.clear();
+                        state.ui.scrub_thumb_failed.clear();
+                    }
                     state.save_settings();
                 }
             },
@@ -1221,16 +1227,27 @@ fn render_tab_hotkeys(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
-    // Capture keypress when actively recording a custom hotkey (Esc cancels, Backspace clears, conflict checks!)
+    // Capture keypress when actively recording a custom hotkey (Esc cancels, unmodified Backspace/Delete unbinds, conflict checks!)
+    let was_recording_at_start = state.ui.recording_hotkey_id.is_some();
     if let Some(rec_id) = state.ui.recording_hotkey_id.clone() {
+        let bare_unbind = ctx.input(|i| {
+            let m = i.modifiers;
+            !m.ctrl
+                && !m.alt
+                && !m.shift
+                && !m.mac_cmd
+                && (i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete))
+        });
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             state.ui.recording_hotkey_id = None;
             state.ui.hotkey_conflict_notice = None;
-        } else if ctx.input(|i| i.key_pressed(Key::Backspace)) {
+        } else if bare_unbind {
             state.keymaps.bind_custom(&rec_id, "");
             state.save_settings();
             state.ui.recording_hotkey_id = None;
             state.ui.hotkey_conflict_notice = None;
+            let msg = state.i18n.tr("hud_hotkey_unbound").to_string();
+            state.show_toast(msg);
         } else if let Some(chord) = capture_pressed_chord(ctx) {
             let target_action = SHORTCUT_ACTIONS
                 .iter()
@@ -1435,6 +1452,7 @@ fn render_tab_hotkeys(
     let grp_list = state.i18n.tr("set_grp_keymap_list").to_string();
     let bindings = state.keymaps.resolve_all(state.settings.keymap_preset);
     let total = bindings.len();
+    let mut clicked_any_hotkey_btn = false;
     settings_group(ui, &grp_list, tokens, |ui| {
         for (idx, (spec, bound)) in bindings.iter().enumerate() {
             let recording = state.ui.recording_hotkey_id.as_deref() == Some(spec.id);
@@ -1522,6 +1540,7 @@ fn render_tab_hotkeys(
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if resp.clicked() {
+                        clicked_any_hotkey_btn = true;
                         state.ui.hotkey_conflict_notice = None;
                         state.ui.recording_hotkey_id = if recording {
                             None
@@ -1533,6 +1552,14 @@ fn render_tab_hotkeys(
             );
         }
     });
+
+    if was_recording_at_start
+        && !clicked_any_hotkey_btn
+        && ctx.input(|i| i.pointer.primary_clicked())
+    {
+        state.ui.recording_hotkey_id = None;
+        state.ui.hotkey_conflict_notice = None;
+    }
 }
 
 /// Tab 5 — File Associations (`crates/candy-ui/src/settings/tab_assoc.rs` 1:1).
@@ -2120,6 +2147,9 @@ fn capture_pressed_chord(ctx: &egui::Context) -> Option<String> {
                 ..
             } = ev
             {
+                // Normalize `Shift+=` and `Shift++` to `"+"` (matching `app.rs` runtime matcher).
+                let is_plus_normalized =
+                    matches!(key, Key::Plus) || (matches!(key, Key::Equals) && modifiers.shift);
                 let mut parts: Vec<&str> = Vec::new();
                 if modifiers.mac_cmd {
                     parts.push("Cmd");
@@ -2130,7 +2160,7 @@ fn capture_pressed_chord(ctx: &egui::Context) -> Option<String> {
                 if modifiers.alt {
                     parts.push("Alt");
                 }
-                if modifiers.shift {
+                if modifiers.shift && !is_plus_normalized {
                     parts.push("Shift");
                 }
                 let name = match key {
@@ -2141,6 +2171,8 @@ fn capture_pressed_chord(ctx: &egui::Context) -> Option<String> {
                     Key::ArrowRight => "Right",
                     Key::ArrowUp => "Up",
                     Key::ArrowDown => "Down",
+                    Key::Home => "Home",
+                    Key::End => "End",
                     Key::PageUp => "PageUp",
                     Key::PageDown => "PageDown",
                     Key::OpenBracket => "[",
@@ -2149,7 +2181,12 @@ fn capture_pressed_chord(ctx: &egui::Context) -> Option<String> {
                     Key::Period => ".",
                     Key::Slash => "/",
                     Key::Backslash => "\\",
+                    Key::Semicolon => ";",
+                    Key::Quote => "'",
+                    Key::Backtick => "`",
                     Key::Minus => "-",
+                    Key::Plus => "+",
+                    Key::Equals if is_plus_normalized => "+",
                     Key::Equals => "=",
                     Key::Num0 => "0",
                     Key::Num1 => "1",

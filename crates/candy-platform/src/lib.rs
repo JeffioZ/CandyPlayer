@@ -185,6 +185,63 @@ pub(crate) fn posix_local_clock_hhmm() -> String {
     format!("{:02}:{:02}", tm.tm_hour.clamp(0, 23), tm.tm_min.clamp(0, 59))
 }
 
+/// Returns the Unix timestamp (seconds) of today's local midnight (`00:00:00` local time)
+/// without adding external date/time dependencies, so history grouping aligns to local calendar days.
+pub fn local_day_start_unix_secs() -> i64 {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct PosixTm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+            tm_gmtoff: isize,
+            tm_zone: *const std::ffi::c_char,
+        }
+        unsafe extern "C" {
+            fn localtime_r(timep: *const i64, result: *mut PosixTm) -> *mut PosixTm;
+        }
+        let mut tm = PosixTm {
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+            tm_gmtoff: 0,
+            tm_zone: std::ptr::null(),
+        };
+        let ok = unsafe { !localtime_r(&now_unix, &mut tm).is_null() };
+        if ok {
+            let secs_since_midnight = i64::from(tm.tm_hour.clamp(0, 23)) * 3600
+                + i64::from(tm.tm_min.clamp(0, 59)) * 60
+                + i64::from(tm.tm_sec.clamp(0, 59));
+            return now_unix - secs_since_midnight;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return now_unix - windows::power::win32_seconds_since_midnight();
+    }
+    #[allow(unreachable_code)]
+    {
+        now_unix - now_unix.rem_euclid(86_400)
+    }
+}
+
 /// Query whether the OS user prefers reduced motion (cached with a lightweight 3s refresh on Windows).
 pub fn prefers_reduced_motion() -> bool {
     #[cfg(target_os = "windows")]

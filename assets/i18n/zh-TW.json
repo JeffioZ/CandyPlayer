@@ -524,5 +524,19 @@
   "decoder_pick_dialog_title": "選擇 libmpv 核心解碼庫 — CandyPlayer",
   "decoder_reloaded_toast": "核心解碼庫已就緒 (libmpv)",
   "decoder_reload_failed_toast": "仍未載入成功，請檢查檔案或展開診斷詳情",
-  "decoder_drop_overlay_fmt": "放開以匯入並載入 {lib}"
+  "decoder_drop_overlay_fmt": "放開以匯入並載入 {lib}",
+  "undo_removed_many_fmt": "已從播放清單移除 {n} 項",
+  "hud_invalid_time": "時間格式無效或超出時長範圍",
+  "hud_hotkey_unbound": "已解除快速鍵綁定",
+  "spec_duration": "媒體時長",
+  "spec_dropped": "累計掉幀",
+  "spec_renderer": "渲染管線",
+  "spec_hdr_output": "色彩輸出",
+  "spec_gpu": "圖形裝置",
+  "spec_os": "作業系統",
+  "spec_ui_font": "介面字體",
+  "spec_data_dir": "資料目錄",
+  "spec_mediainfo_loading": "正在讀取完整媒體參數…",
+  "err_network_title": "網路串流連線失敗",
+  "err_corrupt_title": "媒體解碼失敗"
 }
