@@ -173,13 +173,6 @@ jobs:
           Copy-Item "target/x86_64-win7-windows-msvc/release/CandyPlayer.exe" (Join-Path $bundleDir "CandyPlayer.exe")
           Copy-Item $env:LIBMPV_DLL (Join-Path $bundleDir "libmpv-2.dll")
           Copy-Item "README.md" (Join-Path $bundleDir "README.md")
-          if ($env:LIBMPV_SOURCE -ne "win7-release" -and $env:LIBMPV_SOURCE -ne "win7-artifact") {
-            @(
-              "CandyPlayer.exe passed the strict Windows 7 SP1 x64 PE compatibility audit (msvcrt + YY-Thunks + VC-LTL5)."
-              "The bundled libmpv-2.dll in this build uses UCRT (works out of the box on Windows 10/11; requires KB2999226 Universal CRT on Windows 7 SP1)."
-              "To build a zero-KB-update msvcrt libmpv-2.dll for stock Win7 SP1, dispatch .github/workflows/build-libmpv.yml with win7_compat=true."
-            ) -join "`r`n" | Out-File -FilePath (Join-Path $bundleDir "LIBMPV-WIN7-NOTICE.txt") -Encoding utf8
-          }
 
           $zipPath = Join-Path $outDir "CandyPlayer-windows-x86_64.zip"
           Push-Location $stageRoot
