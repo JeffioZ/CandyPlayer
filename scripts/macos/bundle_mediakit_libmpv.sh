@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Download prebuilt self-contained macOS libmpv dylibs from media-kit/libmpv-darwin-build
-# (used for Intel x86_64 on Apple Silicon runners where Homebrew no longer supports x86_64).
+# Download prebuilt self-contained macOS libmpv dylibs from media-kit/libmpv-darwin-build.
+# Defaults to automatically resolving the latest upstream release with safe fallback to a verified tag.
 
 set -euo pipefail
 
 OUT_DIR="${1:-target/libmpv-macos-x86_64}"
 ARCH="${2:-x86_64}"
-RELEASE_TAG="${3:-v0.7.3}"
+RELEASE_TAG="${3:-latest}"
+FALLBACK_TAG="v0.7.3"
 
 case "${ARCH}" in
   x86_64|amd64)
@@ -23,8 +24,44 @@ case "${ARCH}" in
     ;;
 esac
 
-ASSET_NAME="libmpv-libs_${RELEASE_TAG}_macos-${ASSET_ARCH}-video-full.tar.gz"
-DOWNLOAD_URL="https://github.com/media-kit/libmpv-darwin-build/releases/download/${RELEASE_TAG}/${ASSET_NAME}"
+resolve_latest_tag() {
+  local api_url="https://api.github.com/repos/media-kit/libmpv-darwin-build/releases/latest"
+  local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+  local json=""
+  if [[ -n "${token}" ]]; then
+    json="$(curl -fsSL --retry 2 --connect-timeout 10 \
+      -H "Accept: application/vnd.github+json" \
+      -H "Authorization: Bearer ${token}" \
+      "${api_url}" 2>/dev/null || true)"
+  else
+    json="$(curl -fsSL --retry 2 --connect-timeout 10 \
+      -H "Accept: application/vnd.github+json" \
+      "${api_url}" 2>/dev/null || true)"
+  fi
+  if [[ -z "${json}" ]]; then
+    return 1
+  fi
+  python3 -c 'import json, re, sys
+data = json.loads(sys.stdin.read())
+tag = (data.get("tag_name") or "").strip()
+if re.match(r"^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$", tag):
+    print(tag)
+' <<< "${json}" 2>/dev/null
+}
+
+RESOLVED_TAG="${RELEASE_TAG}"
+if [[ "${RELEASE_TAG}" == "latest" ]]; then
+  RESOLVED_TAG="$(resolve_latest_tag || true)"
+  if [[ -z "${RESOLVED_TAG}" ]]; then
+    echo "WARN: Failed to resolve latest media-kit/libmpv-darwin-build release; falling back to ${FALLBACK_TAG}" >&2
+    RESOLVED_TAG="${FALLBACK_TAG}"
+  else
+    echo "Resolved latest media-kit/libmpv-darwin-build release: ${RESOLVED_TAG}"
+  fi
+fi
+
+ASSET_NAME="libmpv-libs_${RESOLVED_TAG}_macos-${ASSET_ARCH}-video-full.tar.gz"
+DOWNLOAD_URL="https://github.com/media-kit/libmpv-darwin-build/releases/download/${RESOLVED_TAG}/${ASSET_NAME}"
 
 rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}"
@@ -34,7 +71,17 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 echo "Downloading ${DOWNLOAD_URL}..."
-curl -fsSL --retry 3 "${DOWNLOAD_URL}" -o "${TMP_DIR}/${ASSET_NAME}"
+if ! curl -fsSL --retry 3 "${DOWNLOAD_URL}" -o "${TMP_DIR}/${ASSET_NAME}"; then
+  if [[ "${RELEASE_TAG}" == "latest" && "${RESOLVED_TAG}" != "${FALLBACK_TAG}" ]]; then
+    echo "WARN: Download failed for ${RESOLVED_TAG}; falling back to verified release ${FALLBACK_TAG}..." >&2
+    RESOLVED_TAG="${FALLBACK_TAG}"
+    ASSET_NAME="libmpv-libs_${RESOLVED_TAG}_macos-${ASSET_ARCH}-video-full.tar.gz"
+    DOWNLOAD_URL="https://github.com/media-kit/libmpv-darwin-build/releases/download/${RESOLVED_TAG}/${ASSET_NAME}"
+    curl -fsSL --retry 3 "${DOWNLOAD_URL}" -o "${TMP_DIR}/${ASSET_NAME}"
+  else
+    exit 1
+  fi
+fi
 tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "${TMP_DIR}"
 
 # Copy regular dylibs first, then recreate soname symlinks pointing to sibling basenames (avoids duplicate copies)

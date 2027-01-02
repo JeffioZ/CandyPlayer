@@ -11,6 +11,10 @@ on:
         type: string
         required: true
         default: "v0.2.0"
+      rebuild_libmpv:
+        description: "Rebuild latest Windows libmpv-2.dll from upstream source before packaging (adds ~25-45 min)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -49,9 +53,22 @@ jobs:
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "Prepared release ${TAG} (version ${VERSION})"
 
+  refresh-libmpv:
+    name: Rebuild Latest Windows libmpv (optional)
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch' && inputs.rebuild_libmpv == true
+    uses: ./.github/workflows/build-libmpv.yml
+    with:
+      platforms: windows
+      windows_upstream: shinchiro/mpv-winbuild-cmake
+      windows_arches: x86-64
+      win7_compat: true
+      publish_release: true
+
   build-windows:
     name: Build & Package Windows (Win7 SP1–11 x86_64)
-    needs: prepare
+    needs: [prepare, refresh-libmpv]
+    if: always() && needs.prepare.result == 'success' && (needs.refresh-libmpv.result == 'success' || needs.refresh-libmpv.result == 'skipped')
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -96,17 +113,22 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REFRESHED_LIBMPV_TAG: ${{ needs.refresh-libmpv.outputs.release_tag }}
         run: |
           $mpvDir = Join-Path $env:RUNNER_TEMP "win-libmpv"
           New-Item -ItemType Directory -Force -Path $mpvDir | Out-Null
           $dllPath = $null
           $dllSource = "none"
 
-          # 1. Prefer CandyPlayer's own universal Win7-Win11 libmpv release if published
+          # 1. Prefer freshly rebuilt libmpv tag or newest published universal Win7-Win11 libmpv-* release
           $ownDir = Join-Path $mpvDir "own"
           New-Item -ItemType Directory -Force -Path $ownDir | Out-Null
-          $libmpvTag = gh release list --repo "${{ github.repository }}" --limit 20 --json tagName --jq '[.[] | select(.tagName | startswith("libmpv-"))][0].tagName' 2>$null
-          if ($LASTEXITCODE -eq 0 -and $libmpvTag -and $libmpvTag -ne "null") {
+          $libmpvTag = $env:REFRESHED_LIBMPV_TAG
+          if (-not $libmpvTag) {
+            $libmpvTag = gh release list --repo "${{ github.repository }}" --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("libmpv-"))] | sort_by(.tagName) | reverse | .[0].tagName' 2>$null
+          }
+          if ($libmpvTag -and $libmpvTag -ne "null") {
+            Write-Host "Using repository libmpv release tag: $libmpvTag"
             foreach ($pattern in @("CandyPlayer-libmpv-windows-x86_64.7z", "CandyPlayer-libmpv-windows-win7-x86-64.7z")) {
               gh release download $libmpvTag --repo "${{ github.repository }}" --pattern $pattern -D $ownDir 2>$null
               if ($LASTEXITCODE -eq 0) {
@@ -212,6 +234,7 @@ jobs:
     runs-on: macos-15-intel
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

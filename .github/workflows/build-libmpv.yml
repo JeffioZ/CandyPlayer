@@ -1,6 +1,45 @@
 name: Build CandyPlayer libmpv (GPL Audiophile Trimmed)
 
 on:
+  schedule:
+    # Automatically refresh universal Win7–11 libmpv-2.dll on the 1st of every month (03:00 UTC)
+    - cron: "0 3 1 * *"
+  workflow_call:
+    inputs:
+      platforms:
+        description: "Target platforms to build (all, windows, macos)"
+        type: string
+        required: false
+        default: "windows"
+      windows_upstream:
+        description: "Upstream Windows build recipe repo"
+        type: string
+        required: false
+        default: "shinchiro/mpv-winbuild-cmake"
+      windows_arches:
+        description: "Windows CPU microarch targets (comma-separated)"
+        type: string
+        required: false
+        default: "x86-64"
+      win7_compat:
+        description: "Build universal Windows 7 SP1 ~ Windows 11 libmpv-2.dll"
+        type: boolean
+        required: false
+        default: true
+      macos_include_x86_64:
+        description: "Also build Intel macOS x86_64 in addition to Apple Silicon arm64"
+        type: boolean
+        required: false
+        default: false
+      publish_release:
+        description: "Publish artifacts as a GitHub Release tag (libmpv-YYYYMMDD)"
+        type: boolean
+        required: false
+        default: true
+    outputs:
+      release_tag:
+        description: "Published libmpv release tag (libmpv-YYYYMMDD)"
+        value: ${{ jobs.plan.outputs.release_tag }}
   workflow_dispatch:
     inputs:
       platforms:
@@ -50,27 +89,52 @@ jobs:
       mac_matrix: ${{ steps.set.outputs.mac_matrix }}
       run_windows: ${{ steps.set.outputs.run_windows }}
       run_macos: ${{ steps.set.outputs.run_macos }}
+      windows_upstream: ${{ steps.set.outputs.windows_upstream }}
+      win7_compat: ${{ steps.set.outputs.win7_compat }}
+      publish_release: ${{ steps.set.outputs.publish_release }}
       release_tag: ${{ steps.set.outputs.release_tag }}
     steps:
       - id: set
         shell: python3 {0}
         env:
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_WINDOWS_UPSTREAM: ${{ inputs.windows_upstream }}
           INPUT_WINDOWS_ARCHES: ${{ inputs.windows_arches }}
+          INPUT_WIN7_COMPAT: ${{ inputs.win7_compat }}
           INPUT_MACOS_X86_64: ${{ inputs.macos_include_x86_64 }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           import datetime, json, os, re
-          platforms = os.environ.get("INPUT_PLATFORMS", "all").strip()
+
+          event = os.environ.get("EVENT_NAME", "").strip()
+          is_schedule = event == "schedule"
+
+          platforms = os.environ.get("INPUT_PLATFORMS", "").strip()
+          if not platforms:
+              platforms = "windows" if is_schedule else "all"
           if platforms not in ("all", "windows", "macos"):
               raise SystemExit(f"Unsupported platforms input: {platforms!r}")
-          run_win = platforms in ("all", "windows")
-          run_mac = platforms in ("all", "macos")
-          raw_arches = os.environ.get("INPUT_WINDOWS_ARCHES", "x86-64-v3")
+
+          upstream = os.environ.get("INPUT_WINDOWS_UPSTREAM", "").strip() or "shinchiro/mpv-winbuild-cmake"
+          if upstream not in ("shinchiro/mpv-winbuild-cmake", "zhongfly/mpv-winbuild"):
+              raise SystemExit(f"Unsupported windows_upstream input: {upstream!r}")
+
+          raw_arches = os.environ.get("INPUT_WINDOWS_ARCHES", "").strip() or "x86-64"
           arches = [a.strip() for a in raw_arches.split(",") if a.strip()]
           arch_re = re.compile(r"^x86-64(-v[234])?$")
           for a in arches:
               if not arch_re.match(a):
                   raise SystemExit(f"Invalid windows_arches entry: {a!r}")
+
+          raw_win7 = os.environ.get("INPUT_WIN7_COMPAT", "").strip().lower()
+          win7_compat = True if (is_schedule or raw_win7 == "") else (raw_win7 == "true")
+
+          raw_publish = os.environ.get("INPUT_PUBLISH_RELEASE", "").strip().lower()
+          publish_release = True if is_schedule else (raw_publish == "true")
+
+          run_win = platforms in ("all", "windows")
+          run_mac = platforms in ("all", "macos")
           win_matrix = {
               "include": [
                   {
@@ -88,6 +152,9 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write(f"run_windows={str(run_win).lower()}\n")
               f.write(f"run_macos={str(run_mac).lower()}\n")
+              f.write(f"windows_upstream={upstream}\n")
+              f.write(f"win7_compat={str(win7_compat).lower()}\n")
+              f.write(f"publish_release={str(publish_release).lower()}\n")
               f.write(f"win_matrix={json.dumps(win_matrix)}\n")
               f.write(f"mac_matrix={json.dumps(mac_matrix)}\n")
               f.write(f"release_tag={tag}\n")
@@ -120,11 +187,11 @@ jobs:
 
       - name: Clone upstream mpv-winbuild recipe
         run: |
-          git clone --depth 1 "https://github.com/${{ inputs.windows_upstream }}.git" mpv-winbuild
+          git clone --depth 1 "https://github.com/${{ needs.plan.outputs.windows_upstream }}.git" mpv-winbuild
 
       - name: Apply CandyPlayer GPL audiophile-trimmed patch
         run: |
-          if [[ "${{ inputs.win7_compat }}" == "true" ]]; then
+          if [[ "${{ needs.plan.outputs.win7_compat }}" == "true" ]]; then
             python3 scripts/libmpv/patch_winbuild.py mpv-winbuild --win7-compat
           else
             python3 scripts/libmpv/patch_winbuild.py mpv-winbuild
@@ -135,9 +202,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: mpv-winbuild/build64/install
-          key: candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
+          key: candy-libmpv-gcc-toolchain-win7-${{ needs.plan.outputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
           restore-keys: |
-            candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-
+            candy-libmpv-gcc-toolchain-win7-${{ needs.plan.outputs.win7_compat }}-${{ matrix.gcc_arch }}-
 
       - name: Configure CMake (GCC + O3 + ${{ matrix.gcc_arch }})
         working-directory: mpv-winbuild
@@ -160,10 +227,10 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: mpv-winbuild/build64/install
-          key: candy-libmpv-gcc-toolchain-win7-${{ inputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
+          key: candy-libmpv-gcc-toolchain-win7-${{ needs.plan.outputs.win7_compat }}-${{ matrix.gcc_arch }}-${{ hashFiles('mpv-winbuild/toolchain/**/*.cmake') }}
 
       - name: Compile Windows 7 SP1 link-time compatibility shims
-        if: inputs.win7_compat == true
+        if: needs.plan.outputs.win7_compat == 'true'
         run: |
           mpv-winbuild/build64/install/bin/x86_64-w64-mingw32-gcc \
             -O2 -ffunction-sections -fdata-sections \
@@ -196,7 +263,7 @@ jobs:
           mpv-winbuild/build64/install/bin/x86_64-w64-mingw32-strip --strip-unneeded "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll" || true
           ls -lh "dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll"
           SUFFIX=""
-          if [[ "${{ inputs.win7_compat }}" != "true" ]]; then
+          if [[ "${{ needs.plan.outputs.win7_compat }}" != "true" ]]; then
             SUFFIX="ucrt-"
           fi
           7z a -t7z -mx=9 -m0=BCJ2 -m1=LZMA2:d64m -m2=LZMA2:d19 -m3=LZMA2:d19 -mb0:1 -mb0s1:2 -mb0s2:3 \
@@ -207,7 +274,7 @@ jobs:
       - name: Upload Windows raw build for smoke test
         uses: actions/upload-artifact@v7
         with:
-          name: libmpv-windows-${{ inputs.win7_compat != true && 'ucrt-' || '' }}${{ matrix.arch_label }}
+          name: libmpv-windows-${{ needs.plan.outputs.win7_compat != 'true' && 'ucrt-' || '' }}${{ matrix.arch_label }}
           path: |
             dist/win-${{ matrix.gcc_arch }}/libmpv-2.dll
             dist/CandyPlayer-libmpv-windows-*${{ matrix.arch_label }}.7z
@@ -226,7 +293,7 @@ jobs:
       - name: Download Windows libmpv artifact
         uses: actions/download-artifact@v8
         with:
-          name: libmpv-windows-${{ inputs.win7_compat != true && 'ucrt-' || '' }}${{ matrix.arch_label }}
+          name: libmpv-windows-${{ needs.plan.outputs.win7_compat != 'true' && 'ucrt-' || '' }}${{ matrix.arch_label }}
           path: dist/test-win
 
       - name: Run Windows libmpv Smoke Test & Win7 PE Audit
@@ -237,7 +304,7 @@ jobs:
           if (-not $dll) { throw "libmpv-2.dll not found under dist/test-win" }
           python scripts/libmpv/smoke_test.py "$dll" --strict
           if ($LASTEXITCODE -ne 0) { throw "libmpv-2.dll smoke test failed!" }
-          if ("${{ inputs.win7_compat }}" -eq "true") {
+          if ("${{ needs.plan.outputs.win7_compat }}" -eq "true") {
             python scripts/windows/verify_win7_pe.py "$dll"
             if ($LASTEXITCODE -ne 0) { throw "libmpv-2.dll failed Windows 7 SP1 PE audit!" }
           }
@@ -309,14 +376,16 @@ jobs:
             release-stage/SHA256SUMS.txt
 
       - name: Publish GitHub Release (optional)
-        if: inputs.publish_release == true
+        if: needs.plan.outputs.publish_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.plan.outputs.release_tag }}
           name: "CandyPlayer libmpv (${{ needs.plan.outputs.release_tag }})"
+          make_latest: "false"
           body: |
-            Automated GPL audiophile-trimmed `libmpv` builds for CandyPlayer (Windows & macOS).
-            All binaries passed automated dependency audit and functional Smoke Test.
+            Automated GPL audiophile-trimmed `libmpv` dependency builds for CandyPlayer (Windows 7 SP1–11 universal & macOS).
+            All binaries passed automated dependency audit (`verify_win7_pe.py`) and functional Smoke Test (`smoke_test.py --strict`).
+            > This is a runtime dependency release consumed automatically by CandyPlayer CI/Releases (not a standalone player release).
           files: |
             release-stage/CandyPlayer-libmpv-*
             release-stage/SHA256SUMS.txt

@@ -91,11 +91,12 @@ jobs:
           $dllPath = $null
           $dllSource = "none"
 
-          # 1. Prefer CandyPlayer's own universal Win7-Win11 libmpv release if published
+          # 1. Prefer CandyPlayer's own universal Win7-Win11 libmpv release if published (newest libmpv-* tag)
           $ownDir = Join-Path $mpvDir "own"
           New-Item -ItemType Directory -Force -Path $ownDir | Out-Null
-          $libmpvTag = gh release list --repo "${{ github.repository }}" --limit 20 --json tagName --jq '[.[] | select(.tagName | startswith("libmpv-"))][0].tagName' 2>$null
+          $libmpvTag = gh release list --repo "${{ github.repository }}" --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("libmpv-"))] | sort_by(.tagName) | reverse | .[0].tagName' 2>$null
           if ($LASTEXITCODE -eq 0 -and $libmpvTag -and $libmpvTag -ne "null") {
+            Write-Host "Using repository libmpv release tag: $libmpvTag"
             foreach ($pattern in @("CandyPlayer-libmpv-windows-x86_64.7z", "CandyPlayer-libmpv-windows-win7-x86-64.7z")) {
               gh release download $libmpvTag --repo "${{ github.repository }}" --pattern $pattern -D $ownDir 2>$null
               if ($LASTEXITCODE -eq 0) {
@@ -201,6 +202,7 @@ jobs:
     runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

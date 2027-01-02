@@ -25,14 +25,17 @@
 
 ## 使用方式
 
-### 1. 云端触发构建（GitHub Actions）
-进入仓库 **Actions → `Build CandyPlayer libmpv (GPL Audiophile Trimmed)` → Run workflow**：
-- `platforms`：`all` / `windows` / `macos`
-- `windows_upstream`：默认 `shinchiro/mpv-winbuild-cmake`，也可切换为 `zhongfly/mpv-winbuild`
-- `windows_arches`：默认 `x86-64`（可填逗号分隔的 `x86-64,x86-64-v3`）
-- `win7_compat`：默认 `true`（启用 `msvcrt` + `_WIN32_WINNT=0x0601` + `d3d11` + `gl` 通用构建，并通过严格 Win7 PE 审计）
-- `macos_include_x86_64`：默认仅编 Apple Silicon `arm64`，勾选后会追加 Intel `x86_64`
-- `publish_release`：勾选后自动发布 `libmpv-YYYYMMDD` Release 并附带 `SHA256SUMS.txt`
+### 1. 自动定时刷新 & 云端手动触发（GitHub Actions）
+- **定时自动刷新（默认开启）**：`.github/workflows/build-libmpv.yml` 每月 1 日 `03:00 UTC` 自动拉取最新上游源码，编译 Win7–11 通用 `libmpv-2.dll`，通过 `smoke_test.py --strict` 与 `verify_win7_pe.py` 双重门禁后自动发布 `libmpv-YYYYMMDD`（设 `make_latest: "false"`，不会抢占播放器本体的 Latest 标签）；之后所有 CI 与正式发版自动切用最新版。
+- **发版一键强刷**：在 **Actions → `Release (Windows & macOS)` → Run workflow** 中可勾选 `rebuild_libmpv=true`，发版前先现编当天最新 `libmpv-2.dll` 并发布，再打包播放器；默认不勾选以直接秒级复用最近一次已验证版本。
+- **macOS 自动追新**：`scripts/macos/bundle_mediakit_libmpv.sh` 默认自动查询 `media-kit/libmpv-darwin-build` 最新 Release，异常时自动回退至已验证保底版本。
+- **手动单独构建 `libmpv`**：进入仓库 **Actions → `Build CandyPlayer libmpv (GPL Audiophile Trimmed)` → Run workflow**：
+  - `platforms`：`all` / `windows` / `macos`
+  - `windows_upstream`：默认 `shinchiro/mpv-winbuild-cmake`，也可切换为 `zhongfly/mpv-winbuild`
+  - `windows_arches`：默认 `x86-64`（可填逗号分隔的 `x86-64,x86-64-v3`）
+  - `win7_compat`：默认 `true`（启用 `msvcrt` + `_WIN32_WINNT=0x0601` + `d3d11` + `gl` 通用构建，并通过严格 Win7 PE 审计）
+  - `macos_include_x86_64`：默认仅编 Apple Silicon `arm64`，勾选后会追加 Intel `x86_64`
+  - `publish_release`：勾选后自动发布 `libmpv-YYYYMMDD` Release（不覆盖仓库 Latest）并附带 `SHA256SUMS.txt`
 
 ### 2. 本地检验任意 `libmpv` 动态库
 ```powershell
