@@ -17,8 +17,8 @@ use egui::{
 
 pub fn render_titlebar(state: &mut PlayerState, ctx: &egui::Context, rect: Rect, hud_t: f32) {
     let tokens = state.tokens();
-    let is_empty = state.stage_mode == StageMode::Empty;
-    let is_audio = state.is_audio_stage();
+    let is_empty = state.stage_mode == StageMode::Empty || state.is_decoder_missing();
+    let is_audio = state.is_audio_stage() && !state.is_decoder_missing();
     let is_mini_width = rect.width() < 640.0;
     let slide_y = -crate::components::motion::travel_px(8.0) * (1.0 - hud_t);
     let bar_h = 40.0;

@@ -779,6 +779,15 @@ fn render_split_drop_zones(
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let right_hot = pointer.is_some_and(|p| p.x >= split_x);
 
+    let decoder_missing = state.is_decoder_missing();
+    let decoder_drop_lbl = if decoder_missing {
+        state.i18n.tr_fmt(
+            "decoder_drop_overlay_fmt",
+            &[("lib", candy_engine::mpv::ffi::expected_libmpv_filename())],
+        )
+    } else {
+        String::new()
+    };
     let play_lbl = state.i18n.tr("drop_play_now").to_string();
     let queue_lbl = state.i18n.tr("drop_add_queue").to_string();
 
@@ -854,8 +863,12 @@ fn render_split_drop_zones(
                     txt_col,
                 );
             };
-            paint_zone(ui, left_rect, !right_hot, IconKind::Play, &play_lbl);
-            paint_zone(ui, right_rect, right_hot, IconKind::Plus, &queue_lbl);
+            if decoder_missing {
+                paint_zone(ui, inner, true, IconKind::Plus, &decoder_drop_lbl);
+            } else {
+                paint_zone(ui, left_rect, !right_hot, IconKind::Play, &play_lbl);
+                paint_zone(ui, right_rect, right_hot, IconKind::Plus, &queue_lbl);
+            }
         });
 }
 

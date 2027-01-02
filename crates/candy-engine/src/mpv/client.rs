@@ -36,7 +36,15 @@ pub struct MpvPlaybackEngine {
 
 impl MpvPlaybackEngine {
     pub fn try_new(raw_wid: Option<i64>, engine_conf_path: Option<&Path>) -> Result<Self> {
-        let api = MpvApi::load()?;
+        Self::try_new_with_lib(raw_wid, engine_conf_path, None)
+    }
+
+    pub fn try_new_with_lib(
+        raw_wid: Option<i64>,
+        engine_conf_path: Option<&Path>,
+        custom_lib: Option<&Path>,
+    ) -> Result<Self> {
+        let api = MpvApi::load_with_override(custom_lib)?;
         let raw = unsafe { (api.create)() };
         if raw.is_null() {
             anyhow::bail!("mpv_create returned null");
@@ -107,9 +115,16 @@ impl MpvPlaybackEngine {
     }
 
     /// Initialize `libmpv` in cross-platform `vo=libmpv` mode for external OpenGL compositing
-    /// (used by the single-window Win7-compatible `eframe`/`glow` shell).
+    /// (used by the single-window Win7-compatible `glow` shell and macOS Metal IOSurface bridge).
     pub fn try_new_libmpv_opengl(engine_conf_path: Option<&Path>) -> Result<Self> {
-        let api = MpvApi::load()?;
+        Self::try_new_libmpv_opengl_with_lib(engine_conf_path, None)
+    }
+
+    pub fn try_new_libmpv_opengl_with_lib(
+        engine_conf_path: Option<&Path>,
+        custom_lib: Option<&Path>,
+    ) -> Result<Self> {
+        let api = MpvApi::load_with_override(custom_lib)?;
         let raw = unsafe { (api.create)() };
         if raw.is_null() {
             anyhow::bail!("mpv_create returned null");

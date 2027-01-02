@@ -127,6 +127,7 @@ pub enum BgTaskResult {
     ImportM3u8(PathBuf),
     ExportM3u8(PathBuf),
     PickScreenshotDir(PathBuf),
+    PickLibmpv(PathBuf),
     HeadFingerprint {
         path: PathBuf,
         file_size: u64,
@@ -178,6 +179,7 @@ pub struct PlayerState {
     pub mpv_opengl: Option<Arc<MpvPlaybackEngine>>,
     pub has_d3d11_video: bool,
     pub mpv_init_error: Option<String>,
+    pub pending_mpv_reload: Option<Option<PathBuf>>,
     pub renderer_diag: RendererDiagnostics,
     pub loaded_cjk_font: Option<String>,
     pub close_requested: bool,
@@ -418,6 +420,7 @@ pub struct OverlayUiState {
     pub cursor_inside_window: bool,
     pub cached_monitors: Option<(Instant, Vec<candy_platform::MonitorDescriptor>)>,
     pub last_monitor_key: Option<(String, bool)>,
+    pub mpv_error_details_open: bool,
 }
 
 impl Default for OverlayUiState {
@@ -502,11 +505,57 @@ impl Default for OverlayUiState {
             cursor_inside_window: true,
             cached_monitors: None,
             last_monitor_key: None,
+            mpv_error_details_open: false,
         }
     }
 }
 
 impl PlayerState {
+    pub fn is_decoder_missing(&self) -> bool {
+        self.mpv_init_error.is_some()
+    }
+
+    pub fn request_mpv_reload(&mut self, custom_path: Option<PathBuf>) {
+        self.pending_mpv_reload = Some(custom_path);
+        self.egui_ctx.request_repaint();
+    }
+
+    /// Copy a user-supplied `libmpv` shared library into the preferred install directory when
+    /// writable (so future launches work automatically), then trigger an in-place live hot-reload.
+    pub fn install_or_load_libmpv(&mut self, ctx: &egui::Context, src: PathBuf) {
+        let mut load_path = src.clone();
+        if let Some(dir) = candy_engine::mpv::ffi::preferred_libmpv_install_dir() {
+            let dest = dir.join(candy_engine::mpv::ffi::expected_libmpv_filename());
+            let same_file = std::fs::canonicalize(&src)
+                .ok()
+                .zip(std::fs::canonicalize(&dest).ok())
+                .is_some_and(|(a, b)| a == b);
+            if !same_file
+                && std::fs::create_dir_all(&dir).is_ok()
+                && std::fs::copy(&src, &dest).is_ok()
+            {
+                load_path = dest;
+            }
+        }
+        self.pending_mpv_reload = Some(Some(load_path));
+        ctx.request_repaint();
+    }
+
+    pub fn pick_libmpv_dialog(&mut self, _ctx: &egui::Context) {
+        let title = self.i18n.tr("decoder_pick_dialog_title").to_string();
+        self.spawn_bg_dialog("candy-dlg-pick-libmpv", move || {
+            let mut dlg = rfd::FileDialog::new().set_title(title);
+            if cfg!(target_os = "windows") {
+                dlg = dlg.add_filter("libmpv DLL (*.dll)", &["dll"]);
+            } else if cfg!(target_os = "macos") {
+                dlg = dlg.add_filter("libmpv dylib (*.dylib)", &["dylib"]);
+            } else {
+                dlg = dlg.add_filter("libmpv shared library (*.so)", &["so", "2"]);
+            }
+            dlg.pick_file().map(BgTaskResult::PickLibmpv)
+        });
+    }
+
     pub fn chrome_visible(&self) -> bool {
         self.ui.chrome_visible
     }
@@ -2569,6 +2618,10 @@ impl PlayerState {
                 BgTaskResult::OpenFolder(folder) => {
                     self.ui.dialog_open = false;
                     self.ingest_paths(ctx, &[folder], true);
+                }
+                BgTaskResult::PickLibmpv(path) => {
+                    self.ui.dialog_open = false;
+                    self.install_or_load_libmpv(ctx, path);
                 }
                 BgTaskResult::FolderScanned {
                     scan,

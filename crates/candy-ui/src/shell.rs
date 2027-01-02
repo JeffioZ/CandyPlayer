@@ -379,67 +379,13 @@ impl CandyShellRunner {
         );
 
         let renderer_diag = renderer.diagnostics();
-        let engine_conf = data_dir.join("engine.conf");
-        let conf_opt = engine_conf.is_file().then_some(engine_conf.as_path());
+        #[cfg(target_family = "windows")]
+        let d3d11_wid = hdr_host.map(|h| h.video_hwnd as i64);
+        #[cfg(not(target_family = "windows"))]
+        let d3d11_wid: Option<i64> = None;
 
-        let mut mpv_opengl: Option<Arc<MpvPlaybackEngine>> = None;
-        let mut has_d3d11_video = false;
-        let mut mpv_init_error: Option<String> = None;
-
-        let engine: Arc<dyn PlaybackEngine> = match renderer.kind() {
-            RendererKind::D3d11Dcomp => {
-                #[cfg(target_family = "windows")]
-                let wid = hdr_host.map(|h| h.video_hwnd as i64);
-                #[cfg(not(target_family = "windows"))]
-                let wid: Option<i64> = None;
-
-                match MpvPlaybackEngine::try_new(wid, conf_opt) {
-                    Ok(mpv) => {
-                        has_d3d11_video = wid.is_some();
-                        Arc::new(mpv)
-                    }
-                    Err(err) => {
-                        mpv_init_error = Some(format!("{err:#}"));
-                        Arc::new(MockPlaybackEngine::new())
-                    }
-                }
-            }
-            RendererKind::MacosMetal | RendererKind::OpenGlGlow => {
-                match MpvPlaybackEngine::try_new_libmpv_opengl(conf_opt) {
-                    Ok(mpv) => {
-                        let mpv = Arc::new(mpv);
-                        if renderer.make_mpv_gl_context_current()
-                            && let Some(loader) = renderer.mpv_gl_proc_loader()
-                        {
-                            let wake_ctx = egui_ctx.clone();
-                            let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                                wake_ctx.request_repaint();
-                            });
-                            // SAFETY: GL context (winit/glutin on OpenGL or offscreen CGL 3.2 Core on macOS Metal) is current.
-                            match unsafe { mpv.attach_opengl_render_context(loader, wake_cb) } {
-                                Ok(()) => {
-                                    mpv_opengl = Some(Arc::clone(&mpv));
-                                    mpv
-                                }
-                                Err(err) => {
-                                    mpv_init_error = Some(format!(
-                                        "libmpv OpenGL 渲染上下文挂载失败: {err:#}"
-                                    ));
-                                    Arc::new(MockPlaybackEngine::new())
-                                }
-                            }
-                        } else {
-                            mpv_init_error = Some("OpenGL ProcAddress 加载器不可用".into());
-                            Arc::new(MockPlaybackEngine::new())
-                        }
-                    }
-                    Err(err) => {
-                        mpv_init_error = Some(format!("{err:#}"));
-                        Arc::new(MockPlaybackEngine::new())
-                    }
-                }
-            }
-        };
+        let (engine, mpv_opengl, has_d3d11_video, mpv_init_error) =
+            init_mpv_engine(renderer.as_ref(), d3d11_wid, &egui_ctx, &data_dir, None);
 
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut targets = std::mem::take(&mut self.initial_targets);
@@ -871,6 +817,78 @@ fn drain_and_apply_taskbar_commands(rt: &mut ActiveRuntime) {
     }
 }
 
+fn init_mpv_engine(
+    renderer: &dyn UiRenderer,
+    d3d11_wid: Option<i64>,
+    egui_ctx: &egui::Context,
+    data_dir: &std::path::Path,
+    custom_lib: Option<&std::path::Path>,
+) -> (
+    Arc<dyn PlaybackEngine>,
+    Option<Arc<MpvPlaybackEngine>>,
+    bool,
+    Option<String>,
+) {
+    let engine_conf = data_dir.join("engine.conf");
+    let conf_opt = engine_conf.is_file().then_some(engine_conf.as_path());
+
+    let mut mpv_opengl: Option<Arc<MpvPlaybackEngine>> = None;
+    let mut has_d3d11_video = false;
+    let mut mpv_init_error: Option<String> = None;
+
+    let engine: Arc<dyn PlaybackEngine> = match renderer.kind() {
+        RendererKind::D3d11Dcomp => {
+            match MpvPlaybackEngine::try_new_with_lib(d3d11_wid, conf_opt, custom_lib) {
+                Ok(mpv) => {
+                    has_d3d11_video = d3d11_wid.is_some();
+                    Arc::new(mpv)
+                }
+                Err(err) => {
+                    mpv_init_error = Some(format!("{err:#}"));
+                    Arc::new(MockPlaybackEngine::new())
+                }
+            }
+        }
+        RendererKind::MacosMetal | RendererKind::OpenGlGlow => {
+            match MpvPlaybackEngine::try_new_libmpv_opengl_with_lib(conf_opt, custom_lib) {
+                Ok(mpv) => {
+                    let mpv = Arc::new(mpv);
+                    if renderer.make_mpv_gl_context_current()
+                        && let Some(loader) = renderer.mpv_gl_proc_loader()
+                    {
+                        let wake_ctx = egui_ctx.clone();
+                        let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                            wake_ctx.request_repaint();
+                        });
+                        // SAFETY: GL context (winit/glutin on OpenGL or offscreen CGL 3.2 Core on macOS Metal) is current.
+                        match unsafe { mpv.attach_opengl_render_context(loader, wake_cb) } {
+                            Ok(()) => {
+                                mpv_opengl = Some(Arc::clone(&mpv));
+                                mpv
+                            }
+                            Err(err) => {
+                                mpv_init_error =
+                                    Some(format!("libmpv OpenGL render context failed: {err:#}"));
+                                Arc::new(MockPlaybackEngine::new())
+                            }
+                        }
+                    } else {
+                        mpv_init_error =
+                            Some("OpenGL ProcAddress loader unavailable".to_string());
+                        Arc::new(MockPlaybackEngine::new())
+                    }
+                }
+                Err(err) => {
+                    mpv_init_error = Some(format!("{err:#}"));
+                    Arc::new(MockPlaybackEngine::new())
+                }
+            }
+        }
+    };
+
+    (engine, mpv_opengl, has_d3d11_video, mpv_init_error)
+}
+
 fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
     #[cfg(target_family = "windows")]
     drain_and_apply_taskbar_commands(rt);
@@ -912,6 +930,29 @@ fn render_frame(rt: &mut ActiveRuntime, _event_loop: &ActiveEventLoop) {
     let full_output = rt.egui_ctx.run_ui(raw_input, |ui| {
         rt.app.ui(ui);
     });
+
+    if let Some(custom_lib) = rt.app.take_pending_mpv_reload() {
+        #[cfg(target_family = "windows")]
+        let d3d11_wid = rt.hdr_host.map(|h| h.video_hwnd as i64);
+        #[cfg(not(target_family = "windows"))]
+        let d3d11_wid: Option<i64> = None;
+
+        let (engine, mpv_opengl, has_d3d11_video, mpv_init_error) = init_mpv_engine(
+            rt.renderer.as_ref(),
+            d3d11_wid,
+            &rt.egui_ctx,
+            &rt.data_dir,
+            custom_lib.as_deref(),
+        );
+        rt.app.apply_reloaded_engine(
+            &rt.egui_ctx,
+            engine,
+            mpv_opengl,
+            has_d3d11_video,
+            mpv_init_error,
+        );
+        rt.window.request_redraw();
+    }
 
     rt.egui_state
         .handle_platform_output(&rt.window, full_output.platform_output);

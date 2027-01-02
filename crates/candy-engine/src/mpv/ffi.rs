@@ -124,6 +124,24 @@ macro_rules! load_sym {
 
 impl MpvApi {
     pub fn load() -> Result<Self> {
+        Self::load_with_override(None)
+    }
+
+    pub fn load_with_override(custom_path: Option<&std::path::Path>) -> Result<Self> {
+        if let Some(path) = custom_path {
+            let existed = path.is_file();
+            // SAFETY: Loading shared C library from user-selected path and resolving documented `mpv_*` symbols.
+            return match unsafe { Library::new(path) } {
+                Ok(lib) => unsafe { Self::from_library(lib) },
+                Err(e) if existed => {
+                    anyhow::bail!("libmpv found at {} but failed to load: {e}", path.display())
+                }
+                Err(e) => {
+                    anyhow::bail!("libmpv shared library not found: {} ({e})", path.display())
+                }
+            };
+        }
+
         let mut existing_err = None;
         let mut last_err = None;
 
@@ -142,11 +160,13 @@ impl MpvApi {
             }
         }
 
-        let detail = existing_err
-            .or(last_err)
+        if let Some((p, e)) = existing_err {
+            anyhow::bail!("libmpv found at {} but failed to load: {e}", p.display());
+        }
+        let detail = last_err
             .map(|(p, e)| format!("{} ({e})", p.display()))
             .unwrap_or_else(|| "no candidate library paths".into());
-        anyhow::bail!("libmpv-2 shared library not found: {detail}")
+        anyhow::bail!("libmpv shared library not found: {detail}")
     }
 
     unsafe fn from_library(lib: Library) -> Result<Self> {
@@ -259,6 +279,48 @@ fn candidate_library_paths() -> Vec<PathBuf> {
         out.push(PathBuf::from("/usr/local/lib/libmpv.2.dylib"));
     }
     out
+}
+
+pub fn expected_libmpv_filename() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "libmpv-2.dll"
+    } else if cfg!(target_os = "macos") {
+        "libmpv.2.dylib"
+    } else {
+        "libmpv.so.2"
+    }
+}
+
+/// Canonical directory where the user should place the shared `libmpv` library.
+/// On macOS `.app` bundles this resolves to `Contents/Frameworks`; everywhere else it resolves to
+/// the executable directory.
+pub fn preferred_libmpv_install_dir() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if cfg!(target_os = "macos")
+        && dir.file_name().and_then(|s| s.to_str()) == Some("MacOS")
+        && let Some(contents) = dir.parent()
+        && contents.file_name().and_then(|s| s.to_str()) == Some("Contents")
+    {
+        return Some(contents.join("Frameworks"));
+    }
+    Some(dir.to_path_buf())
+}
+
+/// Returns `true` if `path` looks like a platform shared library that the user dragged or picked
+/// to supply `libmpv` (`*.dll` on Windows, `*.dylib` on macOS, `*.so` / `*.so.*` on Linux).
+pub fn is_candidate_libmpv_file(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if cfg!(target_os = "windows") {
+        lower.ends_with(".dll")
+    } else if cfg!(target_os = "macos") {
+        lower.ends_with(".dylib")
+    } else {
+        lower.ends_with(".so") || lower.contains(".so.")
+    }
 }
 
 pub fn to_cstring(s: &str) -> Result<CString> {

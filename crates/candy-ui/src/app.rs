@@ -3,10 +3,11 @@
 //! (`CAMetalLayer` RGBA16Float + zero-copy `IOSurface`), Win7/Unix single-window OpenGL stage,
 //! Pure-Audio stage, Mini Music Mode, and overlays.
 
-use crate::audio_view::{paint_audio_backdrop, render_audio_stage, render_mini_bar};
+use crate::audio_view::{render_audio_stage, render_mini_bar};
 use crate::backdrop::{AudioBackdropPalette, build_backdrop_color_image};
 use crate::chrome::cadence_aura::CadenceAuraState;
 use crate::chrome::control_bar::render_control_bar;
+use crate::chrome::decoder_missing::render_decoder_missing_stage;
 use crate::chrome::empty_stage::render_empty_stage;
 use crate::chrome::titlebar::render_titlebar;
 use crate::components::icons::IconAtlas;
@@ -100,6 +101,7 @@ impl CandyApp {
             mpv_opengl,
             has_d3d11_video,
             mpv_init_error,
+            pending_mpv_reload: None,
             renderer_diag,
             loaded_cjk_font,
             close_requested: false,
@@ -211,6 +213,43 @@ impl CandyApp {
     pub fn set_initial_window_state(&mut self, w: u32, h: u32, maximized: bool) {
         self.state.saved_normal_size = Vec2::new(w as f32, h as f32);
         self.state.is_maximized = maximized;
+    }
+
+    pub fn take_pending_mpv_reload(&mut self) -> Option<Option<PathBuf>> {
+        self.state.pending_mpv_reload.take()
+    }
+
+    pub fn apply_reloaded_engine(
+        &mut self,
+        ctx: &egui::Context,
+        engine: Arc<dyn PlaybackEngine>,
+        mpv_opengl: Option<Arc<MpvPlaybackEngine>>,
+        has_d3d11_video: bool,
+        init_error: Option<String>,
+    ) {
+        if let Some(err) = init_error {
+            self.state.mpv_init_error = Some(err);
+            let msg = self.state.i18n.tr("decoder_reload_failed_toast").to_string();
+            self.state
+                .show_toast_kind(msg, crate::state::ToastKind::Warning, None);
+            return;
+        }
+        self.state.engine = engine;
+        self.state.mpv_opengl = mpv_opengl;
+        self.state.has_d3d11_video = has_d3d11_video;
+        self.state.mpv_init_error = None;
+        self.state.ui.mpv_error_details_open = false;
+        self.state.apply_engine_smart_policy();
+        let _ = self.state.engine.set_volume(self.state.volume);
+        let _ = self.state.engine.set_muted(self.state.muted);
+        let _ = self.state.engine.set_speed(self.state.speed);
+        let msg = self.state.i18n.tr("decoder_reloaded_toast").to_string();
+        self.state
+            .show_toast_kind(msg, crate::state::ToastKind::Success, None);
+        if let Some(idx) = self.state.current_index {
+            self.state.play_index(ctx, idx);
+        }
+        ctx.request_repaint();
     }
 
     pub fn sync_window_maximized(&mut self, maximized: bool) {
@@ -457,11 +496,20 @@ impl CandyApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            let vp = ctx.input(|i| i.viewport_rect());
-            let split_x = crate::overlays::drop_split_x(vp);
-            let ptr_x = ctx.input(|i| i.pointer.hover_pos().map(|p| p.x).unwrap_or(0.0));
-            let append_only = vp.width() > 320.0 && ptr_x >= split_x;
-            self.state.ingest_paths(ctx, &dropped, !append_only);
+            if self.state.is_decoder_missing()
+                && let Some(lib_path) = dropped
+                    .iter()
+                    .find(|p| candy_engine::mpv::ffi::is_candidate_libmpv_file(p))
+                    .cloned()
+            {
+                self.state.install_or_load_libmpv(ctx, lib_path);
+            } else {
+                let vp = ctx.input(|i| i.viewport_rect());
+                let split_x = crate::overlays::drop_split_x(vp);
+                let ptr_x = ctx.input(|i| i.pointer.hover_pos().map(|p| p.x).unwrap_or(0.0));
+                let append_only = vp.width() > 320.0 && ptr_x >= split_x;
+                self.state.ingest_paths(ctx, &dropped, !append_only);
+            }
         }
 
         let pointer_activity = ctx.input(|i| {
@@ -953,45 +1001,9 @@ impl CandyApp {
             ui.painter()
                 .add(make_mpv_video_paint_callback(rect, Arc::clone(mpv)));
         } else {
-            paint_audio_backdrop(&self.state, ui.painter(), rect);
-            let tokens = self.state.tokens();
-            let lib_name = if cfg!(target_os = "macos") {
-                "libmpv.2.dylib"
-            } else if cfg!(target_family = "windows") {
-                "libmpv-2.dll"
-            } else {
-                "libmpv.so.2"
-            };
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                ui.centered_and_justified(|ui| {
-                    Frame::new()
-                        .fill(tokens.l2_popover)
-                        .stroke(egui::Stroke::new(1.0, tokens.border_glass))
-                        .corner_radius(egui::CornerRadius::same(16))
-                        .inner_margin(egui::Margin::symmetric(28, 22))
-                        .show(ui, |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "模拟视频舞台 · {}",
-                                        self.state.filename
-                                    ))
-                                    .size(16.0)
-                                    .strong()
-                                    .color(tokens.fg_primary),
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "未检测到可用的 {lib_name}，已自动降级为模拟播放模式。"
-                                    ))
-                                    .size(12.0)
-                                    .color(tokens.fg_secondary),
-                                );
-                            });
-                        });
-                });
-            });
+            let ctx = ui.ctx().clone();
+            render_decoder_missing_stage(&mut self.state, ui, &ctx, rect);
+            return;
         }
 
         let sense = ui.interact(
@@ -1050,6 +1062,37 @@ impl CandyApp {
                     return;
                 }
                 self.draw_window_resize_borders(&ctx, rect);
+
+                if self.state.is_decoder_missing() {
+                    self.state.ui.lyrics_panel_rect = None;
+                    let bg_sense = ui.interact(
+                        rect,
+                        Id::unique("candy_decoder_missing_bg_drag"),
+                        Sense::click_and_drag(),
+                    );
+                    if bg_sense.double_clicked() && !self.state.is_fullscreen {
+                        self.state.is_maximized = !self.state.is_maximized;
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(self.state.is_maximized));
+                    } else if crate::components::widgets::should_start_window_drag(
+                        &ctx,
+                        &bg_sense,
+                        self.state.is_fullscreen,
+                    ) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    } else if bg_sense.clicked() {
+                        if self.state.ui.suppress_next_stage_click {
+                            self.state.ui.suppress_next_stage_click = false;
+                        } else {
+                            self.state.active_popover = None;
+                            self.state.ui.context_menu = None;
+                        }
+                    }
+                    render_decoder_missing_stage(&mut self.state, ui, &ctx, rect);
+                    self.state.ui.chrome_visible = true;
+                    render_titlebar(&mut self.state, &ctx, rect, 1.0);
+                    render_overlays(&mut self.state, &ctx, rect, 1.0);
+                    return;
+                }
 
                 if self.state.stage_mode == StageMode::Empty {
                     self.state.ui.lyrics_panel_rect = None;
