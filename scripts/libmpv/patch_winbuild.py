@@ -377,6 +377,23 @@ def patch_shaderc_cmake(path: Path, dry_run: bool) -> None:
             path.write_text(text, encoding="utf-8")
 
 
+def patch_libdvdnav_cmake(path: Path, dry_run: bool) -> None:
+    """Replace brittle `git am --3way` patch on libdvdnav with an idempotent `-mno-ms-bitfields` strip."""
+    if not path.exists():
+        return
+    original = path.read_text(encoding="utf-8")
+    text = re.sub(
+        r"^[ \t]*PATCH_COMMAND\s+[^\n]*libdvdnav-\*\.patch[^\n]*$",
+        "    PATCH_COMMAND bash -c \"if grep -q -- '-mno-ms-bitfields' meson.build 2>/dev/null; then sed -i '/-mno-ms-bitfields/d' meson.build; fi\"",
+        original,
+        flags=re.MULTILINE,
+    )
+    if text != original:
+        print("[libdvdnav.cmake] replaced brittle git-am patch with idempotent -mno-ms-bitfields strip")
+        if not dry_run:
+            path.write_text(text, encoding="utf-8")
+
+
 def patch_win7_toolchain(repo_dir: Path, dry_run: bool) -> None:
     """Switch MinGW-w64 cross toolchain from UCRT/Win10 to Win7 SP1 msvcrt + _WIN32_WINNT=0x0601."""
     patched_files: list[str] = []
@@ -471,6 +488,7 @@ def main() -> int:
     libplacebo_cmake = packages_dir / "libplacebo.cmake"
     libass_cmake = packages_dir / "libass.cmake"
     shaderc_cmake = packages_dir / "shaderc.cmake"
+    libdvdnav_cmake = packages_dir / "libdvdnav.cmake"
 
     for required in (ffmpeg_cmake, mpv_cmake):
         if not required.exists():
@@ -482,6 +500,7 @@ def main() -> int:
     patch_libplacebo_cmake(libplacebo_cmake, args.dry_run, args.win7_compat)
     patch_libass_cmake(libass_cmake, args.dry_run)
     patch_shaderc_cmake(shaderc_cmake, args.dry_run)
+    patch_libdvdnav_cmake(libdvdnav_cmake, args.dry_run)
     if args.win7_compat:
         patch_win7_toolchain(args.repo_dir, args.dry_run)
     print("Done patching mpv-winbuild-cmake for CandyPlayer.")
