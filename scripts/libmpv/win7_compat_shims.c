@@ -29,6 +29,8 @@
 #include <stdint.h>
 #include <windows.h>
 
+#pragma GCC diagnostic ignored "-Wattributes"
+
 typedef struct candy_CREATEFILE2_EXTENDED_PARAMETERS {
     DWORD dwSize;
     DWORD dwFileAttributes;
