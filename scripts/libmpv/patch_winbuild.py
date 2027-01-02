@@ -384,7 +384,7 @@ def patch_libdvdnav_cmake(path: Path, dry_run: bool) -> None:
     original = path.read_text(encoding="utf-8")
     text = re.sub(
         r"^[ \t]*PATCH_COMMAND\s+[^\n]*libdvdnav-\*\.patch[^\n]*$",
-        "    PATCH_COMMAND bash -c \"if grep -q -- '-mno-ms-bitfields' meson.build 2>/dev/null; then sed -i '/-mno-ms-bitfields/d' meson.build; fi\"",
+        "    PATCH_COMMAND sed -i /mno-ms-bitfields/d meson.build",
         original,
         flags=re.MULTILINE,
     )
